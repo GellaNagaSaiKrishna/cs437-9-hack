@@ -64,102 +64,86 @@ for flexible timing, and renting out scooters.
 
 ## Statements
 
-Each statement is one thing the user can do, or one thing that must never
-happen. Under each: what a test would do and what it would look for, and
-which decision it comes from. **Quotes are missing until we talk to our
-user** — flagged, not invented.
+Each is one thing the user can do, or one thing that must never happen, so a
+test can check it. Three say what must never happen (S2, S4, S5, S11). Every
+statement has a test in `tests/test_spec.py` named after it. Quotes are still
+missing until we talk to our user — see **Our user** above.
 
 ### S1 — Posting a request
-
-A student signed in with an `@iitgn.ac.in` account can post a trip request
-giving a destination and a departure time window, and immediately sees it
-listed as `waiting`.
-
-- **A test would** create a request as a signed-in IITGN user, then read that
-  user's requests back, and look for exactly one request with the destination
-  and window it sent and status `waiting`.
-- **From:** the meeting's core loop — "people can post requests".
-- **Quote:** _needed._
+An IITGN student can post a trip request (destination, direction, time
+window) and immediately sees it listed as `waiting`.
+- *Test:* post as an IITGN user, read that user's requests back, expect one
+  `waiting` request with the fields sent.
 
 ### S2 — Never: outsiders cannot post
-
-A person whose email is not `@iitgn.ac.in` can never create a trip request.
-
-- **A test would** attempt to create a request with a `gmail.com` identity,
-  and look for a refusal *and* that no request was stored. A refused request
-  that still writes a row is a failure.
-- **From:** "log in with IITGN so no one else can log in."
-- **Quote:** _needed — ask whether sharing with a stranger from campus feels
-  different from a stranger off campus._
+A person whose email is not `@iitgn.ac.in` can never create a request.
+- *Test:* post with a `gmail.com` identity; expect a refusal and that no
+  request was stored.
 
 ### S3 — Matching happens without choosing
-
-When two waiting requests have the same destination and their time windows
-overlap, the system pairs those two requests with each other, and neither
-student had to pick the other from a list.
-
-- **A test would** store two requests with the same destination and
-  overlapping windows, run the matcher, and look for both requests being
-  `matched` and each pointing at the other. It would also check that no
-  endpoint exists that lists other people's open requests.
-- **From:** "all the requests will be anonymous. No one will get to choose
-  from a list. The software will automatically assign if something matches."
-- **Quote:** _needed._
+Two waiting requests with the same destination, same direction, and
+overlapping windows are paired with each other, and neither student picked
+the other from a list.
+- *Test:* store two compatible requests; expect both `matched` and paired to
+  each other. There is no endpoint that lists other people's open requests.
 
 ### S4 — Never: nobody is matched twice
+A request already in a match is never included in another match.
+- *Test:* three compatible requests; expect exactly one pair and no request
+  id appearing twice.
 
-A request that is already matched is never included in another match.
+### S5 — Never: identities hidden until both accept
+Neither student can see the other's name or phone until both have accepted.
+- *Test:* create a match; before both accept, the match view carries no name
+  and no phone. One acceptance is not enough.
 
-- **A test would** store three requests that all overlap and share a
-  destination, run the matcher, and look for exactly one pair plus one
-  request still `waiting` — and that no request id appears in two matches.
-- **From:** the three-people problem we spent most of the meeting on: "A and
-  B got paired and C had to go alone." We are not solving the fairness of
-  *which* two get paired yet, but double-booking one person is a correctness
-  bug, not a preference.
-- **Quote:** _needed._
+### S6 — Non-overlapping windows are not a match
+Two same-destination, same-direction requests whose windows do not overlap
+are never matched.
+- *Test:* two requests with disjoint windows; expect no pair.
 
-### S5 — Never: identities stay hidden until both agree
+### S7 — Different destinations are not a match
+Two requests to different places are never matched, however their windows
+line up.
+- *Test:* airport vs station, same window; expect no pair.
 
-Neither student can see the other's name or phone number until both have
-accepted the match.
+### S8 — Opposite directions are not a match
+A request leaving campus is never matched with one returning to campus.
+- *Test:* `from_campus` vs `to_campus`, same place and window; expect no pair.
 
-- **A test would** create a match, and before both acceptances read the match
-  as each student, looking for no name and no phone number anywhere in the
-  response. Then accept as both and look for the contact details appearing.
-- **From:** "no one knows until they are matched with someone and they
-  agree", and the meeting's own worry — "ultimately we need to shed off the
-  privacy, right? When they meet and they go together."
-- **Quote:** _needed — this is the one most likely to change once a real
-  person answers question 3 above._
+### S9 — Contact is revealed after both accept
+Once both students accept, each can see the other's name and phone.
+- *Test:* both accept; the match view now carries the partner's name and phone.
 
-### S6 — A window that does not overlap is not a match
+### S10 — A student can cancel their own waiting request
+A student can cancel a request that has not been matched, and a cancelled
+request is never matched.
+- *Test:* post then cancel; status is `cancelled`, and it is not paired with
+  a later compatible request.
 
-Two requests to the same destination whose time windows do not overlap are
-never matched to each other.
-
-- **A test would** store two same-destination requests with windows that do
-  not touch, run the matcher, and look for both still `waiting`.
-- **From:** the meeting's unresolved worry that "people do write 6 PM, but
-  then the cab does not arrive at 6 PM". We cannot model cab delay yet, so
-  for now the window is taken at face value.
-- **Quote:** _needed._
-
----
+### S11 — Never: a student cannot act on another's request
+A student cannot cancel or read the match of a request that is not theirs.
+- *Test:* a second student's attempt to cancel or view the first student's
+  request is refused.
 
 ## How to run and test
 
-See `README.md`. One command each, no dependencies to install.
+See `README.md`. One command each, standard library only — nothing to install.
 
 ## Status
 
-| Statement | Test exists | Passing |
-| --- | --- | --- |
-| S1 | no | — |
-| S2 | no | — |
-| S3 | **yes** | **no** — matcher not written yet |
-| S4 | no | — |
-| S5 | no | — |
-| S6 | no | — |
+| Statement | Test | Green |
+|---|---|---|
+| S1 | yes | yes |
+| S2 | yes | yes |
+| S3 | yes | yes |
+| S4 | yes | yes |
+| S5 | yes | yes |
+| S6 | yes | yes |
+| S7 | yes | yes |
+| S8 | yes | yes |
+| S9 | yes | yes |
+| S10 | yes | yes |
+| S11 | yes | yes |
 
-Friday 9 October asks for one test, running and failing. That is S3.
+Eleven statements, a test for each, all passing.

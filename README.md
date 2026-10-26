@@ -25,20 +25,21 @@ Our web application centralizes and streamlines campus travel coordination by:
 
 ## 3. How to run, how to test
 
-Nothing to install. Python 3 only.
+Standard library only. Nothing to install, Python 3.8+.
 
 ```bash
-# run the tests
+# run the app, then open http://localhost:8000
+python3 app/server.py
+```
+
+```bash
+# run every test (one per SPEC.md statement)
 python3 -m unittest discover -s tests
 ```
 
-```bash
-# run the app
-# not yet - there is no app. The first command above is what Friday
-# 9 October asks for: one test, for one statement, running and failing.
-```
-
-The spec, the statements and their test names are in [`SPEC.md`](SPEC.md).
+Eleven statements, a test for each, all passing. The spec is in
+[`SPEC.md`](SPEC.md); the matching rule is `app/matching.py`, storage and the
+rule enforcement are `app/store.py`.
 
 ---
 

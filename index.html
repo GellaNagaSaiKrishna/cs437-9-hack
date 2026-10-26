@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Campus Cab Sharing</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#1b2430}
+  h1{font-size:1.4rem}label{display:block;margin:8px 0 2px;font-size:.85rem;color:#555}
+  input,select{width:100%;padding:8px;border:1px solid #ccd;border-radius:6px;font-size:1rem}
+  button{margin-top:12px;padding:10px 18px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer}
+  .row{display:flex;gap:12px}.row>div{flex:1}
+  .card{border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin:10px 0}
+  .muted{color:#64748b;font-size:.85rem}.ok{color:#059669}.err{color:#dc2626}
+</style>
+</head>
+<body>
+<h1>Campus Cab Sharing</h1>
+<p class="muted">Post a trip. The system pairs you with one other IITGN student
+going the same way — nobody browses a list.</p>
+
+<label>Your IITGN email</label><input id="student" placeholder="you@iitgn.ac.in">
+<label>Your phone (shown only after you both agree)</label><input id="phone" placeholder="98xxxxxxxx">
+<div class="row">
+  <div><label>Direction</label><select id="direction">
+    <option value="from_campus">Leaving campus</option>
+    <option value="to_campus">Returning to campus</option></select></div>
+  <div><label>Destination</label><select id="place">
+    <option value="svpi_airport">SVPI Airport</option>
+    <option value="kalupur_station">Kalupur Station</option>
+    <option value="central_ahmedabad">Central Ahmedabad</option>
+    <option value="kudasan">Kudasan</option></select></div>
+</div>
+<div class="row">
+  <div><label>Earliest (HH:MM)</label><input id="start" value="18:00"></div>
+  <div><label>Latest (HH:MM)</label><input id="end" value="19:00"></div>
+</div>
+<button onclick="post()">Post request</button>
+<div id="msg"></div>
+<h2 style="font-size:1.1rem">Your requests</h2>
+<div id="list"></div>
+
+<script>
+const $=id=>document.getElementById(id), mins=t=>{const[a,b]=t.split(":");return +a*60+ +b};
+async function api(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});return[r.ok,await r.json()]}
+async function post(){
+  const[ok,j]=await api("/api/post",{student:$("student").value.trim(),phone:$("phone").value.trim(),
+    direction:$("direction").value,place:$("place").value,window_start:mins($("start").value),window_end:mins($("end").value)});
+  $("msg").innerHTML = ok?'<p class="ok">Posted.</p>':'<p class="err">'+(j.error||"error")+'</p>';
+  load();
+}
+async function load(){
+  const s=$("student").value.trim(); if(!s)return;
+  const r=await fetch("/api/requests?student="+encodeURIComponent(s)); const rs=await r.json();
+  $("list").innerHTML = rs.length? "" : '<p class="muted">none yet</p>';
+  for(const q of rs){
+    const d=document.createElement("div"); d.className="card";
+    d.innerHTML=`<b>${q.place}</b> · ${q.direction.replace("_"," ")} · status: <b>${q.status}</b>`;
+    if(q.status==="matched"){
+      const[,m]=await api("/api/match",{student:s,id:q.id});
+      if(m.both_accepted) d.innerHTML+=`<p class="ok">Matched! Partner: ${m.partner.student} (${m.partner.phone})</p>`;
+      else d.innerHTML+=`<p class="muted">Matched with someone. ${m.you_accepted?"Waiting for them.":'<button onclick="acc('+q.id+')">Accept</button>'}</p>`;
+    } else if(q.status==="waiting"){ d.innerHTML+=` <button onclick="cancel(${q.id})">Cancel</button>`; }
+    $("list").appendChild(d);
+  }
+}
+async function acc(id){await api("/api/accept",{student:$("student").value.trim(),id});load()}
+async function cancel(id){await api("/api/cancel",{student:$("student").value.trim(),id});load()}
+$("student").addEventListener("change",load);
+</script>
+</body>
+</html>

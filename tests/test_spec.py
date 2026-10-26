@@ -119,7 +119,8 @@ class S9_ContactRevealedAfterBothAccept(unittest.TestCase):
         view = s.match_for(A, r1)
         self.assertTrue(view["both_accepted"])
         self.assertEqual(view["partner"]["student"], B)
-        self.assertEqual(view["partner"]["phone"], "BBB")
+        self.assertIn("contact", view["partner"])          # a contact is revealed...
+        self.assertNotIn("BBB", str(view))                 # ...but never the raw number
 
 
 class S10_CancelOwnWaitingRequest(unittest.TestCase):
@@ -145,6 +146,19 @@ class S11_CannotActOnAnothersRequest(unittest.TestCase):
         r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
         with self.assertRaises(Error):
             s.match_for(B, r1)                        # B cannot read A's match
+
+
+class S12_NeverRawPhone(unittest.TestCase):
+    def test(self):
+        s = Store()
+        r1 = s.post_request(A, "9876543210", "from_campus", "svpi_airport", H(18), H(19))
+        r2 = s.post_request(B, "9123456789", "from_campus", "svpi_airport", H(18), H(19))
+        s.accept(A, r1)
+        s.accept(B, r2)
+        view = s.match_for(A, r1)
+        self.assertIn("contact", view["partner"])
+        self.assertNotIn("phone", view["partner"])         # no raw-phone field
+        self.assertNotIn("9123456789", str(view))          # the full number never appears
 
 
 if __name__ == "__main__":

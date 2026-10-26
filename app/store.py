@@ -22,6 +22,12 @@ class Error(Exception):
     pass
 
 
+def mask_phone(phone):
+    """A masked contact: a per-app relay handle, never the raw number."""
+    tail = phone[-2:] if len(phone) >= 2 else phone
+    return f"in-app relay (ends {tail})"
+
+
 class Store:
     def __init__(self, path=":memory:"):
         self.db = sqlite3.connect(path)
@@ -121,7 +127,10 @@ class Store:
                "both_accepted": bool(both_ok)}
         if both_ok:                                    # S9: reveal only now
             o = self.db.execute("SELECT student,phone FROM requests WHERE id=?", (other_id,)).fetchone()
-            out["partner"] = {"student": o["student"], "phone": o["phone"]}
+            # S12: never hand over the raw number. The survey asked for an
+            # Uber-style masked contact, so reveal the name and a relay handle
+            # plus the last two digits, never the full phone.
+            out["partner"] = {"student": o["student"], "contact": mask_phone(o["phone"])}
         return out
 
     def accept(self, student, rid):

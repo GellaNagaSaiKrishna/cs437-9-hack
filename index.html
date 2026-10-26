@@ -57,7 +57,7 @@ async function load(){
     d.innerHTML=`<b>${q.place}</b> · ${q.direction.replace("_"," ")} · status: <b>${q.status}</b>`;
     if(q.status==="matched"){
       const[,m]=await api("/api/match",{student:s,id:q.id});
-      if(m.both_accepted) d.innerHTML+=`<p class="ok">Matched! Partner: ${m.partner.student} (${m.partner.phone})</p>`;
+      if(m.both_accepted) d.innerHTML+=`<p class="ok">Matched! Partner: ${m.partner.student} (${m.partner.contact})</p>`;
       else d.innerHTML+=`<p class="muted">Matched with someone. ${m.you_accepted?"Waiting for them.":'<button onclick="acc('+q.id+')">Accept</button>'}</p>`;
     } else if(q.status==="waiting"){ d.innerHTML+=` <button onclick="cancel(${q.id})">Cancel</button>`; }
     $("list").appendChild(d);

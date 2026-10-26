@@ -65,7 +65,7 @@ for flexible timing, and renting out scooters.
 ## Statements
 
 Each is one thing the user can do, or one thing that must never happen, so a
-test can check it. Three say what must never happen (S2, S4, S5, S11). Every
+test can check it. Four say what must never happen (S2, S4, S5, S11). Every
 statement has a test in `tests/test_spec.py` named after it. Quotes are still
 missing until we talk to our user — see **Our user** above.
 
@@ -122,9 +122,10 @@ request is never matched.
   a later compatible request.
 
 ### S11 — Never: a student cannot act on another's request
-A student cannot cancel or read the match of a request that is not theirs.
-- *Test:* a second student's attempt to cancel or view the first student's
-  request is refused.
+A student cannot cancel, accept, or read the match of a request that is not
+theirs.
+- *Test:* a second student's attempt to cancel, accept, or view the first
+  student's request is refused, and the request is left unchanged.
 
 ## How to run and test
 
@@ -132,18 +133,42 @@ See `README.md`. One command each, standard library only — nothing to install.
 
 ## Status
 
-| Statement | Test | Green |
-|---|---|---|
-| S1 | yes | yes |
-| S2 | yes | yes |
-| S3 | yes | yes |
-| S4 | yes | yes |
-| S5 | yes | yes |
-| S6 | yes | yes |
-| S7 | yes | yes |
-| S8 | yes | yes |
-| S9 | yes | yes |
-| S10 | yes | yes |
-| S11 | yes | yes |
+**Frozen, 2 November.** The statements S1–S11 above do not change from here
+on. New features (including the 16 November acceptance run) are added as new
+statements, S12 onwards, each with its own test. The **Our user** section is
+the one exception: it is still to be filled in, and if what the user says
+contradicts a statement, we record that in its `Changed:` line.
 
-Eleven statements, a test for each, all passing.
+| Statement | Test class in `tests/test_spec.py` | Web-app test | Green |
+|---|---|---|---|
+| S1 | `S1_PostAndSeeWaiting` | yes | yes |
+| S2 | `S2_NonIITGNCannotPost` | yes | yes |
+| S3 | `S3_MatchedWithoutChoosing` | yes | yes |
+| S4 | `S4_NeverMatchedTwice` | — | yes |
+| S5 | `S5_IdentityHiddenUntilBothAccept` | yes | yes |
+| S6 | `S6_NonOverlappingWindowsNotMatched` | — | yes |
+| S7 | `S7_DifferentPlacesNotMatched` | — | yes |
+| S8 | `S8_OppositeDirectionsNotMatched` | — | yes |
+| S9 | `S9_ContactRevealedAfterBothAccept` | — | yes |
+| S10 | `S10_CancelOwnWaitingRequest` | yes | yes |
+| S11 | `S11_CannotActOnAnothersRequest` | yes | yes |
+
+Eleven statements, a test for each, all passing (25 test methods).
+
+**Making the tests honest (2 November).** Each fix below was checked by
+running the new test against the old code and watching it fail:
+
+- The web page sends the email URL-encoded (`@` → `%40`) and the server never
+  decoded it, so "Your requests" was always empty in the browser. The S1, S10,
+  and S3 web-app tests now go through the real HTTP server.
+- Matching sorted request ids as text, so request 10 counted as older than
+  request 9. S4 now checks this past nine requests.
+- S2 now checks that nothing was stored under *any* owner, and refuses
+  lookalike domains such as `x@iitgn.ac.in.evil.com`.
+- S3's "no endpoint lists other people's requests" is now tested, not just
+  stated. S5 checks both sides and the whole payload, not only a `partner`
+  key. S6 checks the one-minute boundary. S11 also covers `accept`.
+
+Known limit, on purpose: the web app takes the student's email from the page
+(a stand-in for `@iitgn.ac.in` Google sign-in), so over HTTP S11 holds only
+for the email a request claims. Real sign-in is a later feature.

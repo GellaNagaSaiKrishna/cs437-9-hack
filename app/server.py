@@ -10,15 +10,17 @@ import json
 import pathlib
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from app.store import Store, Error
 
-STORE = Store("rides.db")
-PAGE = (pathlib.Path(__file__).resolve().parent.parent / "index.html").read_text()
+PAGE = (pathlib.Path(__file__).resolve().parent.parent / "index.html").read_text(encoding="utf-8")
 
 
 class H(BaseHTTPRequestHandler):
+    store = None  # set by serve(); tests give it an in-memory Store
+
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else body.encode()
         self.send_response(code)
@@ -31,11 +33,14 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            return self._send(200, PAGE, "text/html")
-        if self.path.startswith("/api/requests"):
-            student = self.path.split("student=", 1)[1] if "student=" in self.path else ""
-            return self._send(200, json.dumps(STORE.requests_of(student)))
+        url = urlsplit(self.path)
+        if url.path in ("/", "/index.html"):
+            return self._send(200, PAGE, "text/html; charset=utf-8")
+        if url.path == "/api/requests":
+            # Only the named student's own requests (S3: nobody browses others).
+            # The page sends the email URL-encoded, so decode it here.
+            student = parse_qs(url.query).get("student", [""])[0]
+            return self._send(200, json.dumps(self.store.requests_of(student)))
         self._send(404, "{}")
 
     def do_POST(self):
@@ -46,24 +51,30 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": "bad json"}))
         try:
             if self.path == "/api/post":
-                rid = STORE.post_request(body["student"], body.get("phone", ""),
+                rid = self.store.post_request(body["student"], body.get("phone", ""),
                                          body["direction"], body["place"],
                                          int(body["window_start"]), int(body["window_end"]))
                 return self._send(200, json.dumps({"id": rid}))
             if self.path == "/api/match":
-                return self._send(200, json.dumps(STORE.match_for(body["student"], int(body["id"]))))
+                return self._send(200, json.dumps(self.store.match_for(body["student"], int(body["id"]))))
             if self.path == "/api/accept":
-                STORE.accept(body["student"], int(body["id"]))
+                self.store.accept(body["student"], int(body["id"]))
                 return self._send(200, json.dumps({"ok": True}))
             if self.path == "/api/cancel":
-                STORE.cancel(body["student"], int(body["id"]))
+                self.store.cancel(body["student"], int(body["id"]))
                 return self._send(200, json.dumps({"ok": True}))
         except (Error, KeyError, ValueError) as e:
             return self._send(400, json.dumps({"error": str(e)}))
         self._send(404, "{}")
 
 
+def serve(store, port=8000, host="0.0.0.0"):
+    """An HTTPServer bound to `store`. Port 0 picks a free port (for tests)."""
+    handler = type("Handler", (H,), {"store": store})
+    return HTTPServer((host, port), handler)
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     print(f"serving http://localhost:{port}")
-    HTTPServer(("0.0.0.0", port), H).serve_forever()
+    serve(Store("rides.db"), port).serve_forever()

@@ -25,21 +25,38 @@ Our web application centralizes and streamlines campus travel coordination by:
 
 ## 3. How to run, how to test
 
-Standard library only. Nothing to install, Python 3.8+.
+Standard library only. Nothing to install, Python 3.8+. Run every command
+from the top folder of the repo.
+
+```bash
+git clone https://github.com/GellaNagaSaiKrishna/cs437-9-hack.git
+cd cs437-9-hack
+```
 
 ```bash
 # run the app, then open http://localhost:8000
 python3 app/server.py
+# a different port:  python3 app/server.py 8080
 ```
 
 ```bash
-# run every test (one per SPEC.md statement)
-python3 -m unittest discover -s tests
+# run every test (one class per SPEC.md statement)
+python3 -m unittest discover -s tests -v
 ```
 
-Eleven statements, a test for each, all passing. The spec is in
-[`SPEC.md`](SPEC.md); the matching rule is `app/matching.py`, storage and the
-rule enforcement are `app/store.py`.
+On Windows, type `python` (or `py`) instead of `python3`.
+
+To try a match in the browser: type one `@iitgn.ac.in` email, post a trip,
+then change the email to a second `@iitgn.ac.in` address and post the same
+destination, direction and time. Both requests show `matched`; press
+**Accept** as each student and the partner's phone appears. Requests are kept
+in `rides.db` in the folder you ran from; delete it to start fresh.
+
+Eleven statements, a test for each, all passing. The tests check the store
+and the matching rule directly, and also drive the real web app on a free
+local port. The spec is in [`SPEC.md`](SPEC.md); the matching rule is
+`app/matching.py`, storage and the rule enforcement are `app/store.py`, and
+the web app is `app/server.py` with `index.html`.
 
 ---
 

@@ -72,7 +72,7 @@ for flexible timing, and renting out scooters.
 ## Statements
 
 Each is one thing the user can do, or one thing that must never happen, so a
-test can check it. Three say what must never happen (S2, S4, S5, S11). Every
+test can check it. Four say what must never happen (S2, S4, S5, S11). Every
 statement has a test in `tests/test_spec.py` named after it. Quotes are still
 missing until we talk to our user — see **Our user** above.
 
@@ -130,9 +130,10 @@ request is never matched.
   a later compatible request.
 
 ### S11 — Never: a student cannot act on another's request
-A student cannot cancel or read the match of a request that is not theirs.
-- *Test:* a second student's attempt to cancel or view the first student's
-  request is refused.
+A student cannot cancel, accept, or read the match of a request that is not
+theirs.
+- *Test:* a second student's attempt to cancel, accept, or view the first
+  student's request is refused, and the request is left unchanged.
 
 ### S12 — Never: a raw phone number is exposed to a co-passenger
 
@@ -149,22 +150,21 @@ See `README.md`. One command each, standard library only — nothing to install.
 
 ## Status
 
-| Statement | Test | Green |
-|---|---|---|
-| S1 | yes | yes |
-| S2 | yes | yes |
-| S3 | yes | yes |
-| S4 | yes | yes |
-| S5 | yes | yes |
-| S6 | yes | yes |
-| S7 | yes | yes |
-| S8 | yes | yes |
-| S9 | yes | yes |
-| S10 | yes | yes |
-| S11 | yes | yes |
-| S12 | yes | yes |
+| Statement | Test class in `tests/test_spec.py` | Web-app test | Green |
+|---|---|---|---|
+| S1 | `S1_PostAndSeeWaiting` | yes | yes |
+| S2 | `S2_NonIITGNCannotPost` | yes | yes |
+| S3 | `S3_MatchedWithoutChoosing` | yes | yes |
+| S4 | `S4_NeverMatchedTwice` | — | yes |
+| S5 | `S5_IdentityHiddenUntilBothAccept` | yes | yes |
+| S6 | `S6_NonOverlappingWindowsNotMatched` | — | yes |
+| S7 | `S7_DifferentPlacesNotMatched` | — | yes |
+| S8 | `S8_OppositeDirectionsNotMatched` | — | yes |
+| S9 | `S9_ContactRevealedAfterBothAccept` | — | yes |
+| S10 | `S10_CancelOwnWaitingRequest` | yes | yes |
+| S11 | `S11_CannotActOnAnothersRequest` | yes | yes |
+| S12 | `S12_NeverRawPhone` | — | yes |
 
 Twelve statements, a test for each, all passing. S12 (masked contact) was
-added straight from the user survey - a respondent asked for an Uber-style
-masked number, so the reveal now hands over a relay handle, never the raw
-phone.
+added from the user survey: the reveal now returns a relay handle, never the
+raw phone number.

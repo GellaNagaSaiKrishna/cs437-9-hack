@@ -30,7 +30,8 @@ def mask_phone(phone):
 
 class Store:
     def __init__(self, path=":memory:"):
-        self.db = sqlite3.connect(path)
+        # check_same_thread=False: the server (and its tests) may call from another thread
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(
             """
@@ -102,10 +103,10 @@ class Store:
         ).fetchall()]
 
     def run_matching(self):
-        reqs = [{**r, "id": str(r["id"])} for r in self._all()]
+        reqs = self._all()  # integer ids, so oldest-first sorts 9 before 10
         for a, b in find_matches(reqs):               # S3, S4, S6, S7, S8
-            self.db.execute("UPDATE requests SET status='matched' WHERE id IN (?,?)", (int(a), int(b)))
-            self.db.execute("INSERT INTO matches(a,b) VALUES(?,?)", (int(a), int(b)))
+            self.db.execute("UPDATE requests SET status='matched' WHERE id IN (?,?)", (a, b))
+            self.db.execute("INSERT INTO matches(a,b) VALUES(?,?)", (a, b))
         self.db.commit()
 
     def match_for(self, student, rid):

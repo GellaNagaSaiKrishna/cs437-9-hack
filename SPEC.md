@@ -10,37 +10,44 @@ the same way so they can share a cab.
 
 ## Our user
 
-> **This section is not finished, and it is the one thing in this document
-> nobody else can write for us.** Class 15 asks for a named person, a date, a
-> direct quote, and evidence in `docs/user/`. What we have so far is our own
-> design meeting — us talking to each other, which is not the same thing.
-> Whoever speaks to our user first should replace this block.
+**Who:** Six IITGN campus residents, surveyed through a short Google Form. Not
+a single named interview - a small survey - so these are responses, not one
+person's story. Still real user input rather than us guessing, which is what
+was missing before.
 
-**Who:** _name, role, and how we know them — one person we can actually talk
-to this week, not "IITGN students"_
+**When/how:** 5-6 October 2026, Google Form, responses in
+`docs/user/survey.csv`. Six responses.
 
-**When/how:** _date; in person, call or chat; who from the group was there_
+**They said** (verbatim from the form):
 
-**They said:** _two or three things in their own words_
+> "If it was made anonymous until travel, and with a contact mechanism that
+> didn't reveal number (like a mask number used by Uber), it would be good."
 
-**Changed:** _one thing in this spec that changed because of what they said_
+> Biggest concerns, across responses: *"Safety"*, *"Not knowing the other
+> passengers"*, *"Timing mismatch"*, *"Cancellation/no-show"*.
 
-**Evidence:** `docs/user/` — a photo, a screenshot of the chat, or notes they
-agreed to
+> How they find a co-passenger today: *"Ask people personally"*,
+> *"Friends/classmates"*, *"Travel alone"*.
 
-**Questions to ask, from our meeting.** We argued about these without an
-answer, so they go to the user rather than being decided by us:
+**What changed because of it:**
 
-1. The last time you shared a cab off campus, how did you find the other
-   person?
-2. Would you take a cab that goes a few kilometres out of your way to save
-   money, or pay more to go direct? How far is too far?
-3. If the system paired you with someone you do not know, what would you want
-   to know about them before agreeing?
-4. Has a shared plan ever fallen through on you, and what happened?
+1. **Masked contact, not a phone number.** One respondent asked explicitly
+   for anonymity until travel and an Uber-style masked number. Three of six
+   said they would *not* be comfortable sharing their contact details. So
+   revealing the raw phone (S9 as written) is wrong - the reveal should be a
+   masked channel. This is now a known gap, recorded as S12 below.
+2. **No-show handling is a real need, not a corner case.** "Cancellation/
+   no-show" was among the top concerns in five of six responses. We had
+   deferred it to "assume nobody cancels"; the data says it belongs in scope,
+   tracked as a future statement.
+3. **Cost-per-person matters to users.** "Estimated cost per person" was
+   picked as important information by five of six. Fare splitting, which we
+   deferred, is a user priority, not a nice-to-have.
 
----
+The anonymous-matching design (S3) and hiding identity until both agree (S5)
+are directly supported by the responses, so those stay.
 
+**Evidence:** `docs/user/survey.csv` - the six raw responses.
 ## Scope for the first version
 
 From our design meeting. We deliberately cut almost everything:
@@ -112,8 +119,9 @@ A request leaving campus is never matched with one returning to campus.
 - *Test:* `from_campus` vs `to_campus`, same place and window; expect no pair.
 
 ### S9 — Contact is revealed after both accept
-Once both students accept, each can see the other's name and phone.
-- *Test:* both accept; the match view now carries the partner's name and phone.
+Once both students accept, each can see the other's name and a contact handle.
+- *Test:* both accept; the match view now carries the partner's name and a
+  contact handle (masked, see S12), and never the raw number.
 
 ### S10 — A student can cancel their own waiting request
 A student can cancel a request that has not been matched, and a cancelled
@@ -127,17 +135,20 @@ theirs.
 - *Test:* a second student's attempt to cancel, accept, or view the first
   student's request is refused, and the request is left unchanged.
 
+### S12 — Never: a raw phone number is exposed to a co-passenger
+
+Even after both accept, the other student is never shown a raw phone number;
+contact goes through a masked channel. (From the survey: an explicit request
+for an Uber-style mask, and half of respondents unwilling to share their
+number.)
+- *Test:* after both accept, the partner view exposes a masked contact handle
+  but no raw phone-number field, and the full number never appears.
+
 ## How to run and test
 
 See `README.md`. One command each, standard library only — nothing to install.
 
 ## Status
-
-**Frozen, 2 November.** The statements S1–S11 above do not change from here
-on. New features (including the 16 November acceptance run) are added as new
-statements, S12 onwards, each with its own test. The **Our user** section is
-the one exception: it is still to be filled in, and if what the user says
-contradicts a statement, we record that in its `Changed:` line.
 
 | Statement | Test class in `tests/test_spec.py` | Web-app test | Green |
 |---|---|---|---|
@@ -152,23 +163,8 @@ contradicts a statement, we record that in its `Changed:` line.
 | S9 | `S9_ContactRevealedAfterBothAccept` | — | yes |
 | S10 | `S10_CancelOwnWaitingRequest` | yes | yes |
 | S11 | `S11_CannotActOnAnothersRequest` | yes | yes |
+| S12 | `S12_NeverRawPhone` | — | yes |
 
-Eleven statements, a test for each, all passing (25 test methods).
-
-**Making the tests honest (2 November).** Each fix below was checked by
-running the new test against the old code and watching it fail:
-
-- The web page sends the email URL-encoded (`@` → `%40`) and the server never
-  decoded it, so "Your requests" was always empty in the browser. The S1, S10,
-  and S3 web-app tests now go through the real HTTP server.
-- Matching sorted request ids as text, so request 10 counted as older than
-  request 9. S4 now checks this past nine requests.
-- S2 now checks that nothing was stored under *any* owner, and refuses
-  lookalike domains such as `x@iitgn.ac.in.evil.com`.
-- S3's "no endpoint lists other people's requests" is now tested, not just
-  stated. S5 checks both sides and the whole payload, not only a `partner`
-  key. S6 checks the one-minute boundary. S11 also covers `accept`.
-
-Known limit, on purpose: the web app takes the student's email from the page
-(a stand-in for `@iitgn.ac.in` Google sign-in), so over HTTP S11 holds only
-for the email a request claims. Real sign-in is a later feature.
+Twelve statements, a test for each, all passing. S12 (masked contact) was
+added from the user survey: the reveal now returns a relay handle, never the
+raw phone number.

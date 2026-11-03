@@ -1,348 +1,421 @@
 """One test class per SPEC.md statement. Run: python3 -m unittest discover -s tests
 
-Each class is named for its statement and checks the thing the statement
-promises (or forbids). Where a statement is something the user does through
-the web page, a test also drives the real HTTP app on a free localhost port.
-No real Google sign-in: identity is an email and the @iitgn.ac.in rule is
-enforced in the store.
+Class names carry the statement number so /spec-status can map them back.
+Times are passed as minutes-to-departure, never read from the clock.
 """
-import json
 import pathlib
 import sys
-import threading
 import unittest
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from app.store import Store, Error
-from app.matching import find_matches
-from app.server import serve
+from app import credibility, fares, matching, places
+from app.auth import AuthError, identity_allowed, verify_token
+from app.matching import Rider
+from app.store import Error, PICKUP, PICKUP_RADIUS_M, Store, mask_contact
 
-A, B, C = "asha@iitgn.ac.in", "bhav@iitgn.ac.in", "chit@iitgn.ac.in"
-H = lambda hh: hh * 60  # whole-hour helper
-
-
-def req(rid, student, place, start, end, direction="from_campus", status="waiting"):
-    return {"id": rid, "student": student, "direction": direction, "place": place,
-            "window_start": start, "window_end": end, "status": status}
+A, B, C, D, E = (f"{n}@iitgn.ac.in" for n in ("asha", "bhav", "chit", "dev", "esha"))
 
 
-def all_rows(store):
-    """Every stored request, whoever owns it -- for checking what was NOT stored."""
-    return store._all()
+def claims(email, verified=True, name=None):
+    return {"email": email, "email_verified": verified,
+            "name": name or email.split("@")[0]}
 
 
-def trip(student, phone="1", direction="from_campus", place="svpi_airport", start=H(18), end=H(19)):
-    """Body for POST /api/post."""
-    return {"student": student, "phone": phone, "direction": direction, "place": place,
-            "window_start": start, "window_end": end}
+def fresh(*emails):
+    s = Store()
+    for e in emails:
+        s.sign_in("token", lambda t, e=e: claims(e))
+    return s
 
 
-class Server:
-    """The real HTTP app on a free localhost port, over an in-memory Store."""
-
-    def __enter__(self):
-        self.store = Store()
-        self.httpd = serve(self.store, port=0, host="127.0.0.1")
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.base = "http://127.0.0.1:%d" % self.httpd.server_address[1]
-        return self
-
-    def __exit__(self, *exc):
-        self.httpd.shutdown()
-        self.httpd.server_close()
-
-    def _open(self, rq):
-        try:
-            with urllib.request.urlopen(rq) as r:
-                return r.status, json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
-
-    def get(self, path):
-        return self._open(self.base + path)
-
-    def post(self, path, body):
-        return self._open(urllib.request.Request(
-            self.base + path, data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"}))
+def at(metres_north=0.0):
+    """A coordinate `metres_north` away from the pickup point."""
+    return (PICKUP[0] + metres_north / 111_320.0, PICKUP[1])
 
 
-class S1_PostAndSeeWaiting(unittest.TestCase):
+class S1_CreatingASlot(unittest.TestCase):
+    def test(self):
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan", vehicle_pref="cab",
+                            handbags=1, suitcases=1)
+        row = s.members(sid)[0]
+        self.assertEqual(s.slot(sid)["status"], "open")
+        self.assertEqual(row["destination"], "kudasan")
+        self.assertEqual(row["vehicle_pref"], "cab")
+        self.assertEqual((row["handbags"], row["suitcases"]), (1, 1))
+
+
+class S2_JoiningAnOpenSlot(unittest.TestCase):
+    def test(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        self.assertEqual({m["email"] for m in s.members(sid)}, {A, B})
+
+
+class S3_NeverOutsidersCannotUse(unittest.TestCase):
     def test(self):
         s = Store()
-        rid = s.post_request(A, "99999", "from_campus", "svpi_airport", H(18), H(19))
-        mine = s.requests_of(A)
-        self.assertEqual(len(mine), 1)
-        self.assertEqual(mine[0]["status"], "waiting")
-        self.assertEqual(mine[0]["id"], rid)
-        self.assertEqual(mine[0]["direction"], "from_campus")
-        self.assertEqual(mine[0]["place"], "svpi_airport")
-        self.assertEqual((mine[0]["window_start"], mine[0]["window_end"]), (H(18), H(19)))
-
-    def test_through_web_app(self):
-        # The page sends the email URL-encoded (@ becomes %40); it must still list.
-        with Server() as srv:
-            self.assertEqual(srv.post("/api/post", trip(A))[0], 200)
-            code, mine = srv.get("/api/requests?student=asha%40iitgn.ac.in")
-            self.assertEqual(code, 200)
-            self.assertEqual([q["status"] for q in mine], ["waiting"])
-
-
-class S2_NonIITGNCannotPost(unittest.TestCase):
-    def test(self):
-        s = Store()
+        with self.assertRaises(AuthError):
+            s.sign_in("t", lambda t: claims("x@gmail.com"))
         with self.assertRaises(Error):
-            s.post_request("x@gmail.com", "1", "from_campus", "svpi_airport", H(18), H(19))
-        # and nothing was stored, under any owner
-        self.assertEqual(all_rows(s), [])
-
-    def test_lookalike_domains(self):
-        s = Store()
-        for who in ["x@iitgn.ac.in.evil.com", "x@fakeiitgn.ac.in", "x@sub.iitgn.ac.in.com",
-                    "@iitgn.ac.in", "iitgn.ac.in", "", "a b@iitgn.ac.in"]:
-            with self.assertRaises(Error, msg=who):
-                s.post_request(who, "1", "from_campus", "svpi_airport", H(18), H(19))
-        self.assertEqual(all_rows(s), [])
-
-    def test_through_web_app(self):
-        with Server() as srv:
-            self.assertEqual(srv.post("/api/post", trip("x@gmail.com"))[0], 400)
-            self.assertEqual(all_rows(srv.store), [])
+            s.create_slot("x@gmail.com", "kudasan")
 
 
-class S3_MatchedWithoutChoosing(unittest.TestCase):
+class S4_NeverDestinationsFromKnownListOnly(unittest.TestCase):
     def test(self):
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19)),
-            req("2", B, "svpi_airport", H(18) + 30, H(19) + 30),
-        ])
-        self.assertEqual(len(pairs), 1)
-        self.assertEqual(set(pairs[0]), {"1", "2"})
+        s = fresh(A)
+        with self.assertRaises(Error):
+            s.create_slot(A, "Mumbai")
+        self.assertEqual(s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"], 0)
 
-    def test_through_store(self):
-        s = Store()
-        r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "2", "from_campus", "svpi_airport", H(18), H(19))
-        self.assertEqual(s.requests_of(A)[0]["status"], "matched")
-        self.assertEqual(s.requests_of(B)[0]["status"], "matched")
-        # paired to each other: once both accept, each sees the other
-        s.accept(A, r1)
-        s.accept(B, r2)
-        self.assertEqual(s.match_for(A, r1)["partner"]["student"], B)
-        self.assertEqual(s.match_for(B, r2)["partner"]["student"], A)
-
-    def test_no_endpoint_lists_others_requests(self):
-        with Server() as srv:
-            srv.post("/api/post", trip(A, place="svpi_airport", start=H(8), end=H(9)))
-            srv.post("/api/post", trip(B, direction="to_campus", place="kudasan",
-                                       start=H(20), end=H(21)))
-            # asking for A's list never includes B's request
-            _, mine = srv.get("/api/requests?student=" + A)
-            self.assertEqual([q["place"] for q in mine], ["svpi_airport"])
-            # no student, or a wildcard, lists nothing
-            for path in ["/api/requests", "/api/requests?student=",
-                         "/api/requests?student=%25", "/api/requests?student=*"]:
-                self.assertEqual(srv.get(path), (200, []), path)
-            # and there is no other listing route
-            for path in ["/api/all", "/api/open", "/api/requests/all", "/api/matches"]:
-                self.assertEqual(srv.get(path)[0], 404, path)
+    def test_campus_is_not_a_destination(self):
+        s = fresh(A)
+        with self.assertRaises(Error):
+            s.create_slot(A, places.CAMPUS)
 
 
-class S4_NeverMatchedTwice(unittest.TestCase):
+class S5_SystemFormsTheGroup(unittest.TestCase):
     def test(self):
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19)),
-            req("2", B, "svpi_airport", H(18), H(19)),
-            req("3", C, "svpi_airport", H(18), H(19)),
-        ])
-        self.assertEqual(len(pairs), 1)
-        ids = [i for p in pairs for i in p]
-        self.assertEqual(len(ids), len(set(ids)))  # no id appears twice
+        s = fresh(A, B, C)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        s.join_slot(C, sid, "sargasan")
+        groups = s.grouping(sid)
+        self.assertTrue(any(len(g) > 1 for g in groups))
 
-    def test_through_store(self):
-        # matching re-runs on every post; a matched request must stay out of it
-        s = Store()
-        r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "2", "from_campus", "svpi_airport", H(18), H(19))
-        r3 = s.post_request(C, "3", "from_campus", "svpi_airport", H(18), H(19))
-        s.run_matching()
-        self.assertEqual(s.requests_of(C)[0]["status"], "waiting")
-        rows = [tuple(m) for m in s.db.execute("SELECT a, b FROM matches")]
-        self.assertEqual(rows, [(r1, r2)])
-
-    def test_oldest_first_past_nine(self):
-        # ids 9 and 10 must sort as numbers, not as strings ("10" < "9")
-        s = Store()
-        for i in range(8):  # ids 1..8: cancelled, so they never match
-            rid = s.post_request(C, "3", "from_campus", "svpi_airport", H(18), H(19))
-            s.cancel(C, rid)
-        r9 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
-        r10 = s.post_request(B, "2", "from_campus", "svpi_airport", H(18), H(19))
-        r11 = s.post_request(C, "3", "from_campus", "svpi_airport", H(18), H(19))
-        rows = [tuple(m) for m in s.db.execute("SELECT a, b FROM matches")]
-        self.assertEqual(rows, [(r9, r10)])
-        self.assertEqual(s.requests_of(C)[-1]["id"], r11)
-        self.assertEqual(s.requests_of(C)[-1]["status"], "waiting")
+    def test_no_endpoint_offers_candidates(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "kudasan")
+        view = s.view(A, sid, 60)
+        self.assertNotIn("candidates", view)
+        self.assertTrue(all(p == {"hidden": True} for p in view["partners"]))
 
 
-class S5_IdentityHiddenUntilBothAccept(unittest.TestCase):
-    def leaks(self, view, who, phone):
-        text = json.dumps(view)
-        return "partner" in view or who in text or phone in text
+class S6_NeverGroupedOffOneRoutePath(unittest.TestCase):
+    def test_on_path_shares(self):
+        self.assertTrue(places.can_share("kudasan", "dholakuva_metro"))
 
+    def test_diverging_branches_never_share(self):
+        self.assertFalse(places.can_share("kudasan", "airport"))
+        self.assertFalse(places.can_share("gift_city", "kudasan"))
+
+    def test_matcher_refuses(self):
+        self.assertIsNone(matching.feasible(
+            [Rider(A, "kudasan"), Rider(B, "airport")]))
+        self.assertIsNotNone(matching.feasible(
+            [Rider(A, "kudasan"), Rider(B, "dholakuva_metro")]))
+
+
+class S7_NeverOppositeDirections(unittest.TestCase):
     def test(self):
-        s = Store()
-        r1 = s.post_request(A, "AAA111", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "BBB222", "from_campus", "svpi_airport", H(18), H(19))
-        view = s.match_for(A, r1)
-        self.assertTrue(view["matched"])
-        self.assertFalse(self.leaks(view, B, "BBB222"))             # nothing revealed yet
-        self.assertFalse(self.leaks(s.match_for(B, r2), A, "AAA111"))
-        s.accept(A, r1)
-        self.assertFalse(self.leaks(s.match_for(A, r1), B, "BBB222"))  # one accept is not enough
-        self.assertFalse(self.leaks(s.match_for(B, r2), A, "AAA111"))
-        s.accept(A, r1)                                             # nor accepting twice
-        self.assertFalse(self.leaks(s.match_for(A, r1), B, "BBB222"))
-        # and B's own list never names A
-        self.assertNotIn(A, json.dumps(s.requests_of(B)))
-
-    def test_through_web_app(self):
-        with Server() as srv:
-            _, a = srv.post("/api/post", trip(A, phone="AAA111"))
-            srv.post("/api/post", trip(B, phone="BBB222"))
-            srv.post("/api/accept", {"student": A, "id": a["id"]})
-            _, view = srv.post("/api/match", {"student": A, "id": a["id"]})
-            self.assertTrue(view["matched"])
-            self.assertFalse(self.leaks(view, B, "BBB222"))
+        self.assertIsNone(matching.feasible([
+            Rider(A, "kudasan", direction="from_campus"),
+            Rider(B, "kudasan", direction="to_campus")]))
 
 
-class S6_NonOverlappingWindowsNotMatched(unittest.TestCase):
+class S8_NeverSeatCapacityExceeded(unittest.TestCase):
     def test(self):
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(8), H(9)),
-            req("2", B, "svpi_airport", H(18), H(19)),
-        ])
-        self.assertEqual(pairs, [])
+        riders = [Rider(str(i), "kudasan", vehicle_pref="cab") for i in range(5)]
+        groups = matching.group_riders(riders)
+        self.assertTrue(all(len(g) <= fares.SEATS["cab"] for g in groups))
+        self.assertEqual(sum(len(g) for g in groups), 5)
 
-    def test_one_minute_apart(self):
-        # 18:00-18:59 and 19:00-20:00 do not share a minute
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19) - 1),
-            req("2", B, "svpi_airport", H(19), H(20)),
-        ])
-        self.assertEqual(pairs, [])
-
-    def test_touching_windows_do_overlap(self):
-        # the counterpart: windows are inclusive, so sharing 19:00 is enough
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19)),
-            req("2", B, "svpi_airport", H(19), H(20)),
-        ])
-        self.assertEqual(len(pairs), 1)
+    def test_auto_seats_three(self):
+        riders = [Rider(str(i), "kudasan", vehicle_pref="auto") for i in range(4)]
+        for g in matching.group_riders(riders):
+            self.assertLessEqual(len(g), fares.SEATS["auto"])
 
 
-class S7_DifferentPlacesNotMatched(unittest.TestCase):
+class S9_NeverLuggageCapacityExceeded(unittest.TestCase):
+    def test_two_heavy_riders_do_not_share_a_cab(self):
+        self.assertIsNone(matching.feasible([
+            Rider(A, "kudasan", vehicle_pref="cab", suitcases=2),
+            Rider(B, "kudasan", vehicle_pref="cab", suitcases=2)]))
+
+    def test_auto_cannot_take_two_suitcases(self):
+        self.assertIsNone(matching.feasible(
+            [Rider(A, "kudasan", vehicle_pref="auto", suitcases=2)]))
+
+    def test_units(self):
+        self.assertEqual(fares.luggage_units(handbags=2, suitcases=1), 5)
+
+
+class S10_VehiclePreferenceHonoured(unittest.TestCase):
+    def test_auto_and_cab_never_share(self):
+        self.assertIsNone(matching.feasible([
+            Rider(A, "kudasan", vehicle_pref="auto"),
+            Rider(B, "kudasan", vehicle_pref="cab")]))
+
+    def test_any_fits_either(self):
+        self.assertEqual(matching.feasible([
+            Rider(A, "kudasan", vehicle_pref="cab"),
+            Rider(B, "kudasan", vehicle_pref="any")]), "cab")
+        self.assertEqual(matching.feasible([
+            Rider(A, "kudasan", vehicle_pref="auto"),
+            Rider(B, "kudasan", vehicle_pref="any")]), "auto")
+
+
+class S11_NeverInTwoGroups(unittest.TestCase):
     def test(self):
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19)),
-            req("2", B, "kalupur_station", H(18), H(19)),
-        ])
-        self.assertEqual(pairs, [])
+        riders = [Rider(A, "kudasan"), Rider(B, "dholakuva_metro"),
+                  Rider(C, "airport")]
+        groups = matching.group_riders(riders)
+        seen = [r.id for g in groups for r in g]
+        self.assertEqual(sorted(seen), sorted([A, B, C]))
+        self.assertEqual(len(seen), len(set(seen)))
+
+    def test_cannot_join_a_second_slot(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        other = s.create_slot(B, "sargasan")
+        with self.assertRaises(Error):
+            s.join_slot(A, other, "sargasan")
 
 
-class S8_OppositeDirectionsNotMatched(unittest.TestCase):
+class S12_NeverIdentitiesBeforeFifteen(unittest.TestCase):
     def test(self):
-        pairs = find_matches([
-            req("1", A, "svpi_airport", H(18), H(19), direction="from_campus"),
-            req("2", B, "svpi_airport", H(18), H(19), direction="to_campus"),
-        ])
-        self.assertEqual(pairs, [])
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        view = s.view(A, sid, 20)
+        self.assertFalse(view["revealed"])
+        body = repr(view)
+        self.assertNotIn("bhav", body)
+        self.assertNotIn("relay-", body)
 
 
-class S9_ContactRevealedAfterBothAccept(unittest.TestCase):
+class S13_FreezeAndRevealAtFifteen(unittest.TestCase):
     def test(self):
-        s = Store()
-        r1 = s.post_request(A, "AAA", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "BBB", "from_campus", "svpi_airport", H(18), H(19))
-        s.accept(A, r1)
-        s.accept(B, r2)
-        view = s.match_for(A, r1)
-        self.assertTrue(view["both_accepted"])
-        self.assertEqual(view["partner"]["student"], B)
-        self.assertIn("contact", view["partner"])          # a contact is revealed...
-        self.assertNotIn("BBB", str(view))                 # ...but never the raw number
-        # and the other way round
-        other = s.match_for(B, r2)["partner"]
-        self.assertEqual(other["student"], A)
-        self.assertIn("contact", other)
-        self.assertNotIn("AAA", str(other))
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        before = s.freeze(sid)
+        view = s.view(A, sid, 15)
+        self.assertTrue(view["revealed"])
+        self.assertEqual(view["partners"][0]["name"], "bhav")
+        self.assertIn("contact", view["partners"][0])
+        self.assertEqual(before, s.freeze(sid))      # re-running changes nothing
+
+    def test_nobody_can_join_after_the_freeze(self):
+        s = fresh(A, B, C)
+        sid = s.create_slot(A, "kudasan")
+        s.freeze(sid)
+        with self.assertRaises(Error):
+            s.join_slot(C, sid, "kudasan")
 
 
-class S10_CancelOwnWaitingRequest(unittest.TestCase):
+class S14_NeverRawPhone(unittest.TestCase):
     def test(self):
-        s = Store()
-        r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
-        s.cancel(A, r1)
-        self.assertEqual(s.requests_of(A)[0]["status"], "cancelled")
-        # a cancelled request is never matched
-        r2 = s.post_request(B, "2", "from_campus", "svpi_airport", H(18), H(19))
-        self.assertEqual(s.requests_of(B)[0]["status"], "waiting")
-        self.assertEqual(s.requests_of(A)[0]["status"], "cancelled")
+        s = fresh(A, B)
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", B))
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        s.freeze(sid)
+        body = repr(s.view(A, sid, 10))
+        self.assertNotIn("9876543210", body)
+        self.assertIn("relay-", body)
 
-    def test_through_web_app(self):
-        with Server() as srv:
-            _, a = srv.post("/api/post", trip(A))
-            self.assertEqual(srv.post("/api/cancel", {"student": A, "id": a["id"]})[0], 200)
-            _, mine = srv.get("/api/requests?student=asha%40iitgn.ac.in")
-            self.assertEqual([q["status"] for q in mine], ["cancelled"])
+    def test_handle_is_stable(self):
+        self.assertEqual(mask_contact(A), mask_contact(A))
+        self.assertNotEqual(mask_contact(A), mask_contact(B))
 
 
-class S11_CannotActOnAnothersRequest(unittest.TestCase):
+class S15_CancelFreeUntilFreeze(unittest.TestCase):
+    def test_free_before(self):
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan")
+        s.cancel(A, sid, 60 * 7)
+        self.assertEqual(s.score(A), credibility.START)
+
+    def test_cancelled_rider_is_not_grouped(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "kudasan")
+        s.cancel(B, sid, 60 * 7)
+        self.assertEqual([g for g in s.grouping(sid)], [[A]])
+
+    def test_after_freeze_costs(self):
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan")
+        s.cancel(A, sid, 5)
+        self.assertEqual(s.score(A), credibility.START - 15)
+
+
+class S16_CredibilityStartsNeutralAndMoves(unittest.TestCase):
+    def test_start(self):
+        self.assertEqual(fresh(A).score(A), 70)
+
+    def test_each_event(self):
+        for event, expected in [("ride_completed", 73), ("cancel_early", 70),
+                                ("cancel_late", 65), ("cancel_after_freeze", 55),
+                                ("no_show", 45)]:
+            s = fresh(A)
+            s.adjust(A, event)
+            self.assertEqual(s.score(A), expected, event)
+
+    def test_clamped(self):
+        self.assertEqual(credibility.apply_event(0, "no_show"), 0)
+        self.assertEqual(credibility.apply_event(100, "ride_completed"), 100)
+
+    def test_cancel_event_boundaries(self):
+        self.assertEqual(credibility.cancel_event(14), "cancel_after_freeze")
+        self.assertEqual(credibility.cancel_event(15), "cancel_late")
+        self.assertEqual(credibility.cancel_event(6 * 60), "cancel_early")
+
+
+class S17_CredibilityDecaysTowardNeutral(unittest.TestCase):
+    def test(self):
+        self.assertAlmostEqual(credibility.decay(20), 22.5, places=4)
+        self.assertAlmostEqual(credibility.decay(100), 98.5, places=4)
+        self.assertAlmostEqual(credibility.decay(70), 70.0, places=4)
+
+
+class S18_NeverCredibilityExcludes(unittest.TestCase):
+    def test_zero_score_still_grouped(self):
+        riders = [Rider(A, "kudasan", score=0), Rider(B, "dholakuva_metro", score=100)]
+        self.assertEqual(len(matching.reoptimise(riders)), 1)
+
+    def test_spread_breaks_ties(self):
+        # four riders to one stop, cab seats 4 -> all fit; spread is the tiebreak
+        riders = [Rider(A, "kudasan", score=10), Rider(B, "kudasan", score=90)]
+        self.assertEqual(credibility.spread([r.score for r in riders]), 80.0)
+        self.assertEqual(credibility.spread([50]), 0.0)
+
+
+class S19_GpsCheckInAtPickup(unittest.TestCase):
+    def setUp(self):
+        self.s = fresh(A)
+        self.sid = self.s.create_slot(A, "kudasan")
+
+    def test_inside_window_and_fence(self):
+        self.assertEqual(
+            self.s.check_in(A, self.sid, *at(10), 20, 5), "attended")
+        self.assertEqual(self.s.score(A), credibility.START + 3)
+
+    def test_outside_fence_rejected(self):
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.sid, *at(500), 20, 5)
+
+    def test_outside_window_rejected(self):
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.sid, *at(10), 20, 30)
+
+    def test_poor_accuracy_rejected(self):
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.sid, *at(10), PICKUP_RADIUS_M + 1, 5)
+
+    def test_no_check_in_is_a_no_show(self):
+        self.s.close_attendance(self.sid)
+        self.assertEqual(self.s.score(A), credibility.START - 25)
+
+
+class S20_ShareAndSavingShown(unittest.TestCase):
+    def test_known_chain(self):
+        riders = [(A, "dholakuva_metro"), (B, "kudasan")]
+        share = fares.shares(riders, "cab")
+        # cab: base 20 + 16.5/km; metro 6 km, kudasan 12 km
+        self.assertAlmostEqual(share[A], 59.5, places=2)
+        self.assertAlmostEqual(share[B], 158.5, places=2)
+
+    def test_shares_sum_to_one_vehicle_fare(self):
+        riders = [(A, "dholakuva_metro"), (B, "kudasan"), (C, "kudasan")]
+        total = sum(fares.shares(riders, "cab").values())
+        self.assertAlmostEqual(total, fares.solo_fare("kudasan", "cab"), places=1)
+
+    def test_saving_is_solo_minus_share(self):
+        out = fares.savings([(A, "dholakuva_metro"), (B, "kudasan")], "cab")
+        self.assertAlmostEqual(out[A]["saving"],
+                               out[A]["solo"] - out[A]["share"], places=2)
+        self.assertTrue(out[A]["estimate"])
+
+
+class S21_NeverHandlesMoney(unittest.TestCase):
+    def test_every_amount_is_an_estimate(self):
+        out = fares.savings([(A, "kudasan"), (B, "dholakuva_metro")], "cab")
+        self.assertTrue(all(v["estimate"] for v in out.values()))
+
+    def test_no_payment_surface(self):
+        import app.server as server
+        text = pathlib.Path(server.__file__).read_text().lower()
+        for word in ("payment", "razorpay", "stripe", "upi", "card_number"):
+            self.assertNotIn(word, text)
+
+
+class S22_NeverActOnAnothersRequest(unittest.TestCase):
     def test_cancel(self):
-        s = Store()
-        r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
         with self.assertRaises(Error):
-            s.cancel(B, r1)                           # B cannot cancel A's request
-        self.assertEqual(s.requests_of(A)[0]["status"], "waiting")
+            s.cancel(B, sid, 60)
 
     def test_view(self):
-        s = Store()
-        r1 = s.post_request(A, "1", "from_campus", "svpi_airport", H(18), H(19))
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
         with self.assertRaises(Error):
-            s.match_for(B, r1)                        # B cannot read A's match
+            s.view(B, sid, 60)
 
-    def test_accept(self):
-        s = Store()
-        r1 = s.post_request(A, "AAA", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "BBB", "from_campus", "svpi_airport", H(18), H(19))
-        s.accept(B, r2)
+    def test_check_in(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
         with self.assertRaises(Error):
-            s.accept(B, r1)                           # B cannot accept on A's behalf
-        self.assertFalse(s.match_for(A, r1)["you_accepted"])
-        self.assertNotIn("partner", s.match_for(B, r2))
-
-    def test_through_web_app(self):
-        with Server() as srv:
-            _, a = srv.post("/api/post", trip(A))
-            self.assertEqual(srv.post("/api/cancel", {"student": B, "id": a["id"]})[0], 400)
-            self.assertEqual(srv.post("/api/match", {"student": B, "id": a["id"]})[0], 400)
-            self.assertEqual(srv.store.requests_of(A)[0]["status"], "waiting")
+            s.check_in(B, sid, *at(5), 20, 5)
 
 
-class S12_NeverRawPhone(unittest.TestCase):
+class S23_ProvisionalThenReoptimisedOnceAtFifteen(unittest.TestCase):
+    def test_reoptimise_beats_join_order(self):
+        # joined in an order that pairs the far rider with the near one first,
+        # stranding a rider who could have shared
+        riders = [Rider(A, "airport"), Rider(B, "dholakuva_metro"),
+                  Rider(C, "kudasan"), Rider(D, "sargasan")]
+        best = matching.reoptimise(riders)
+        seated = sum(len(g) for g in best if len(g) > 1)
+        self.assertGreaterEqual(seated, 3)
+
+    def test_frozen_grouping_never_changes(self):
+        s = fresh(A, B)
+        sid = s.create_slot(A, "kudasan")
+        s.join_slot(B, sid, "dholakuva_metro")
+        first = s.freeze(sid)
+        self.assertEqual(first, s.grouping(sid))
+        self.assertEqual(first, s.freeze(sid))
+
+
+class S24_NeverNonIitgnSignIn(unittest.TestCase):
+    def test_verified_iitgn_allowed(self):
+        self.assertTrue(identity_allowed(claims(A)))
+        self.assertEqual(verify_token("t", lambda t: claims(A))["email"], A)
+
+    def test_rejections(self):
+        for bad in [claims("x@gmail.com"),
+                    claims(A, verified=False),
+                    claims("x@iitgn.ac.in.evil.com"),
+                    claims("x@xiitgn.ac.in"),
+                    claims("@iitgn.ac.in"),
+                    {}]:
+            self.assertFalse(identity_allowed(bad), bad)
+
+    def test_missing_token(self):
+        with self.assertRaises(AuthError):
+            verify_token("", lambda t: claims(A))
+
+    def test_no_session_no_action(self):
+        s = Store()
+        with self.assertRaises(Error):
+            s.create_slot("nobody@iitgn.ac.in", "kudasan")
+
+
+class S25_NeverSilentlyUnmatched(unittest.TestCase):
     def test(self):
-        s = Store()
-        r1 = s.post_request(A, "9876543210", "from_campus", "svpi_airport", H(18), H(19))
-        r2 = s.post_request(B, "9123456789", "from_campus", "svpi_airport", H(18), H(19))
-        s.accept(A, r1)
-        s.accept(B, r2)
-        view = s.match_for(A, r1)
-        self.assertIn("contact", view["partner"])
-        self.assertNotIn("phone", view["partner"])         # no raw-phone field
-        self.assertNotIn("9123456789", str(view))          # the full number never appears
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan")
+        s.freeze(sid)
+        view = s.view(A, sid, 10)
+        self.assertEqual(view["status"], "unmatched")
+        self.assertEqual(view["partners"], [])
+        self.assertEqual(s.score(A), credibility.START)
 
 
 if __name__ == "__main__":

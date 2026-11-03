@@ -131,6 +131,60 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 #msg{margin:0 0 12px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
+/* ---- Uber-style destination entry ------------------------------------- */
+.hero-q{font-size:1.5rem;line-height:1.25;letter-spacing:-.02em;margin:0 0 12px}
+.searchbox{position:relative;display:flex;align-items:center}
+.searchbox input{padding-left:40px;padding-right:40px;font-size:1rem}
+.searchicon{
+  position:absolute;left:12px;width:18px;height:18px;pointer-events:none;
+  background:currentColor;color:var(--text-muted);
+  -webkit-mask:var(--search-mask) center/contain no-repeat;
+  mask:var(--search-mask) center/contain no-repeat;
+}
+:root{--search-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E");}
+.iconbtn{
+  position:absolute;right:6px;min-height:34px;min-width:34px;padding:0;
+  border:0;background:transparent;color:var(--text-muted);font-size:1.1rem;
+}
+.iconbtn::before{content:"\00d7";font-size:1.4rem;line-height:1}
+
+.places{list-style:none;margin:8px 0 0;padding:0;max-height:46vh;overflow:auto}
+.places li+li{border-top:1px solid var(--border)}
+.places button{
+  display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  background:transparent;border:0;border-radius:10px;padding:12px 8px;
+  min-height:var(--tap);
+}
+.places button:hover{background:var(--surface-2)}
+.places .pin{color:var(--accent);flex:none}
+.places .nm{font-weight:600;overflow-wrap:anywhere}
+.places .km{margin-left:auto;color:var(--text-muted);font-size:.85rem;flex:none}
+
+.chip.toggle[aria-pressed="true"]{
+  background:var(--accent-weak);border-color:var(--accent);color:var(--accent);
+  font-weight:700;
+}
+.chip.toggle[aria-pressed="true"]::before{content:"\2713\00a0"}
+
+/* ---- ride option cards, price on the right ---------------------------- */
+.opt{
+  display:flex;gap:12px;align-items:center;width:100%;text-align:left;
+  padding:12px 8px;border:0;border-radius:12px;background:transparent;
+  border-top:1px solid var(--border);min-height:64px;
+}
+.opt:hover:not([disabled]){background:var(--surface-2)}
+.opt .veh{
+  width:40px;height:40px;flex:none;display:grid;place-items:center;
+  border-radius:10px;background:var(--surface-2);color:var(--accent);
+}
+.opt .body{flex:1;min-width:0}
+.opt .ttl{font-weight:650;overflow-wrap:anywhere}
+.opt .sub{font-size:.84rem;color:var(--text-muted);overflow-wrap:anywhere}
+.opt .price{text-align:right;flex:none}
+.opt .price .amt{font-weight:700;font-size:1.05rem;white-space:nowrap}
+.opt .price .save{font-size:.78rem;color:var(--good);white-space:nowrap}
+.opt[disabled]{opacity:.68}
+
 @media (prefers-reduced-motion: no-preference){
   .card{transition:border-color .15s ease}
 }
@@ -145,6 +199,7 @@ button[disabled]{opacity:.55;cursor:not-allowed}
     </svg>
     <h1>Campus Cab Share</h1>
     <div class="spacer"></div>
+    <span id="score"></span>
     <button id="theme" aria-label="Switch colour theme" title="Switch colour theme"
             style="min-width:var(--tap)">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
@@ -174,52 +229,68 @@ button[disabled]{opacity:.55;cursor:not-allowed}
     </p>
   </section>
 
-  <!-- create a slot -->
-  <section class="card" id="create-card" hidden>
-    <h2>Post a trip</h2>
-    <label for="dest">Where to</label>
-    <select id="dest"></select>
-    <div class="row">
-      <div>
-        <label for="dir">Direction</label>
-        <select id="dir">
-          <option value="from_campus">Leaving campus</option>
-          <option value="to_campus">Back to campus</option>
-        </select>
-      </div>
-      <div>
-        <label for="veh">Vehicle</label>
-        <select id="veh">
-          <option value="any">Any</option>
-          <option value="auto">Auto</option>
-          <option value="cab">Cab</option>
-        </select>
-      </div>
+  <!-- where to -->
+  <section class="card hero" id="where-card" hidden>
+    <h2 class="hero-q">Where to?</h2>
+    <div class="searchbox">
+      <span class="searchicon" aria-hidden="true"></span>
+      <input id="q" type="search" role="combobox" aria-expanded="false"
+             aria-controls="places" aria-autocomplete="list"
+             autocomplete="off" spellcheck="false"
+             placeholder="Search airport, metro, station&hellip;">
+      <button id="q-clear" class="iconbtn" hidden aria-label="Clear destination"></button>
     </div>
-    <div class="row">
-      <div>
-        <label for="bags">Handbags</label>
-        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric">
+    <ul class="places" id="places" role="listbox" aria-label="Destinations"></ul>
+
+    <div id="prefs" hidden>
+      <label id="veh-label">Vehicle</label>
+      <ul class="chips" role="group" aria-labelledby="veh-label" id="veh-group">
+        <li><button class="chip toggle" data-veh="any" aria-pressed="true">Any</button></li>
+        <li><button class="chip toggle" data-veh="auto" aria-pressed="false">Auto</button></li>
+        <li><button class="chip toggle" data-veh="cab" aria-pressed="false">Cab</button></li>
+      </ul>
+      <div class="row">
+        <div>
+          <label for="bags">Handbags</label>
+          <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric">
+        </div>
+        <div>
+          <label for="cases">Suitcases</label>
+          <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric">
+        </div>
       </div>
-      <div>
-        <label for="cases">Suitcases</label>
-        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric">
+      <div class="row">
+        <div>
+          <label for="dir">Direction</label>
+          <select id="dir">
+            <option value="from_campus">Leaving campus</option>
+            <option value="to_campus">Back to campus</option>
+          </select>
+        </div>
+        <div>
+          <label for="when">Leaving at</label>
+          <input id="when" type="datetime-local">
+        </div>
       </div>
+      <p style="margin:14px 0 0">
+        <button class="primary full" id="find-btn">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/></svg>
+          Find rides
+        </button>
+      </p>
     </div>
-    <label for="when">Leaving at</label>
-    <input id="when" type="datetime-local">
-    <p style="margin:12px 0 0">
-      <button class="primary full" id="create-btn">
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        Post trip
-      </button>
-    </p>
   </section>
 
-  <!-- open slots -->
-  <section class="card" id="slots-card" hidden>
-    <h2>Open trips you can join</h2>
-    <div id="slots"></div>
+  <!-- results -->
+  <section class="card" id="results-card" hidden>
+    <h2 id="results-title">Rides going your way</h2>
+    <div id="results"></div>
+    <p style="margin:14px 0 0">
+      <button class="full" id="post-btn">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        Post my own trip instead
+      </button>
+    </p>
   </section>
 
   <!-- my trip -->
@@ -231,8 +302,8 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 
 <script>
 const $ = (s) => document.querySelector(s);
-const api = (path) => path;              // same origin
-let session = null, places = [], mySlot = null, timer = null;
+const $$ = (s) => [...document.querySelectorAll(s)];
+let session = null, places = [], chosen = null, mySlot = null;
 
 /* ---- inline SVG icons (Heroicons-style paths, never emoji) ------------- */
 const ICON = {
@@ -242,94 +313,228 @@ const ICON = {
   check:'M20 6 9 17l-5-5',
   alert:'M12 9v4M12 17h.01|M10.3 4 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0z',
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2|M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
-  bag:  'M6 7h12l1 14H5L6 7z|M9 7V5a3 3 0 0 1 6 0v2',
-  rupee:'M6 4h12M6 9h12M16 4c0 5-4 5-7 5l7 11'
+  cab:  'M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z',
+  auto: 'M7 17h10M6 17v2M18 17v2M5 12h14l1 5H4zM8 12V8h5l3 4'
 };
-function svg(name, cls = 'icon'){
-  const paths = (ICON[name] || '').split('|')
-    .map(d => `<path d="${d}"/>`).join('');
-  return `<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
+function svg(name, extra){
+  const paths = (ICON[name]||'').split('|').map(d => `<path d="${d}"/>`).join('');
+  return `<svg class="icon ${extra||''}" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
 }
+const rupee = (n) => '₹' + Math.round(n);
 
 function say(text, kind){
-  const el = $('#msg');
-  el.innerHTML = text
-    ? `<span class="badge ${kind || 'info'}">${svg(kind === 'bad' ? 'alert' : 'check')}<span>${text}</span></span>`
+  $('#msg').innerHTML = text
+    ? `<span class="badge ${kind||'info'}">${svg(kind==='bad'?'alert':'check')}<span>${text}</span></span>`
     : '';
 }
 
 async function call(method, path, body){
-  const res = await fetch(api(path), {
+  const res = await fetch(path, {
     method,
-    headers: {'Content-Type':'application/json',
-              ...(session ? {Authorization:'Bearer ' + session} : {})},
+    headers:{'Content-Type':'application/json',
+             ...(session?{Authorization:'Bearer '+session}:{})},
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   let data = {};
-  try { data = await res.json(); } catch (_) {}
-  if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
+  try{ data = await res.json(); }catch(_){}
+  if(!res.ok) throw new Error(data.error || `request failed (${res.status})`);
   return data;
 }
 
-/* ---- rendering --------------------------------------------------------- */
-function placeName(id){
-  const p = places.find(p => p.id === id);
-  return p ? p.name : id;
+const placeName = (id) => (places.find(p => p.id === id) || {}).name || id;
+function prefs(){
+  const on = $$('.chip.toggle').find(b => b.getAttribute('aria-pressed')==='true');
+  return {vehicle_pref: on ? on.dataset.veh : 'any',
+          handbags:+$('#bags').value, suitcases:+$('#cases').value,
+          direction:$('#dir').value};
 }
 
-function renderSlots(list){
-  const box = $('#slots');
-  if (!list.length){
-    box.innerHTML = `<p class="muted" style="margin:0">No open trips yet. Post one and
-      someone heading the same way can join.</p>`;
-    return;
-  }
-  box.innerHTML = list.map(s => `
-    <div style="padding:10px 0;border-top:1px solid var(--border)">
-      <div class="slot">
-        <span style="color:var(--accent)">${svg('pin')}</span>
-        <span class="meta">
-          <span class="where">${placeName(s.destination || '')}</span>
-          <span class="sub">${new Date(s.departure*1000).toLocaleString()} ·
-            ${s.direction === 'to_campus' ? 'to campus' : 'leaving campus'}</span>
-        </span>
-        <button data-join="${s.id}">Join</button>
-      </div>
-    </div>`).join('');
-  box.querySelectorAll('[data-join]').forEach(b =>
+/* ---- destination type-ahead -------------------------------------------- */
+function renderPlaces(filter){
+  const term = (filter||'').trim().toLowerCase();
+  const list = places.filter(p => !term || p.name.toLowerCase().includes(term));
+  const box = $('#places');
+  $('#q').setAttribute('aria-expanded', String(!chosen));
+  if(chosen){ box.innerHTML = ''; return; }
+  box.innerHTML = list.length ? list.map(p => `
+    <li role="option"><button data-place="${p.id}">
+      <span class="pin">${svg('pin')}</span>
+      <span class="nm">${p.name}</span>
+      <span class="km">${p.km_from_campus} km</span>
+    </button></li>`).join('')
+    : `<li><p class="muted" style="padding:10px 8px;margin:0">
+         No place matches that. Only the listed stops are served for now.</p></li>`;
+  box.querySelectorAll('[data-place]').forEach(b =>
+    b.addEventListener('click', () => pick(b.dataset.place)));
+}
+
+function pick(id){
+  chosen = id;
+  $('#q').value = placeName(id);
+  $('#q-clear').hidden = false;
+  $('#prefs').hidden = false;
+  renderPlaces();
+  findRides();
+}
+
+function clearPick(){
+  chosen = null; $('#q').value = ''; $('#q-clear').hidden = true;
+  $('#prefs').hidden = true; $('#results-card').hidden = true;
+  renderPlaces(); $('#q').focus();
+}
+
+/* ---- search ------------------------------------------------------------ */
+async function findRides(){
+  if(!chosen) return;
+  const p = prefs();
+  const qs = new URLSearchParams({destination:chosen, direction:p.direction,
+    vehicle_pref:p.vehicle_pref, handbags:p.handbags, suitcases:p.suitcases});
+  try{ renderResults((await call('GET','/search?'+qs.toString())).results); }
+  catch(e){ say(e.message,'bad'); }
+}
+
+function renderResults(list){
+  const can = list.filter(r => r.joinable);
+  const cannot = list.filter(r => !r.joinable);
+  $('#results-card').hidden = false;
+  $('#results-title').textContent = can.length
+    ? `${can.length} ride${can.length>1?'s':''} going your way`
+    : 'No ride matches yet';
+
+  const card = (r) => `
+    <button class="opt" data-join="${r.slot}">
+      <span class="veh">${svg(r.vehicle === 'auto' ? 'auto' : 'cab')}</span>
+      <span class="body">
+        <span class="ttl">${placeName(r.destination)}</span>
+        <span class="sub">in ${r.minutes_away} min &middot; ${r.riders} already sharing &middot; ${r.vehicle}</span>
+      </span>
+      <span class="price">
+        <span class="amt">${rupee(r.share)}</span>
+        <span class="save">save ${rupee(r.saving)}</span>
+      </span>
+    </button>`;
+
+  const blocked = (r) => `
+    <button class="opt" disabled>
+      <span class="veh">${svg('alert')}</span>
+      <span class="body">
+        <span class="ttl">${placeName(r.destination)}</span>
+        <span class="sub">in ${r.minutes_away} min &middot; ${r.riders} sharing</span>
+      </span>
+      <span class="price">
+        <span class="badge warn">${svg('alert')}<span>${r.reason}</span></span>
+      </span>
+    </button>`;
+
+  $('#results').innerHTML =
+    (can.map(card).join('') || `<p class="muted" style="margin:0 0 4px">
+       Nobody is heading there yet in a vehicle that fits you. Post your own
+       trip and someone on the same route can join it.</p>`) +
+    (cannot.length ? `<details style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer;min-height:var(--tap);display:flex;align-items:center">
+          ${cannot.length} nearby trip${cannot.length>1?'s':''} that cannot take you</summary>
+        ${cannot.map(blocked).join('')}</details>` : '') +
+    `<p class="est" style="margin:10px 0 0">Fares are estimates. Nothing is charged in this app.</p>`;
+
+  $('#results').querySelectorAll('[data-join]').forEach(b =>
     b.addEventListener('click', () => joinSlot(b.dataset.join)));
 }
 
+/* ---- actions ----------------------------------------------------------- */
+async function signIn(){
+  const email = $('#email').value.trim();
+  if(!email.endsWith('@iitgn.ac.in')){ say('Use your @iitgn.ac.in address','bad'); return; }
+  try{
+    const out = await call('POST','/signin',{token:'dev:'+email});
+    session = out.session;
+    say('Signed in as '+out.email,'good');
+    $('#signin-card').hidden = true; $('#where-card').hidden = false;
+    await loadPlaces(); await loadMe(); await refresh();
+    $('#q').focus();
+  }catch(e){ say(e.message,'bad'); }
+}
+
+async function loadMe(){
+  try{
+    const me = await call('GET','/me');
+    const n = Math.round(me.credibility);
+    const band = n>=80?['good','Reliable']:n>=55?['info','Steady']:n>=35?['warn','Shaky']:['bad','Unreliable'];
+    $('#score').innerHTML = `<span class="badge ${band[0]}" title="Credibility ${n} of 100">
+      ${svg('user')}<span>${band[1]} &middot; ${n}</span></span>`;
+  }catch(_){ $('#score').innerHTML=''; }
+}
+
+async function loadPlaces(){
+  places = (await call('GET','/places')).places;
+  renderPlaces();
+  const t = new Date(Date.now()+90*60*1000);
+  t.setMinutes(t.getMinutes()-t.getTimezoneOffset());
+  $('#when').value = t.toISOString().slice(0,16);
+}
+
+async function postTrip(){
+  if(!chosen){ say('Pick a destination first','bad'); return; }
+  try{
+    const when = new Date($('#when').value).getTime()/1000;
+    if(!when){ say('Pick a departure time','bad'); return; }
+    const out = await call('POST','/slots',
+      Object.assign({destination:chosen, departure:when}, prefs()));
+    mySlot = out.slot; say('Trip posted','good');
+    $('#results-card').hidden = true; await refresh();
+  }catch(e){ say(e.message,'bad'); }
+}
+
+async function joinSlot(id){
+  try{
+    await call('POST','/slots/'+id+'/join',
+      Object.assign({destination:chosen}, prefs()));
+    mySlot = +id; say('Joined','good');
+    $('#results-card').hidden = true; await refresh();
+  }catch(e){ say(e.message,'bad'); }
+}
+
+async function cancelTrip(){
+  try{ await call('POST','/slots/'+mySlot+'/cancel',{}); mySlot=null;
+       say('Cancelled','good'); await refresh(); }
+  catch(e){ say(e.message,'bad'); }
+}
+
+async function checkIn(){
+  if(!navigator.geolocation){ say('This device has no location support','bad'); return; }
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try{
+      const out = await call('POST','/slots/'+mySlot+'/checkin',{
+        lat:pos.coords.latitude, lon:pos.coords.longitude,
+        accuracy_m:pos.coords.accuracy});
+      say('Checked in, '+out.status,'good');
+    }catch(e){ say(e.message,'bad'); }
+  }, () => say('Location permission is needed to check in','bad'),
+     {enableHighAccuracy:true, timeout:10000});
+}
+
 function renderTrip(t){
-  const hidden = !t.revealed;
-  const people = (t.partners || []).map(p => p.hidden
+  const people = (t.partners||[]).map(p => p.hidden
     ? `<div class="hidden-person">${svg('lock')}
          <span>Co-passenger hidden until 15 minutes before departure</span></div>`
     : `<div class="chip">${svg('user')}<span>${p.name}</span>
          <span class="muted">${p.contact}</span></div>`).join('');
-
-  const statusBadge = t.status === 'matched'
+  const badge = t.status==='matched'
     ? `<span class="badge good">${svg('check')}<span>Matched</span></span>`
     : `<span class="badge warn">${svg('alert')}<span>No co-passenger yet</span></span>`;
-
   const mine = t.fares && t.fares[t.me];
   const money = mine ? `
-    <div class="save">
-      <span class="muted">Your share</span>
-      <strong>${svg('rupee')}${mine.share.toFixed(0)}</strong>
-    </div>
-    <div class="save">
-      <span class="muted">You save</span>
-      <strong style="color:var(--good)">${svg('rupee')}${mine.saving.toFixed(0)}</strong>
-    </div>
-    <p class="est">Estimate only — fares are not collected in this app.</p>` : '';
+    <div class="save"><span class="muted">Your share</span>
+      <strong>${rupee(mine.share)}</strong></div>
+    <div class="save"><span class="muted">You save</span>
+      <strong style="color:var(--good)">${rupee(mine.saving)}</strong></div>
+    <p class="est">Estimate only. Fares are not collected in this app.</p>` : '';
 
   $('#trip').innerHTML = `
     <ul class="chips" style="margin-bottom:10px">
-      <li>${statusBadge}</li>
+      <li>${badge}</li>
       <li class="chip">${svg('pin')}<span>${placeName(t.destination)}</span></li>
       <li class="chip">${svg('clock')}<span>${new Date(t.departure*1000).toLocaleString()}</span></li>
-      ${hidden ? `<li><span class="badge info">${svg('lock')}<span>Identities hidden</span></span></li>` : ''}
+      ${!t.revealed?`<li><span class="badge info">${svg('lock')}<span>Identities hidden</span></span></li>`:''}
     </ul>
     ${people || `<p class="muted" style="margin:0">Waiting for someone to join.</p>`}
     ${money}
@@ -341,96 +546,37 @@ function renderTrip(t){
   $('#checkin-btn').addEventListener('click', checkIn);
 }
 
-/* ---- actions ----------------------------------------------------------- */
-async function signIn(){
-  const email = $('#email').value.trim();
-  if (!email.endsWith('@iitgn.ac.in')){
-    say('Use your @iitgn.ac.in address', 'bad'); return;
-  }
-  try{
-    const out = await call('POST','/signin',{token:'dev:'+email});
-    session = out.session;
-    say('Signed in as ' + out.email, 'good');
-    $('#signin-card').hidden = true;
-    $('#create-card').hidden = false;
-    $('#slots-card').hidden = false;
-    await loadPlaces(); await refresh();
-  }catch(e){ say(e.message, 'bad'); }
-}
-
-async function loadPlaces(){
-  const out = await call('GET','/places');
-  places = out.places;
-  $('#dest').innerHTML = places
-    .map(p => `<option value="${p.id}">${p.name} — ${p.km_from_campus} km</option>`).join('');
-  const t = new Date(Date.now() + 90*60*1000);
-  t.setMinutes(t.getMinutes() - t.getTimezoneOffset());
-  $('#when').value = t.toISOString().slice(0,16);
-}
-
-async function createSlot(){
-  try{
-    const when = new Date($('#when').value).getTime()/1000;
-    if (!when){ say('Pick a departure time','bad'); return; }
-    const out = await call('POST','/slots',{
-      destination:$('#dest').value, departure:when,
-      direction:$('#dir').value, vehicle_pref:$('#veh').value,
-      handbags:+$('#bags').value, suitcases:+$('#cases').value});
-    mySlot = out.slot; say('Trip posted','good'); await refresh();
-  }catch(e){ say(e.message,'bad'); }
-}
-
-async function joinSlot(id){
-  try{
-    await call('POST',`/slots/${id}/join`,{
-      destination:$('#dest').value, vehicle_pref:$('#veh').value,
-      handbags:+$('#bags').value, suitcases:+$('#cases').value});
-    mySlot = +id; say('Joined','good'); await refresh();
-  }catch(e){ say(e.message,'bad'); }
-}
-
-async function cancelTrip(){
-  try{ await call('POST',`/slots/${mySlot}/cancel`,{});
-       mySlot=null; say('Cancelled','good'); await refresh(); }
-  catch(e){ say(e.message,'bad'); }
-}
-
-async function checkIn(){
-  if (!navigator.geolocation){ say('This device has no location support','bad'); return; }
-  navigator.geolocation.getCurrentPosition(async pos => {
-    try{
-      const out = await call('POST',`/slots/${mySlot}/checkin`,{
-        lat:pos.coords.latitude, lon:pos.coords.longitude,
-        accuracy_m:pos.coords.accuracy});
-      say('Checked in — ' + out.status,'good');
-    }catch(e){ say(e.message,'bad'); }
-  }, () => say('Location permission is needed to check in','bad'),
-     {enableHighAccuracy:true, timeout:10000});
-}
-
 async function refresh(){
   try{
-    const out = await call('GET','/slots');
-    renderSlots(out.slots.filter(s => s.id !== mySlot));
-    if (mySlot){
-      const t = await call('GET',`/slots/${mySlot}`);
-      t.me = t.me || null;
-      $('#trip-card').hidden = false; renderTrip(t);
-    } else { $('#trip-card').hidden = true; }
-  }catch(e){ /* a refresh failing should not wipe the screen */ }
+    if(mySlot){
+      const t = await call('GET','/slots/'+mySlot);
+      $('#trip-card').hidden = false; $('#where-card').hidden = true; renderTrip(t);
+    }else{
+      $('#trip-card').hidden = true; $('#where-card').hidden = false;
+      if(chosen) await findRides();
+    }
+  }catch(_){ }
 }
 
 /* ---- wiring ------------------------------------------------------------ */
 $('#signin-btn').addEventListener('click', signIn);
-$('#email').addEventListener('keydown', e => { if (e.key==='Enter') signIn(); });
-$('#create-btn').addEventListener('click', createSlot);
+$('#email').addEventListener('keydown', e => { if(e.key==='Enter') signIn(); });
+$('#q').addEventListener('input', e => { chosen=null; $('#q-clear').hidden=!e.target.value;
+                                         $('#prefs').hidden=true; renderPlaces(e.target.value); });
+$('#q-clear').addEventListener('click', clearPick);
+$('#find-btn').addEventListener('click', findRides);
+$('#post-btn').addEventListener('click', postTrip);
+$$('.chip.toggle').forEach(b => b.addEventListener('click', () => {
+  $$('.chip.toggle').forEach(o => o.setAttribute('aria-pressed','false'));
+  b.setAttribute('aria-pressed','true'); findRides();
+}));
+['#bags','#cases','#dir'].forEach(sel => $(sel).addEventListener('change', findRides));
 $('#theme').addEventListener('click', () => {
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  const now = document.documentElement.getAttribute('data-theme')
-           || (dark ? 'dark' : 'light');
-  document.documentElement.setAttribute('data-theme', now === 'dark' ? 'light' : 'dark');
+  const now = document.documentElement.getAttribute('data-theme') || (dark?'dark':'light');
+  document.documentElement.setAttribute('data-theme', now==='dark'?'light':'dark');
 });
-timer = setInterval(() => { if (session) refresh(); }, 15000);
+setInterval(() => { if(session){ refresh(); loadMe(); } }, 15000);
 </script>
 </body>
 </html>

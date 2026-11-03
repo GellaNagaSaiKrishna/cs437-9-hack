@@ -104,6 +104,23 @@ def make_handler(store, verifier=None):
                     SESSIONS[token] = email
                     return 200, {"session": token, "email": email}
 
+                if method == "GET" and parts == ["search"]:
+                    from urllib.parse import parse_qs, urlparse
+                    q = parse_qs(urlparse(self.path).query)
+                    first = lambda k, d=None: q.get(k, [d])[0]
+                    within = first("within_minutes")
+                    return 200, {"results": store.search(
+                        self._who(), first("destination"),
+                        first("direction", "from_campus"),
+                        first("vehicle_pref", "any"),
+                        int(first("handbags", 0) or 0),
+                        int(first("suitcases", 0) or 0),
+                        float(within) if within else None)}
+
+                if method == "GET" and parts == ["me"]:
+                    email = self._who()
+                    return 200, {"email": email, "credibility": store.score(email)}
+
                 if method == "POST" and parts == ["slots"]:
                     b = self._body()
                     sid = store.create_slot(

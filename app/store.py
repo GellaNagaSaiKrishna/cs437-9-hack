@@ -152,6 +152,74 @@ class Store:
             "        WHERE m2.slot_id = s.id AND m2.state = 'joined') AS riders "
             "FROM slots s WHERE s.frozen = 0")
 
+    def search(self, email, destination, direction="from_campus",
+               vehicle_pref="any", handbags=0, suitcases=0,
+               within_minutes=None):
+        """Open slots this rider could actually join, cheapest share first.
+
+        Every slot is tested by building the group that *would* exist and
+        running the same feasibility rules the matcher uses - so a slot is only
+        offered if joining it would really work. Slots that cannot take this
+        rider are still returned, with the reason, because "no auto has room
+        for your suitcase" is more useful than an empty list.
+        """
+        places.check(destination)
+        self.tick_all()
+        me = matching.Rider(email, destination, direction, vehicle_pref,
+                            handbags, suitcases, self.score(email))
+        out = []
+        for row in self.open_slots():
+            slot_id = row["id"]
+            if self.db.one("SELECT 1 FROM members WHERE slot_id=? AND email=?",
+                           (slot_id, email)):
+                continue                       # already in it
+            minutes = self.minutes_to(slot_id)
+            if within_minutes is not None and minutes > within_minutes:
+                continue
+            existing = self._riders(slot_id)
+            if not existing:
+                continue
+            entry = {"slot": slot_id, "departure": row["departure"],
+                     "minutes_away": round(minutes),
+                     "destination": row["destination"],
+                     "riders": len(existing), "joinable": False, "reason": None}
+
+            if row["direction"] != direction:
+                entry["reason"] = "goes the other way"
+            else:
+                vehicle = matching.feasible(existing + [me])
+                if vehicle is None:
+                    entry["reason"] = self._why_not(existing, me)
+                else:
+                    group = [(r.id, r.destination) for r in existing] + \
+                            [(email, destination)]
+                    money = fares.savings(group, vehicle)[email]
+                    entry.update(joinable=True, vehicle=vehicle,
+                                 share=money["share"], saving=money["saving"],
+                                 solo=money["solo"], estimate=True)
+            out.append(entry)
+        # joinable first, then the biggest saving
+        out.sort(key=lambda e: (not e["joinable"], -(e.get("saving") or 0)))
+        return out
+
+    @staticmethod
+    def _why_not(existing, me):
+        """A plain reason a rider cannot join, for the UI to show."""
+        dests = [r.destination for r in existing]
+        if not all(places.can_share(me.destination, d) for d in dests):
+            return "not on the same route"
+        if not any(matching.accepts(r, v) and matching.accepts(me, v)
+                   for v in matching.VEHICLES for r in existing):
+            return "different vehicle preference"
+        riders = existing + [me]
+        for v in matching.VEHICLES:
+            if all(matching.accepts(r, v) for r in riders):
+                if len(riders) > fares.SEATS[v]:
+                    return "no seat left"
+                if sum(r.units for r in riders) > fares.LUGGAGE_UNITS[v]:
+                    return "not enough luggage room"
+        return "cannot be combined"
+
     def members(self, slot_id, state="joined"):
         return self.db.query(
             "SELECT * FROM members WHERE slot_id=? AND state=?", (slot_id, state))

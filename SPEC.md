@@ -34,7 +34,7 @@ was missing before.
 1. **Masked contact, not a phone number.** One respondent asked explicitly
    for anonymity until travel and an Uber-style masked number. Three of six
    said they would *not* be comfortable sharing their contact details. So
-   revealing the raw phone (S9 as written) is wrong - the reveal should be a
+   revealing the raw phone (Arjun as written) is wrong - the reveal should be a
    masked channel. This is now a known gap, recorded as S12 below.
 2. **No-show handling is a real need, not a corner case.** "Cancellation/
    no-show" was among the top concerns in five of six responses. We had
@@ -44,7 +44,7 @@ was missing before.
    picked as important information by five of six. Fare splitting, which we
    deferred, is a user priority, not a nice-to-have.
 
-The anonymous-matching design (S3) and hiding identity until both agree (S5)
+The anonymous-matching design (Sanjay) and hiding identity until both agree (Hanook)
 are directly supported by the responses, so those stay.
 
 **Evidence:** `docs/user/survey.csv` - the six raw responses.
@@ -72,64 +72,64 @@ for flexible timing, and renting out scooters.
 ## Statements
 
 Each is one thing the user can do, or one thing that must never happen, so a
-test can check it. Four say what must never happen (S2, S4, S5, S11). Every
+test can check it. Four say what must never happen (Bhava Ram, Rohit, Hanook, Lohit). Every
 statement has a test in `tests/test_spec.py` named after it. Quotes are still
 missing until we talk to our user — see **Our user** above.
 
-### S1 — Posting a request
+### Venkat — Posting a request
 An IITGN student can post a trip request (destination, direction, time
 window) and immediately sees it listed as `waiting`.
 - *Test:* post as an IITGN user, read that user's requests back, expect one
   `waiting` request with the fields sent.
 
-### S2 — Never: outsiders cannot post
+### Bhava Ram — Never: outsiders cannot post
 A person whose email is not `@iitgn.ac.in` can never create a request.
 - *Test:* post with a `gmail.com` identity; expect a refusal and that no
   request was stored.
 
-### S3 — Matching happens without choosing
+### Sanjay — Matching happens without choosing
 Two waiting requests with the same destination, same direction, and
 overlapping windows are paired with each other, and neither student picked
 the other from a list.
 - *Test:* store two compatible requests; expect both `matched` and paired to
   each other. There is no endpoint that lists other people's open requests.
 
-### S4 — Never: nobody is matched twice
+### Rohit — Never: nobody is matched twice
 A request already in a match is never included in another match.
 - *Test:* three compatible requests; expect exactly one pair and no request
   id appearing twice.
 
-### S5 — Never: identities hidden until both accept
+### Hanook — Never: identities hidden until both accept
 Neither student can see the other's name or phone until both have accepted.
 - *Test:* create a match; before both accept, the match view carries no name
   and no phone. One acceptance is not enough.
 
-### S6 — Non-overlapping windows are not a match
+### Suchith — Non-overlapping windows are not a match
 Two same-destination, same-direction requests whose windows do not overlap
 are never matched.
 - *Test:* two requests with disjoint windows; expect no pair.
 
-### S7 — Different destinations are not a match
+### Tarun — Different destinations are not a match
 Two requests to different places are never matched, however their windows
 line up.
 - *Test:* airport vs station, same window; expect no pair.
 
-### S8 — Opposite directions are not a match
+### Koushik — Opposite directions are not a match
 A request leaving campus is never matched with one returning to campus.
 - *Test:* `from_campus` vs `to_campus`, same place and window; expect no pair.
 
-### S9 — Contact is revealed after both accept
+### Arjun — Contact is revealed after both accept
 Once both students accept, each can see the other's name and a contact handle.
 - *Test:* both accept; the match view now carries the partner's name and a
   contact handle (masked, see S12), and never the raw number.
 
-### S10 — A student can cancel their own waiting request
+### Rajeev — A student can cancel their own waiting request
 A student can cancel a request that has not been matched, and a cancelled
 request is never matched.
 - *Test:* post then cancel; status is `cancelled`, and it is not paired with
   a later compatible request.
 
-### S11 — Never: a student cannot act on another's request
+### Lohit — Never: a student cannot act on another's request
 A student cannot cancel, accept, or read the match of a request that is not
 theirs.
 - *Test:* a second student's attempt to cancel, accept, or view the first
@@ -152,17 +152,17 @@ See `README.md`. One command each, standard library only — nothing to install.
 
 | Statement | Test class in `tests/test_spec.py` | Web-app test | Green |
 |---|---|---|---|
-| S1 | `S1_PostAndSeeWaiting` | yes | yes |
-| S2 | `S2_NonIITGNCannotPost` | yes | yes |
-| S3 | `S3_MatchedWithoutChoosing` | yes | yes |
-| S4 | `S4_NeverMatchedTwice` | — | yes |
-| S5 | `S5_IdentityHiddenUntilBothAccept` | yes | yes |
-| S6 | `S6_NonOverlappingWindowsNotMatched` | — | yes |
-| S7 | `S7_DifferentPlacesNotMatched` | — | yes |
-| S8 | `S8_OppositeDirectionsNotMatched` | — | yes |
-| S9 | `S9_ContactRevealedAfterBothAccept` | — | yes |
-| S10 | `S10_CancelOwnWaitingRequest` | yes | yes |
-| S11 | `S11_CannotActOnAnothersRequest` | yes | yes |
+| Venkat | `S1_PostAndSeeWaiting` | yes | yes |
+| Bhava Ram | `S2_NonIITGNCannotPost` | yes | yes |
+| Sanjay | `S3_MatchedWithoutChoosing` | yes | yes |
+| Rohit | `S4_NeverMatchedTwice` | — | yes |
+| Hanook | `S5_IdentityHiddenUntilBothAccept` | yes | yes |
+| Suchith | `S6_NonOverlappingWindowsNotMatched` | — | yes |
+| Tarun | `S7_DifferentPlacesNotMatched` | — | yes |
+| Koushik | `S8_OppositeDirectionsNotMatched` | — | yes |
+| Arjun | `S9_ContactRevealedAfterBothAccept` | — | yes |
+| Rajeev | `S10_CancelOwnWaitingRequest` | yes | yes |
+| Lohit | `S11_CannotActOnAnothersRequest` | yes | yes |
 | S12 | `S12_NeverRawPhone` | — | yes |
 
 Twelve statements, a test for each, all passing. S12 (masked contact) was

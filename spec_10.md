@@ -7,7 +7,7 @@ where they are going and one or more time slots they could leave in, and the
 system quietly puts them in a cab group with other students going the same
 way. Who they are riding with stays hidden until shortly before the ride.
 
-This file merges the twelve statements in `SPEC.md` (S1–S12) with the
+This file merges the twelve statements in `SPEC.md` (Venkat–S12) with the
 features from our second design meeting (privacy timing, multiple slots,
 luggage, cancellation windows, credibility, institute integration, payment).
 It has **14 statements**, T1–T14. Where an old statement was folded in, it is
@@ -49,7 +49,7 @@ Each statement is one thing a student can do, or one thing that must never
 happen, so a test can check it. Six are "never" statements (T1, T5, T9, T10,
 T12, T13).
 
-### T1 — Never: only verified IITGN members can use the app  *(was S2)*
+### T1 — Never: only verified IITGN members can use the app  *(was Bhava Ram)*
 Signing in goes through IITGN's institute login. A person without a valid
 IITGN account, or with any non-`@iitgn.ac.in` email, can never sign in or
 create a request.
@@ -57,7 +57,7 @@ create a request.
   IITGN-looking email the institute login does not confirm; both are refused
   and nothing is stored.
 
-### T2 — Post a request with one or more slots  *(was S1)*
+### T2 — Post a request with one or more slots  *(was Venkat)*
 A signed-in student posts a trip: destination, direction (leaving campus or
 returning to it), and one or more departure slots (e.g. 17:30 and 19:30). It
 immediately shows as `waiting`, with every slot listed.
@@ -70,7 +70,7 @@ carrying (zero is allowed). A request without these counts is refused.
 - *Test:* post without luggage counts → refused; post with `1 suitcase,
   2 handbags` → stored with those counts.
 
-### T4 — The system forms the group; nobody chooses  *(was S3, S6, S7, S8)*
+### T4 — The system forms the group; nobody chooses  *(was Sanjay, Suchith, Tarun, Koushik)*
 Requests are grouped only when they share the same destination, the same
 direction, and at least one common slot. Students never see a list of other
 people's requests and never pick their co-passengers.
@@ -78,7 +78,7 @@ people's requests and never pick their co-passengers.
   opposite direction, or no common slot → never grouped. There is no endpoint
   that lists other students' open requests.
 
-### T5 — Never: a student is in two groups at once  *(was S4)*
+### T5 — Never: a student is in two groups at once  *(was Rohit)*
 A request belongs to at most one group at a time. If a student offered
 several slots and is grouped in one of them, their other slots are released
 and can no longer be matched.
@@ -112,7 +112,7 @@ fixed.
   arrives 1 hour before the slot → the 60 is moved out and back to `waiting`.
   The same arrival 10 minutes before the slot → the group is unchanged.
 
-### T9 — Never: identities hidden until the last 15 minutes  *(was S5)*
+### T9 — Never: identities hidden until the last 15 minutes  *(was Hanook)*
 No group member can see another member's name or contact until **both** are
 true: every member has accepted the group, and the slot starts within
 `REVEAL_BEFORE` (15 minutes). Before that, the group view shows only the
@@ -121,7 +121,7 @@ destination, slot, number of riders and total luggage.
   15 minutes before, with one member not yet accepted → still hidden.
   15 minutes before, all accepted → revealed.
 
-### T10 — Never: a raw phone number is shown  *(was S9, S12)*
+### T10 — Never: a raw phone number is shown  *(was Arjun, S12)*
 At the reveal each member sees the others' names and a masked contact
 handle that relays calls or messages. The raw phone number is never shown to
 another student, before or after the reveal. (Survey: one explicit request
@@ -130,7 +130,7 @@ for an Uber-style masked number; three of six unwilling to share theirs.)
   partner, no phone field, and the full number appears nowhere in the
   response.
 
-### T11 — Cancelling only inside the window, and it counts  *(was S10)*
+### T11 — Cancelling only inside the window, and it counts  *(was Rajeev)*
 A student can cancel their own request:
 - more than `FREE_CANCEL_BEFORE` (2 hours) before the slot — free;
 - between 2 hours and the reveal — allowed, but credibility drops by 10;
@@ -142,7 +142,7 @@ back to matching for the freed place.
   Cancel 1 hour before → `cancelled`, credibility −10, other members still
   grouped and the seat reopened. Cancel 10 minutes before → refused.
 
-### T12 — Never: a student cannot act on another's request  *(was S11)*
+### T12 — Never: a student cannot act on another's request  *(was Lohit)*
 A student cannot read, accept, cancel, or change the group of a request that
 is not theirs.
 - *Test:* a second student's attempt to view, accept, or cancel the first
@@ -180,22 +180,22 @@ name other riders see at the reveal.
 
 | `SPEC.md` | `spec_10.md` |
 | --- | --- |
-| S1 Posting a request | T2 |
-| S2 Outsiders cannot post | T1 |
-| S3 Matching without choosing | T4 |
-| S4 Nobody matched twice | T5 |
-| S5 Identities hidden until both accept | T9 |
-| S6 Non-overlapping windows | T4 |
-| S7 Different destinations | T4 |
-| S8 Opposite directions | T4 |
-| S9 Contact revealed after accept | T10 |
-| S10 Cancel own waiting request | T11 |
-| S11 Cannot act on another's request | T12 |
+| Venkat Posting a request | T2 |
+| Bhava Ram Outsiders cannot post | T1 |
+| Sanjay Matching without choosing | T4 |
+| Rohit Nobody matched twice | T5 |
+| Hanook Identities hidden until both accept | T9 |
+| Suchith Non-overlapping windows | T4 |
+| Tarun Different destinations | T4 |
+| Koushik Opposite directions | T4 |
+| Arjun Contact revealed after accept | T10 |
+| Rajeev Cancel own waiting request | T11 |
+| Lohit Cannot act on another's request | T12 |
 | S12 Never a raw phone number | T10 |
 
 ## Status
 
 This is a spec change only. The current code and `tests/test_spec.py` still
-implement S1–S12. Statements that need new code: T1 (institute login), T2
+implement Venkat–S12. Statements that need new code: T1 (institute login), T2
 (multiple slots), T3, T5 (slot release), T6, T7, T8, T9 (15-minute timing),
 T11 (cancel window and credibility), T13 (explicit test), T14.

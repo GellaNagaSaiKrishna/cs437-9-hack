@@ -1,71 +1,436 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Campus Cab Sharing</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0f766e">
+<title>Campus Cab Share</title>
 <style>
-  body{font-family:system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#1b2430}
-  h1{font-size:1.4rem}label{display:block;margin:8px 0 2px;font-size:.85rem;color:#555}
-  input,select{width:100%;padding:8px;border:1px solid #ccd;border-radius:6px;font-size:1rem}
-  button{margin-top:12px;padding:10px 18px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer}
-  .row{display:flex;gap:12px}.row>div{flex:1}
-  .card{border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin:10px 0}
-  .muted{color:#64748b;font-size:.85rem}.ok{color:#059669}.err{color:#dc2626}
+/* ---- semantic tokens (no hard-coded colours below this block) ---------- */
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --surface-2:#eef1f4;
+  --text:#14181d;            /* 17.8:1 on --surface */
+  --text-muted:#53606e;      /* 6.4:1 on --surface  */
+  --border:#d6dce3;
+  --accent:#0f766e; --accent-text:#ffffff; --accent-weak:#d9f0ed;
+  --good:#166534; --good-weak:#dcfce7;
+  --warn:#8a5a00; --warn-weak:#fff2d6;
+  --bad:#9f1239;  --bad-weak:#ffe4ea;
+  --focus:#1d4ed8;
+  --radius:14px; --tap:44px;
+  --pad:16px;                /* 375px gutter */
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e1116; --surface:#161b22; --surface-2:#1d242d;
+    --text:#eef2f6; --text-muted:#a7b4c2; --border:#2b3440;
+    --accent:#2dd4bf; --accent-text:#06231f; --accent-weak:#10312e;
+    --good:#86efac; --good-weak:#0f2e1c;
+    --warn:#fcd34d; --warn-weak:#352703;
+    --bad:#fda4af;  --bad-weak:#3a1020;
+    --focus:#93c5fd;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0e1116; --surface:#161b22; --surface-2:#1d242d;
+  --text:#eef2f6; --text-muted:#a7b4c2; --border:#2b3440;
+  --accent:#2dd4bf; --accent-text:#06231f; --accent-weak:#10312e;
+  --good:#86efac; --good-weak:#0f2e1c; --warn:#fcd34d; --warn-weak:#352703;
+  --bad:#fda4af; --bad-weak:#3a1020; --focus:#93c5fd;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--text);
+  font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  -webkit-text-size-adjust:100%;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+.wrap{max-width:560px;margin:0 auto;padding:var(--pad)}
+
+/* focus is always visible, for every interactive element */
+:where(a,button,input,select,summary,[tabindex]):focus-visible{
+  outline:3px solid var(--focus); outline-offset:2px; border-radius:6px;
+}
+
+header{
+  position:sticky;top:0;z-index:5;background:var(--surface);
+  border-bottom:1px solid var(--border);
+}
+header .wrap{display:flex;align-items:center;gap:10px;padding-block:12px}
+header h1{font-size:1.05rem;margin:0;font-weight:650;letter-spacing:-.01em}
+header .spacer{margin-left:auto}
+
+.card{
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius);padding:var(--pad);margin-bottom:12px;
+}
+.card h2{font-size:.95rem;margin:0 0 10px;font-weight:650}
+
+label{display:block;font-size:.85rem;color:var(--text-muted);margin:10px 0 4px}
+input,select,button{font:inherit}
+input,select{
+  width:100%;min-height:var(--tap);padding:10px 12px;color:var(--text);
+  background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
+}
+.row{display:flex;gap:10px}
+.row>*{flex:1 1 0;min-width:0}
+
+button{
+  min-height:var(--tap);padding:11px 16px;border-radius:10px;cursor:pointer;
+  border:1px solid var(--border);background:var(--surface-2);color:var(--text);
+  font-weight:600;
+}
+button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}
+button.full{width:100%}
+button[disabled]{opacity:.55;cursor:not-allowed}
+
+/* chips wrap rather than truncate */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;min-height:36px;
+  padding:6px 12px;border-radius:999px;background:var(--surface-2);
+  border:1px solid var(--border);font-size:.85rem;
+}
+
+/* badges carry an icon + word, never colour alone */
+.badge{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 10px;
+  border-radius:999px;font-size:.8rem;font-weight:600;border:1px solid transparent;
+}
+.badge.good{background:var(--good-weak);color:var(--good);border-color:currentColor}
+.badge.warn{background:var(--warn-weak);color:var(--warn);border-color:currentColor}
+.badge.bad{background:var(--bad-weak);color:var(--bad);border-color:currentColor}
+.badge.info{background:var(--accent-weak);color:var(--accent);border-color:currentColor}
+.badge svg{flex:none}
+
+.icon{width:1.1em;height:1.1em;flex:none;stroke:currentColor;fill:none;
+      stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+.slot{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left}
+.slot .meta{min-width:0;flex:1}
+.slot .where{font-weight:650;overflow-wrap:anywhere}
+.slot .sub{font-size:.85rem;color:var(--text-muted);overflow-wrap:anywhere}
+
+.save{
+  display:flex;justify-content:space-between;gap:10px;align-items:baseline;
+  padding:10px 0;border-top:1px solid var(--border);
+}
+.save strong{font-size:1.15rem}
+.muted{color:var(--text-muted);font-size:.85rem}
+.est{font-size:.75rem;color:var(--text-muted)}
+
+.hidden-person{
+  display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;
+  background:var(--surface-2);border:1px dashed var(--border);
+  color:var(--text-muted);font-size:.9rem;
+}
+
+#msg{margin:0 0 12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+@media (prefers-reduced-motion: no-preference){
+  .card{transition:border-color .15s ease}
+}
 </style>
 </head>
 <body>
-<h1>Campus Cab Sharing</h1>
-<p class="muted">Post a trip. The system pairs you with one other IITGN student
-going the same way — nobody browses a list.</p>
+<header>
+  <div class="wrap">
+    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" style="width:1.4em;height:1.4em;color:var(--accent)">
+      <path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/>
+      <circle cx="7.5" cy="15" r="1"/><circle cx="16.5" cy="15" r="1"/>
+    </svg>
+    <h1>Campus Cab Share</h1>
+    <div class="spacer"></div>
+    <button id="theme" aria-label="Switch colour theme" title="Switch colour theme"
+            style="min-width:var(--tap)">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+      </svg>
+    </button>
+  </div>
+</header>
 
-<label>Your IITGN email</label><input id="student" placeholder="you@iitgn.ac.in">
-<label>Your phone (shown only after you both agree)</label><input id="phone" placeholder="98xxxxxxxx">
-<div class="row">
-  <div><label>Direction</label><select id="direction">
-    <option value="from_campus">Leaving campus</option>
-    <option value="to_campus">Returning to campus</option></select></div>
-  <div><label>Destination</label><select id="place">
-    <option value="svpi_airport">SVPI Airport</option>
-    <option value="kalupur_station">Kalupur Station</option>
-    <option value="central_ahmedabad">Central Ahmedabad</option>
-    <option value="kudasan">Kudasan</option></select></div>
-</div>
-<div class="row">
-  <div><label>Earliest (HH:MM)</label><input id="start" value="18:00"></div>
-  <div><label>Latest (HH:MM)</label><input id="end" value="19:00"></div>
-</div>
-<button onclick="post()">Post request</button>
-<div id="msg"></div>
-<h2 style="font-size:1.1rem">Your requests</h2>
-<div id="list"></div>
+<main class="wrap" id="app">
+  <p id="msg" role="status" aria-live="polite"></p>
+
+  <!-- sign in -->
+  <section class="card" id="signin-card">
+    <h2>Sign in</h2>
+    <p class="muted" style="margin-top:0">
+      Only verified <strong>@iitgn.ac.in</strong> accounts can use this app.
+    </p>
+    <label for="email">IITGN email</label>
+    <input id="email" type="email" inputmode="email" autocomplete="email"
+           placeholder="you@iitgn.ac.in" spellcheck="false">
+    <p style="margin:12px 0 0">
+      <button class="primary full" id="signin-btn">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
+        Continue
+      </button>
+    </p>
+  </section>
+
+  <!-- create a slot -->
+  <section class="card" id="create-card" hidden>
+    <h2>Post a trip</h2>
+    <label for="dest">Where to</label>
+    <select id="dest"></select>
+    <div class="row">
+      <div>
+        <label for="dir">Direction</label>
+        <select id="dir">
+          <option value="from_campus">Leaving campus</option>
+          <option value="to_campus">Back to campus</option>
+        </select>
+      </div>
+      <div>
+        <label for="veh">Vehicle</label>
+        <select id="veh">
+          <option value="any">Any</option>
+          <option value="auto">Auto</option>
+          <option value="cab">Cab</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="bags">Handbags</label>
+        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric">
+      </div>
+      <div>
+        <label for="cases">Suitcases</label>
+        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric">
+      </div>
+    </div>
+    <label for="when">Leaving at</label>
+    <input id="when" type="datetime-local">
+    <p style="margin:12px 0 0">
+      <button class="primary full" id="create-btn">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        Post trip
+      </button>
+    </p>
+  </section>
+
+  <!-- open slots -->
+  <section class="card" id="slots-card" hidden>
+    <h2>Open trips you can join</h2>
+    <div id="slots"></div>
+  </section>
+
+  <!-- my trip -->
+  <section class="card" id="trip-card" hidden>
+    <h2>Your trip</h2>
+    <div id="trip"></div>
+  </section>
+</main>
 
 <script>
-const $=id=>document.getElementById(id), mins=t=>{const[a,b]=t.split(":");return +a*60+ +b};
-async function api(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});return[r.ok,await r.json()]}
-async function post(){
-  const[ok,j]=await api("/api/post",{student:$("student").value.trim(),phone:$("phone").value.trim(),
-    direction:$("direction").value,place:$("place").value,window_start:mins($("start").value),window_end:mins($("end").value)});
-  $("msg").innerHTML = ok?'<p class="ok">Posted.</p>':'<p class="err">'+(j.error||"error")+'</p>';
-  load();
+const $ = (s) => document.querySelector(s);
+const api = (path) => path;              // same origin
+let session = null, places = [], mySlot = null, timer = null;
+
+/* ---- inline SVG icons (Heroicons-style paths, never emoji) ------------- */
+const ICON = {
+  pin:  'M12 21s7-5.1 7-10a7 7 0 1 0-14 0c0 4.9 7 10 7 10z|M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 7v5l3 2',
+  lock: 'M6 11V8a6 6 0 1 1 12 0v3|M5 11h14v10H5z',
+  check:'M20 6 9 17l-5-5',
+  alert:'M12 9v4M12 17h.01|M10.3 4 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0z',
+  user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2|M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  bag:  'M6 7h12l1 14H5L6 7z|M9 7V5a3 3 0 0 1 6 0v2',
+  rupee:'M6 4h12M6 9h12M16 4c0 5-4 5-7 5l7 11'
+};
+function svg(name, cls = 'icon'){
+  const paths = (ICON[name] || '').split('|')
+    .map(d => `<path d="${d}"/>`).join('');
+  return `<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
 }
-async function load(){
-  const s=$("student").value.trim(); if(!s)return;
-  const r=await fetch("/api/requests?student="+encodeURIComponent(s)); const rs=await r.json();
-  $("list").innerHTML = rs.length? "" : '<p class="muted">none yet</p>';
-  for(const q of rs){
-    const d=document.createElement("div"); d.className="card";
-    d.innerHTML=`<b>${q.place}</b> · ${q.direction.replace("_"," ")} · status: <b>${q.status}</b>`;
-    if(q.status==="matched"){
-      const[,m]=await api("/api/match",{student:s,id:q.id});
-      if(m.both_accepted) d.innerHTML+=`<p class="ok">Matched! Partner: ${m.partner.student} (${m.partner.contact})</p>`;
-      else d.innerHTML+=`<p class="muted">Matched with someone. ${m.you_accepted?"Waiting for them.":'<button onclick="acc('+q.id+')">Accept</button>'}</p>`;
-    } else if(q.status==="waiting"){ d.innerHTML+=` <button onclick="cancel(${q.id})">Cancel</button>`; }
-    $("list").appendChild(d);
+
+function say(text, kind){
+  const el = $('#msg');
+  el.innerHTML = text
+    ? `<span class="badge ${kind || 'info'}">${svg(kind === 'bad' ? 'alert' : 'check')}<span>${text}</span></span>`
+    : '';
+}
+
+async function call(method, path, body){
+  const res = await fetch(api(path), {
+    method,
+    headers: {'Content-Type':'application/json',
+              ...(session ? {Authorization:'Bearer ' + session} : {})},
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
+  return data;
+}
+
+/* ---- rendering --------------------------------------------------------- */
+function placeName(id){
+  const p = places.find(p => p.id === id);
+  return p ? p.name : id;
+}
+
+function renderSlots(list){
+  const box = $('#slots');
+  if (!list.length){
+    box.innerHTML = `<p class="muted" style="margin:0">No open trips yet. Post one and
+      someone heading the same way can join.</p>`;
+    return;
   }
+  box.innerHTML = list.map(s => `
+    <div style="padding:10px 0;border-top:1px solid var(--border)">
+      <div class="slot">
+        <span style="color:var(--accent)">${svg('pin')}</span>
+        <span class="meta">
+          <span class="where">${placeName(s.destination || '')}</span>
+          <span class="sub">${new Date(s.departure*1000).toLocaleString()} ·
+            ${s.direction === 'to_campus' ? 'to campus' : 'leaving campus'}</span>
+        </span>
+        <button data-join="${s.id}">Join</button>
+      </div>
+    </div>`).join('');
+  box.querySelectorAll('[data-join]').forEach(b =>
+    b.addEventListener('click', () => joinSlot(b.dataset.join)));
 }
-async function acc(id){await api("/api/accept",{student:$("student").value.trim(),id});load()}
-async function cancel(id){await api("/api/cancel",{student:$("student").value.trim(),id});load()}
-$("student").addEventListener("change",load);
+
+function renderTrip(t){
+  const hidden = !t.revealed;
+  const people = (t.partners || []).map(p => p.hidden
+    ? `<div class="hidden-person">${svg('lock')}
+         <span>Co-passenger hidden until 15 minutes before departure</span></div>`
+    : `<div class="chip">${svg('user')}<span>${p.name}</span>
+         <span class="muted">${p.contact}</span></div>`).join('');
+
+  const statusBadge = t.status === 'matched'
+    ? `<span class="badge good">${svg('check')}<span>Matched</span></span>`
+    : `<span class="badge warn">${svg('alert')}<span>No co-passenger yet</span></span>`;
+
+  const mine = t.fares && t.fares[t.me];
+  const money = mine ? `
+    <div class="save">
+      <span class="muted">Your share</span>
+      <strong>${svg('rupee')}${mine.share.toFixed(0)}</strong>
+    </div>
+    <div class="save">
+      <span class="muted">You save</span>
+      <strong style="color:var(--good)">${svg('rupee')}${mine.saving.toFixed(0)}</strong>
+    </div>
+    <p class="est">Estimate only — fares are not collected in this app.</p>` : '';
+
+  $('#trip').innerHTML = `
+    <ul class="chips" style="margin-bottom:10px">
+      <li>${statusBadge}</li>
+      <li class="chip">${svg('pin')}<span>${placeName(t.destination)}</span></li>
+      <li class="chip">${svg('clock')}<span>${new Date(t.departure*1000).toLocaleString()}</span></li>
+      ${hidden ? `<li><span class="badge info">${svg('lock')}<span>Identities hidden</span></span></li>` : ''}
+    </ul>
+    ${people || `<p class="muted" style="margin:0">Waiting for someone to join.</p>`}
+    ${money}
+    <div class="row" style="margin-top:12px">
+      <button id="checkin-btn">${svg('pin')} Check in</button>
+      <button id="cancel-btn">Cancel trip</button>
+    </div>`;
+  $('#cancel-btn').addEventListener('click', cancelTrip);
+  $('#checkin-btn').addEventListener('click', checkIn);
+}
+
+/* ---- actions ----------------------------------------------------------- */
+async function signIn(){
+  const email = $('#email').value.trim();
+  if (!email.endsWith('@iitgn.ac.in')){
+    say('Use your @iitgn.ac.in address', 'bad'); return;
+  }
+  try{
+    const out = await call('POST','/signin',{token:'dev:'+email});
+    session = out.session;
+    say('Signed in as ' + out.email, 'good');
+    $('#signin-card').hidden = true;
+    $('#create-card').hidden = false;
+    $('#slots-card').hidden = false;
+    await loadPlaces(); await refresh();
+  }catch(e){ say(e.message, 'bad'); }
+}
+
+async function loadPlaces(){
+  const out = await call('GET','/places');
+  places = out.places;
+  $('#dest').innerHTML = places
+    .map(p => `<option value="${p.id}">${p.name} — ${p.km_from_campus} km</option>`).join('');
+  const t = new Date(Date.now() + 90*60*1000);
+  t.setMinutes(t.getMinutes() - t.getTimezoneOffset());
+  $('#when').value = t.toISOString().slice(0,16);
+}
+
+async function createSlot(){
+  try{
+    const when = new Date($('#when').value).getTime()/1000;
+    if (!when){ say('Pick a departure time','bad'); return; }
+    const out = await call('POST','/slots',{
+      destination:$('#dest').value, departure:when,
+      direction:$('#dir').value, vehicle_pref:$('#veh').value,
+      handbags:+$('#bags').value, suitcases:+$('#cases').value});
+    mySlot = out.slot; say('Trip posted','good'); await refresh();
+  }catch(e){ say(e.message,'bad'); }
+}
+
+async function joinSlot(id){
+  try{
+    await call('POST',`/slots/${id}/join`,{
+      destination:$('#dest').value, vehicle_pref:$('#veh').value,
+      handbags:+$('#bags').value, suitcases:+$('#cases').value});
+    mySlot = +id; say('Joined','good'); await refresh();
+  }catch(e){ say(e.message,'bad'); }
+}
+
+async function cancelTrip(){
+  try{ await call('POST',`/slots/${mySlot}/cancel`,{});
+       mySlot=null; say('Cancelled','good'); await refresh(); }
+  catch(e){ say(e.message,'bad'); }
+}
+
+async function checkIn(){
+  if (!navigator.geolocation){ say('This device has no location support','bad'); return; }
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try{
+      const out = await call('POST',`/slots/${mySlot}/checkin`,{
+        lat:pos.coords.latitude, lon:pos.coords.longitude,
+        accuracy_m:pos.coords.accuracy});
+      say('Checked in — ' + out.status,'good');
+    }catch(e){ say(e.message,'bad'); }
+  }, () => say('Location permission is needed to check in','bad'),
+     {enableHighAccuracy:true, timeout:10000});
+}
+
+async function refresh(){
+  try{
+    const out = await call('GET','/slots');
+    renderSlots(out.slots.filter(s => s.id !== mySlot));
+    if (mySlot){
+      const t = await call('GET',`/slots/${mySlot}`);
+      t.me = t.me || null;
+      $('#trip-card').hidden = false; renderTrip(t);
+    } else { $('#trip-card').hidden = true; }
+  }catch(e){ /* a refresh failing should not wipe the screen */ }
+}
+
+/* ---- wiring ------------------------------------------------------------ */
+$('#signin-btn').addEventListener('click', signIn);
+$('#email').addEventListener('keydown', e => { if (e.key==='Enter') signIn(); });
+$('#create-btn').addEventListener('click', createSlot);
+$('#theme').addEventListener('click', () => {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const now = document.documentElement.getAttribute('data-theme')
+           || (dark ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', now === 'dark' ? 'light' : 'dark');
+});
+timer = setInterval(() => { if (session) refresh(); }, 15000);
 </script>
 </body>
 </html>

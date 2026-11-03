@@ -6,6 +6,9 @@ here is ever final - fares are estimates and nothing is ever collected
 (SPEC S21).
 """
 import json
+import mimetypes
+import os
+import pathlib
 import secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -14,6 +17,25 @@ from app.auth import AuthError
 from app.store import Error, Store
 
 SESSIONS = {}       # token -> email
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def dev_verifier(token):
+    """Stand-in for Google, enabled only by DEV_AUTH=1.
+
+    Real OAuth is not wired yet, so the UI needs some way to sign in while the
+    app is being built. This is deliberately opt-in and refuses to run unless
+    the environment asks for it, because anything that mints a session from a
+    plain string must never be reachable in deployment. The domain rule still
+    applies - a dev session for a non-IITGN address is impossible (SPEC S24).
+    """
+    if os.environ.get("DEV_AUTH") != "1":
+        raise AuthError("sign-in is not configured")
+    if not token.startswith("dev:"):
+        raise AuthError("not a dev token")
+    email = token[4:].strip().lower()
+    return {"email": email, "email_verified": True,
+            "name": email.split("@")[0] or email}
 
 
 def make_handler(store, verifier=None):
@@ -39,6 +61,19 @@ def make_handler(store, verifier=None):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _static(self, name):
+            path = (ROOT / name).resolve()
+            if ROOT not in path.parents or not path.is_file():
+                return 404, {"error": "no such file"}
+            body = path.read_bytes()
+            kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
+
         def _who(self):
             header = self.headers.get("Authorization", "")
             token = header[7:] if header.startswith("Bearer ") else ""
@@ -50,6 +85,9 @@ def make_handler(store, verifier=None):
         def _route(self, method):
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
+                if method == "GET" and parts in ([], ["index.html"]):
+                    return self._static("index.html")
+
                 if method == "GET" and parts == ["places"]:
                     return 200, {"places": [
                         {"id": p, "name": n,
@@ -57,7 +95,11 @@ def make_handler(store, verifier=None):
                         for p, n in places.PLACES.items() if p != places.CAMPUS]}
 
                 if method == "POST" and parts == ["signin"]:
-                    email = store.sign_in(self._body().get("token", ""), verifier)
+                    token = self._body().get("token", "")
+                    use = verifier
+                    if use is None and os.environ.get("DEV_AUTH") == "1":
+                        use = dev_verifier
+                    email = store.sign_in(token, use)
                     token = secrets.token_urlsafe(16)
                     SESSIONS[token] = email
                     return 200, {"session": token, "email": email}
@@ -75,7 +117,8 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["slots"]:
                     return 200, {"slots": [
                         {"id": r["id"], "direction": r["direction"],
-                         "departure": r["departure"], "status": r["status"]}
+                         "departure": r["departure"], "status": r["status"],
+                         "destination": r["destination"], "riders": r["riders"]}
                         for r in store.open_slots()]}
 
                 if len(parts) >= 2 and parts[0] == "slots" and parts[1].isdigit():
@@ -111,7 +154,9 @@ def make_handler(store, verifier=None):
                 return 400, {"error": f"bad request: {e}"}
 
         def do_GET(self):
-            self._send(*self._route("GET"))
+            out = self._route("GET")
+            if out is not None:
+                self._send(*out)
 
         def do_POST(self):
             self._send(*self._route("POST"))

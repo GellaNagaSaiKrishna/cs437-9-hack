@@ -141,8 +141,16 @@ class Store:
 
     def open_slots(self):
         self.tick_all()
+        # a slot's headline destination is whoever opened it; riders joining
+        # may be dropped earlier along the same route
         return self.db.query(
-            "SELECT id,direction,departure,status FROM slots WHERE frozen=0")
+            "SELECT s.id, s.direction, s.departure, s.status, "
+            "       (SELECT m.destination FROM members m "
+            "        WHERE m.slot_id = s.id AND m.state = 'joined' "
+            "        LIMIT 1) AS destination, "
+            "       (SELECT COUNT(*) FROM members m2 "
+            "        WHERE m2.slot_id = s.id AND m2.state = 'joined') AS riders "
+            "FROM slots s WHERE s.frozen = 0")
 
     def members(self, slot_id, state="joined"):
         return self.db.query(
@@ -214,7 +222,7 @@ class Store:
         mine = next((g for g in groups if email in g), [email])
         others = [e for e in mine if e != email]
 
-        out = {"slot": slot_id, "destination": me["destination"],
+        out = {"slot": slot_id, "me": email, "destination": me["destination"],
                "departure": self.slot(slot_id)["departure"],
                "status": "unmatched" if len(mine) == 1 else "matched",
                "revealed": revealed, "partners": []}

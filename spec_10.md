@@ -7,7 +7,7 @@ where they are going and one or more time slots they could leave in, and the
 system quietly puts them in a cab group with other students going the same
 way. Who they are riding with stays hidden until shortly before the ride.
 
-This file merges the twelve statements in `SPEC.md` (Venkat–S12) with the
+This file merges the twelve statements in `SPEC.md` (Venkat–Arun) with the
 features from our second design meeting (privacy timing, multiple slots,
 luggage, cancellation windows, credibility, institute integration, payment).
 It has **14 statements**, T1–T14. Where an old statement was folded in, it is
@@ -121,7 +121,7 @@ destination, slot, number of riders and total luggage.
   15 minutes before, with one member not yet accepted → still hidden.
   15 minutes before, all accepted → revealed.
 
-### T10 — Never: a raw phone number is shown  *(was Arjun, S12)*
+### T10 — Never: a raw phone number is shown  *(was Arjun, Arun)*
 At the reveal each member sees the others' names and a masked contact
 handle that relays calls or messages. The raw phone number is never shown to
 another student, before or after the reveal. (Survey: one explicit request
@@ -191,11 +191,11 @@ name other riders see at the reveal.
 | Arjun Contact revealed after accept | T10 |
 | Rajeev Cancel own waiting request | T11 |
 | Lohit Cannot act on another's request | T12 |
-| S12 Never a raw phone number | T10 |
+| Arun Never a raw phone number | T10 |
 
 ## Status
 
 This is a spec change only. The current code and `tests/test_spec.py` still
-implement Venkat–S12. Statements that need new code: T1 (institute login), T2
+implement Venkat–Arun. Statements that need new code: T1 (institute login), T2
 (multiple slots), T3, T5 (slot release), T6, T7, T8, T9 (15-minute timing),
 T11 (cancel window and credibility), T13 (explicit test), T14.

@@ -35,7 +35,7 @@ was missing before.
    for anonymity until travel and an Uber-style masked number. Three of six
    said they would *not* be comfortable sharing their contact details. So
    revealing the raw phone (Arjun as written) is wrong - the reveal should be a
-   masked channel. This is now a known gap, recorded as S12 below.
+   masked channel. This is now a known gap, recorded as Arun below.
 2. **No-show handling is a real need, not a corner case.** "Cancellation/
    no-show" was among the top concerns in five of six responses. We had
    deferred it to "assume nobody cancels"; the data says it belongs in scope,
@@ -121,7 +121,7 @@ A request leaving campus is never matched with one returning to campus.
 ### Arjun — Contact is revealed after both accept
 Once both students accept, each can see the other's name and a contact handle.
 - *Test:* both accept; the match view now carries the partner's name and a
-  contact handle (masked, see S12), and never the raw number.
+  contact handle (masked, see Arun), and never the raw number.
 
 ### Rajeev — A student can cancel their own waiting request
 A student can cancel a request that has not been matched, and a cancelled
@@ -135,7 +135,7 @@ theirs.
 - *Test:* a second student's attempt to cancel, accept, or view the first
   student's request is refused, and the request is left unchanged.
 
-### S12 — Never: a raw phone number is exposed to a co-passenger
+### Arun — Never: a raw phone number is exposed to a co-passenger
 
 Even after both accept, the other student is never shown a raw phone number;
 contact goes through a masked channel. (From the survey: an explicit request
@@ -163,8 +163,8 @@ See `README.md`. One command each, standard library only — nothing to install.
 | Arjun | `S9_ContactRevealedAfterBothAccept` | — | yes |
 | Rajeev | `S10_CancelOwnWaitingRequest` | yes | yes |
 | Lohit | `S11_CannotActOnAnothersRequest` | yes | yes |
-| S12 | `S12_NeverRawPhone` | — | yes |
+| Arun | `S12_NeverRawPhone` | — | yes |
 
-Twelve statements, a test for each, all passing. S12 (masked contact) was
+Twelve statements, a test for each, all passing. Arun (masked contact) was
 added from the user survey: the reveal now returns a relay handle, never the
 raw phone number.

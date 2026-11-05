@@ -80,6 +80,24 @@ class S3_NeverOutsidersCannotUse(unittest.TestCase):
         with self.assertRaises(Error):
             s.create_slot("x@gmail.com", "kudasan", NOW + HOUR)
 
+    def test_lookalike_domains_cannot_sign_in_create_or_join(self):
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan", soon(s))
+        slots = s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"]
+        members = s.db.execute("SELECT COUNT(*) c FROM members").fetchone()["c"]
+        for outsider in ("x@xiitgn.ac.in", "x@iitgn.ac.in.evil.com",
+                         "x@gmail.com"):
+            with self.assertRaises(AuthError):
+                s.sign_in("t", lambda t, o=outsider: claims(o))
+            with self.assertRaises(Error):
+                s.create_slot(outsider, "kudasan", soon(s))
+            with self.assertRaises(Error):
+                s.join_slot(outsider, sid, "sargasan")
+        self.assertEqual(
+            s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"], slots)
+        self.assertEqual(
+            s.db.execute("SELECT COUNT(*) c FROM members").fetchone()["c"], members)
+
 
 class S4_NeverDestinationsFromKnownListOnly(unittest.TestCase):
     def test(self):

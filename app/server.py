@@ -115,6 +115,7 @@ def make_handler(store, verifier=None):
                     return 201, {"slot": sid, "status": "open"}
 
                 if method == "GET" and parts == ["slots"]:
+                    self._who()     # SPEC S24: every slot endpoint needs a session
                     return 200, {"slots": [
                         {"id": r["id"], "direction": r["direction"],
                          "departure": r["departure"], "status": r["status"],
@@ -143,6 +144,7 @@ def make_handler(store, verifier=None):
                     if method == "POST" and tail == "freeze":
                         # normally the server freezes itself at T-15; this is
                         # here so the flow can be driven in a demo
+                        self._who()  # SPEC S24
                         return 200, {"groups": store.freeze(sid)}
 
                 return 404, {"error": "no such route"}

@@ -3,9 +3,13 @@
 Class names carry the statement number so /spec-status can map them back.
 Times are passed as minutes-to-departure, never read from the clock.
 """
+import json
 import pathlib
 import sys
+import threading
 import unittest
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
@@ -50,6 +54,44 @@ def at_minutes(s, slot_id, minutes):
 def at(metres_north=0.0):
     """A coordinate `metres_north` away from the pickup point."""
     return (PICKUP[0] + metres_north / 111_320.0, PICKUP[1])
+
+
+class Live:
+    """The real web app on a free local port, driven over HTTP.
+
+    Sign-in uses a stand-in verifier: the token is the email itself, so a test
+    can sign in as anyone with an @iitgn.ac.in address."""
+
+    def __init__(self, store):
+        from http.server import HTTPServer
+        from app.server import make_handler
+        self.store = store
+        self.httpd = HTTPServer(("127.0.0.1", 0),
+                                make_handler(store, verifier=lambda t: claims(t)))
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def call(self, method, path, body=None, session=None):
+        """Return (status, raw body text) - raw, so nothing can hide in it."""
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if session:
+            req.add_header("Authorization", "Bearer " + session)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def sign_in(self, email):
+        code, text = self.call("POST", "/signin", {"token": email})
+        assert code == 200, text
+        return json.loads(text)["session"]
 
 
 class S1_CreatingASlot(unittest.TestCase):
@@ -260,6 +302,34 @@ class S14_NeverRawPhone(unittest.TestCase):
         self.assertEqual(mask_contact(A), mask_contact(A))
         self.assertNotEqual(mask_contact(A), mask_contact(B))
 
+    def test_no_http_response_carries_the_raw_phone(self):
+        """The store hides the phone, but the web app could still leak it.
+        Drive every rider-facing endpoint over HTTP and scan the raw bodies."""
+        s = fresh()
+        live = Live(s)
+        self.addCleanup(live.close)
+        a, b = live.sign_in(A), live.sign_in(B)
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", A))
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9123456780", B))
+        code, text = live.call("POST", "/slots", {
+            "destination": "kudasan", "departure": soon(s)}, a)
+        self.assertEqual(code, 201, text)
+        sid = json.loads(text)["slot"]
+        code, text = live.call("POST", f"/slots/{sid}/join",
+                               {"destination": "dholakuva_metro"}, b)
+        self.assertEqual(code, 200, text)
+        at_minutes(s, sid, 15)
+        live.call("POST", f"/slots/{sid}/freeze", {}, a)
+
+        bodies = [live.call("GET", "/slots", session=a)[1],
+                  live.call("GET", f"/slots/{sid}", session=a)[1],
+                  live.call("GET", f"/slots/{sid}", session=b)[1]]
+        for body in bodies:
+            self.assertNotIn("9876543210", body)
+            self.assertNotIn("9123456780", body)
+        self.assertIn(mask_contact(B), bodies[1])   # A sees B's masked handle
+        self.assertIn(mask_contact(A), bodies[2])   # and B sees A's
+
 
 class S15_CancelFreeUntilFreeze(unittest.TestCase):
     def test_free_before(self):
@@ -450,6 +520,36 @@ class S24_NeverNonIitgnSignIn(unittest.TestCase):
         s = Store()
         with self.assertRaises(Error):
             s.create_slot("nobody@iitgn.ac.in", "kudasan", NOW + HOUR)
+
+    def test_no_session_cannot_join(self):
+        """Joining is an action too: an IITGN-looking email that never signed
+        in must not get into someone else's slot."""
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan", soon(s))
+        with self.assertRaises(Error):
+            s.join_slot("nobody@iitgn.ac.in", sid, "sargasan")
+        self.assertEqual([m["email"] for m in s.members(sid)], [A])
+
+    def test_every_slot_endpoint_refuses_without_a_session(self):
+        s = fresh(A)
+        sid = s.create_slot(A, "kudasan", soon(s))
+        live = Live(s)
+        self.addCleanup(live.close)
+        calls = [("POST", "/slots", {"destination": "kudasan",
+                                     "departure": soon(s)}),
+                 ("GET", "/slots", None),
+                 ("GET", f"/slots/{sid}", None),
+                 ("POST", f"/slots/{sid}/join", {"destination": "sargasan"}),
+                 ("POST", f"/slots/{sid}/cancel", {}),
+                 ("POST", f"/slots/{sid}/checkin",
+                  {"lat": PICKUP[0], "lon": PICKUP[1], "accuracy_m": 5}),
+                 ("POST", f"/slots/{sid}/freeze", {})]
+        for session in (None, "made-up-token"):
+            for method, path, body in calls:
+                code, text = live.call(method, path, body, session)
+                self.assertEqual(code, 401, f"{method} {path} -> {code} {text}")
+        self.assertEqual([m["email"] for m in s.members(sid)], [A])
+        self.assertFalse(s.slot(sid)["frozen"])
 
 
 class S25_NeverSilentlyUnmatched(unittest.TestCase):

@@ -21,6 +21,31 @@ from app import places                 # noqa: E402
 from app.auth import AuthError         # noqa: E402
 from app.store import Error, NotYours, Store   # noqa: E402
 
+# Google Identity Services is loaded from accounts.google.com and renders its
+# button and prompt in an iframe, so the policy must allow that origin for
+# scripts, frames and connections, or sign-in breaks. The page carries one
+# inline <style> and one inline <script>, hence 'unsafe-inline'; tightening
+# that would mean moving both out to files and is a separate change.
+GOOGLE = "https://accounts.google.com"
+CSP = ("default-src 'self'; "
+       f"script-src 'self' 'unsafe-inline' {GOOGLE} https://apis.google.com; "
+       "style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: https://*.googleusercontent.com; "
+       f"connect-src 'self' {GOOGLE}; "
+       f"frame-src {GOOGLE}; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+SECURITY_HEADERS = (
+    ("Content-Security-Policy", CSP),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Cross-Origin-Opener-Policy", "same-origin-allow-popups"),
+    # Azure terminates TLS in front of this, so the app is reached over HTTPS.
+    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
+    ("Permissions-Policy", "geolocation=(), camera=(), microphone=()"),
+)
+
 SESSIONS = {}       # token -> email
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -48,9 +73,18 @@ def make_handler(store, verifier=None):
                 raise Error("body must be a JSON object")
             return body
 
+        def version_string(self):
+            """Don't advertise the exact Python and BaseHTTP version."""
+            return "cabshare"
+
+        def _secure(self):
+            for name, value in SECURITY_HEADERS:
+                self.send_header(name, value)
+
         def _send(self, code, payload):
             raw = json.dumps(payload).encode()
             self.send_response(code)
+            self._secure()
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
@@ -64,10 +98,12 @@ def make_handler(store, verifier=None):
             body = path.read_bytes()
             kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             self.send_response(200)
+            self._secure()
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
             return None
 
         def _token(self):
@@ -146,6 +182,28 @@ def make_handler(store, verifier=None):
                 return 400, {"error": str(e)}
             except (KeyError, TypeError, ValueError) as e:
                 return 400, {"error": f"bad request: {e}"}
+
+        def do_HEAD(self):
+            """Same as GET without a body. BaseHTTPRequestHandler answers 501
+            otherwise, which uptime checks and link checkers trip over."""
+            out = self._route("GET")
+            if out is not None:
+                code, payload = out
+                raw = json.dumps(payload).encode()
+                self.send_response(code)
+                self._secure()
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+
+        def do_OPTIONS(self):
+            """Answer the methods this app actually serves."""
+            self.send_response(204)
+            self._secure()
+            self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_GET(self):
             self._drain()

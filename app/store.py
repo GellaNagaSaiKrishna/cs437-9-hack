@@ -8,6 +8,7 @@ A raw phone number is stored (we need something to mask) but never leaves this
 module un-masked - see `mask_contact` and SPEC T10.
 """
 import hashlib
+import math
 import time
 
 from app import auth, credibility, matching, places
@@ -15,6 +16,7 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
+MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 DIRECTIONS = ("from_campus", "to_campus")
 
 
@@ -95,8 +97,17 @@ class Store:
             raise Error("each slot must be a time")
         if not slots:
             raise Error("offer at least one departure slot")
+        # NaN and infinity must be refused before the future-check, because
+        # every comparison against NaN is False - so `s <= now` would let it
+        # through, and the database then rejects it as NULL, which surfaces as
+        # a crash rather than a refusal. Infinity would create a trip that can
+        # never reach its reveal time (issue #22).
+        if any(not math.isfinite(s) for s in slots):
+            raise Error("each slot must be a real time")
         if any(s <= self.clock() for s in slots):
             raise Error("every slot must be in the future")
+        if any(s > self.clock() + MAX_AHEAD for s in slots):
+            raise Error("a slot cannot be more than 30 days ahead")
         with self.lock:
             rid = self.db.insert_returning_id(
                 "INSERT INTO requests(email,destination,direction,handbags,"

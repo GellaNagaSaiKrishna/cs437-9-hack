@@ -13,7 +13,9 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from app import credibility, matching                       # noqa: E402
+from unittest import mock                                    # noqa: E402
+
+from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
 from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
                        NotYours, Store, mask_contact)
@@ -25,11 +27,26 @@ NOW = 1_000_000.0          # a fixed "now" so nothing depends on the real clock
 MIN, HOUR = 60.0, 3600.0
 SLOT = NOW + 5 * HOUR      # a departure comfortably in the future
 LATER = SLOT + 2 * HOUR    # a second, later slot
+CLIENT_ID = "1234-test.apps.googleusercontent.com"
 
 
-def claims(email, verified=True, name=None):
-    return {"email": email, "email_verified": verified,
-            "name": name or email.split("@")[0]}
+def claims(email, verified=True, name=None, hd="iitgn.ac.in"):
+    """What Google says about an account. IITGN Workspace accounts carry
+    `hd` = iitgn.ac.in; pass hd=None for a personal Google account."""
+    out = {"email": email, "email_verified": verified,
+           "name": name or email.split("@")[0]}
+    if hd is not None:
+        out["hd"] = hd
+    return out
+
+
+def google(email="asha@iitgn.ac.in", **over):
+    """Raw tokeninfo claims as Google returns them (strings, iss, aud)."""
+    out = {"iss": "https://accounts.google.com", "aud": CLIENT_ID,
+           "email": email, "email_verified": "true", "hd": "iitgn.ac.in",
+           "name": "Asha Raman"}
+    out.update(over)
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def fresh(*emails):
@@ -68,14 +85,15 @@ class Live:
     Sign-in uses a stand-in for Google: the token is the email itself, and
     `names` can give an account the name Google would return for it."""
 
-    def __init__(self, store, names=None):
+    def __init__(self, store, names=None, verifier="stand-in"):
         from http.server import HTTPServer
         from app.server import make_handler
         names = names or {}
         self.store = store
-        self.httpd = HTTPServer(
-            ("127.0.0.1", 0),
-            make_handler(store, verifier=lambda t: claims(t, name=names.get(t))))
+        if verifier == "stand-in":
+            verifier = lambda t: claims(t, name=names.get(t))   # noqa: E731
+        self.httpd = HTTPServer(("127.0.0.1", 0),
+                                make_handler(store, verifier=verifier))
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
@@ -102,8 +120,8 @@ class Live:
         return json.loads(text)["session"]
 
 
-def live(test, store, names=None):
-    server = Live(store, names)
+def live(test, store, names=None, **kw):
+    server = Live(store, names, **kw)
     test.addCleanup(server.close)
     return server
 
@@ -127,6 +145,58 @@ class T1_NeverNonIitgnMembers(unittest.TestCase):
     def test_missing_token(self):
         with self.assertRaises(AuthError):
             verify_token("", lambda t: claims(A))
+
+    def test_personal_google_account_refused(self):
+        """An IITGN address registered as a personal Google account has no
+        Workspace `hd`, or a different one (issue #14)."""
+        s = fresh()
+        for bad in (claims(A, hd=None), claims(A, hd="gmail.com"),
+                    claims(A, hd="iitgn.ac.in.example.com")):
+            self.assertFalse(identity_allowed(bad), bad)
+            with self.assertRaises(AuthError):
+                s.sign_in("token", lambda t, bad=bad: bad)
+        self.assertEqual(count(s, "users"), 0)
+
+    def test_google_token_checks(self):
+        """Only a Google-issued token for this app's client ID counts."""
+        ok = auth.google_verifier("t", CLIENT_ID, lambda t: google())
+        self.assertIs(ok["email_verified"], True)
+        self.assertEqual(verify_token("t", lambda t: ok)["email"], A)
+        for bad in (google(aud="someone-elses-app.apps.googleusercontent.com"),
+                    google(aud=None), google(iss="https://evil.example.com"),
+                    google(email_verified="false"), google(hd=None)):
+            with self.assertRaises(AuthError, msg=bad):
+                verify_token("t", lambda t, bad=bad: auth.google_verifier(
+                    t, CLIENT_ID, lambda _t: bad))
+        with self.assertRaises(AuthError):
+            auth.google_verifier("t", "", lambda t: google())
+
+    def test_live_sign_in_only_through_google(self):
+        """The real server, no injected verifier: a token for another app or
+        without `hd` gets no session, nor does a dev-style token even with
+        DEV_AUTH=1 set; a good Google token does."""
+        s = fresh()
+        app = live(self, s, verifier=None)
+        answers = {"good": google(), "other-app": google(aud="other-app"),
+                   "no-hd": google(hd=None)}
+
+        def fake_tokeninfo(token):
+            if token not in answers:
+                raise AuthError("Google could not verify this sign-in")
+            return answers[token]
+
+        env = {"GOOGLE_CLIENT_ID": CLIENT_ID, "DEV_AUTH": "1"}
+        with mock.patch.dict("os.environ", env),                 mock.patch.object(auth, "tokeninfo", fake_tokeninfo):
+            for token in ("other-app", "no-hd", "dev:x@iitgn.ac.in"):
+                code, text = app.call("POST", "/signin", {"token": token})
+                self.assertEqual(code, 401, f"{token}: {text}")
+                self.assertNotIn("session", text)
+            self.assertEqual(count(s, "users"), 0)
+            code, text = app.call("POST", "/signin", {"token": "good"})
+            self.assertEqual(code, 200, text)
+            self.assertEqual(json.loads(text)["email"], A)
+            config = json.loads(app.call("GET", "/config")[1])
+        self.assertEqual(config, {"google_client_id": CLIENT_ID})
 
     def test_no_session_cannot_post(self):
         s = fresh()

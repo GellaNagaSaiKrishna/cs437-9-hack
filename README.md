@@ -34,10 +34,10 @@ cd cs437-9-hack
 ```
 
 ```bash
-# run the app with developer email sign-in, then open http://localhost:8000
-DEV_AUTH=1 python3 app/server.py        # PowerShell: $env:DEV_AUTH="1"; python app/server.py
+# run the app, then open http://localhost:8000
+GOOGLE_CLIENT_ID=<your OAuth client id> python3 app/server.py
+# PowerShell: $env:GOOGLE_CLIENT_ID="<id>"; python app/server.py
 # a different port:  PORT=8080 python3 app/server.py
-# real "Continue with Google": set GOOGLE_CLIENT_ID to your OAuth client id
 ```
 
 ```bash
@@ -47,10 +47,12 @@ python3 -m unittest discover -s tests -v
 
 On Windows, type `python` (or `py`) instead of `python3`.
 
-To try a match in the browser (with `DEV_AUTH=1`): sign in as one
-`@iitgn.ac.in` email, post a trip with one or more times, sign out, sign in as
-a second `@iitgn.ac.in` address and post the same destination and direction
-with a shared time. Both trips show **In a group**; each student presses
+Sign-in is only "Continue with Google" with an IITGN Workspace account; there
+is no email or developer sign-in. To use it locally, add
+`http://localhost:8000` to the OAuth client's *Authorized JavaScript origins*
+in Google Cloud. To try a match: sign in as one IITGN account, post a trip with
+one or more times, sign out, sign in as a second IITGN account and post the
+same destination and direction with a shared time. Both trips show **In a group**; each student presses
 **Accept this group**, and names and masked contacts appear 15 minutes before
 departure. Requests are kept in `rides.db` in the folder you ran from; delete
 it to start fresh.

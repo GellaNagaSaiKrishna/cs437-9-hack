@@ -133,8 +133,6 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 .slot-row input{flex:1;min-width:0}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 #gbtn{display:flex;justify-content:center;min-height:44px;margin-top:12px}
-.divider{display:flex;align-items:center;gap:10px;margin:14px 0 4px;color:var(--text-muted);font-size:.8rem}
-.divider::before,.divider::after{content:"";flex:1;border-top:1px solid var(--border)}
 
 @media (max-width:420px){
   #signout .label{display:none}
@@ -189,15 +187,6 @@ button[disabled]{opacity:.55;cursor:not-allowed}
     <p class="muted" id="signin-off" hidden style="margin:12px 0 0">
       Google sign-in is not configured on this server yet.
     </p>
-    <div id="dev-signin" hidden>
-      <div class="divider">developer sign-in</div>
-      <label for="email">IITGN email</label>
-      <input id="email" type="email" inputmode="email" autocomplete="email"
-             placeholder="you@iitgn.ac.in" spellcheck="false">
-      <p style="margin:12px 0 0">
-        <button class="full" id="dev-btn">Continue (dev only)</button>
-      </p>
-    </div>
   </section>
 
   <!-- post a trip -->
@@ -350,7 +339,7 @@ async function signOut(){
 function setupGoogle(){
   if (!config.google_client_id){
     $('#gbtn').hidden = true;
-    $('#signin-off').hidden = !!config.dev_sign_in;
+    $('#signin-off').hidden = false;
     return;
   }
   const s = document.createElement('script');
@@ -372,12 +361,6 @@ function setupGoogle(){
   };
   s.onerror = () => say('Could not load Google sign-in. Check your connection.', 'bad');
   document.head.appendChild(s);
-}
-
-function devSignIn(){
-  const email = $('#email').value.trim();
-  if (!email.endsWith('@iitgn.ac.in')){ say('Use your @iitgn.ac.in address', 'bad'); return; }
-  startSession('dev:' + email);
 }
 
 /* ---- posting ------------------------------------------------------------ */
@@ -493,8 +476,6 @@ async function act(id, what, done){
 
 /* ---- wiring ------------------------------------------------------------- */
 $('#signout').addEventListener('click', signOut);
-$('#dev-btn').addEventListener('click', devSignIn);
-$('#email').addEventListener('keydown', e => { if (e.key === 'Enter') devSignIn(); });
 $('#post-btn').addEventListener('click', postTrip);
 $('#add-slot').addEventListener('click', () => {
   const inputs = document.querySelectorAll('#slot-list input');
@@ -509,7 +490,6 @@ $('#theme').addEventListener('click', () => {
 
 (async function start(){
   try { config = await call('GET','/config'); } catch (_) { config = {}; }
-  $('#dev-signin').hidden = !config.dev_sign_in;
   setupGoogle();
   session = store.get();
   if (session){

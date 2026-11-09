@@ -357,6 +357,30 @@ class T7_HighCredibilityTogether(unittest.TestCase):
     def test_low_score_posted_last(self):
         self.check((A, B, C, D, E))
 
+    def test_freed_seat_goes_to_the_most_credible_waiting_rider(self):
+        """`by_credibility` is what orders candidates for a freed seat, but the
+        checks above pass even with it sorted backwards: riders are placed one
+        at a time as they post, a full cab is never re-sorted, and displacement
+        goes through `weakest()` instead.
+
+        It only decides anything when two waiting riders compete for one seat.
+        Getting two riders to *wait* takes luggage: three suitcases each means
+        they cannot share a cab with one another (6 > MAX_SUITCASES) while
+        either one still fits beside the empty-handed four (T7)."""
+        s = fresh(A, B, C, D, E, F)
+        ids = {e: post(s, e) for e in (A, B, C, D)}       # four 100s, no bags
+        set_score(s, E, 50)
+        set_score(s, F, 90)
+        ids[E] = post(s, E, suitcases=matching.MAX_SUITCASES)
+        ids[F] = post(s, F, suitcases=matching.MAX_SUITCASES)
+        self.assertIsNone(s.group_of(ids[E]), "E should be waiting, not paired")
+        self.assertIsNone(s.group_of(ids[F]), "F should be waiting, not paired")
+
+        s.cancel(D, ids[D])                               # frees one seat
+        group = s.group_of(ids[A])
+        self.assertIn(ids[F], group, "the 90 should take the freed seat")
+        self.assertNotIn(ids[E], group, "the 50 should still be waiting")
+
 
 class T8_RearrangeUntilReveal(unittest.TestCase):
     def full_group_with_a_60(self):

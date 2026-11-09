@@ -1,152 +1,64 @@
-"""Grouping riders into vehicles.
+"""The rules for who may share one cab, kept free of storage and time.
 
-Hard rules decide who *may* share: same direction, stops on one route path
-(zero detour), a vehicle every rider accepts, and seats and luggage that fit.
-Credibility is never a hard rule - it only breaks ties between arrangements
-that are already valid (SPEC S18).
-
-While a slot is open this runs as riders join and the result is provisional.
-At T-15 `reoptimise` runs once over everyone together and the result is frozen
-(SPEC S23).
+Requests share only when they have the same destination, the same direction
+and a common slot (SPEC T4), and a group must always fit in one cab (T6).
+Credibility orders candidates so reliable riders end up together (T7); the
+store uses these helpers when it places, displaces and refills (T8, T11).
 """
-from itertools import combinations
 
-from app import credibility, fares, places
+MAX_SEATS = 4
+MAX_SUITCASES = 3
+MAX_HANDBAGS = 4
 
-VEHICLES = ("auto", "cab")       # cheapest first
 
+class Req:
+    """What the matcher needs to know about one request."""
+    __slots__ = ("id", "destination", "direction", "slots",
+                 "handbags", "suitcases", "score", "created")
 
-class Rider:
-    __slots__ = ("id", "destination", "direction", "vehicle_pref",
-                 "handbags", "suitcases", "score")
-
-    def __init__(self, id, destination, direction="from_campus",
-                 vehicle_pref="any", handbags=0, suitcases=0, score=credibility.START):
-        places.check(destination)
+    def __init__(self, id, destination, direction, slots, handbags=0,
+                 suitcases=0, score=100, created=0):
         self.id = id
         self.destination = destination
         self.direction = direction
-        self.vehicle_pref = vehicle_pref
+        self.slots = tuple(slots)
         self.handbags = handbags
         self.suitcases = suitcases
         self.score = score
-
-    @property
-    def units(self):
-        return fares.luggage_units(self.handbags, self.suitcases)
+        self.created = created
 
     def __repr__(self):
-        return f"Rider({self.id}, {self.destination}, {self.vehicle_pref})"
+        return f"Req({self.id}, {self.destination}, score={self.score})"
 
 
-def accepts(rider, vehicle):
-    return rider.vehicle_pref in ("any", vehicle)
+def fits(reqs):
+    """Can these requests ride in one cab together?"""
+    return (len(reqs) <= MAX_SEATS
+            and sum(r.suitcases for r in reqs) <= MAX_SUITCASES
+            and sum(r.handbags for r in reqs) <= MAX_HANDBAGS)
 
 
-def one_path(destinations):
-    """True when every stop lies on a single campus-to-leaf path."""
-    return all(places.can_share(a, b) for a, b in combinations(set(destinations), 2))
+def compatible(a, b, slot):
+    """Same destination, same direction, and both can leave at `slot`."""
+    return (a.destination == b.destination and a.direction == b.direction
+            and slot in a.slots and slot in b.slots)
 
 
-def vehicle_for(riders):
-    """Cheapest vehicle every rider accepts and that fits them, else None."""
-    for vehicle in VEHICLES:
-        if not all(accepts(r, vehicle) for r in riders):
-            continue
-        if len(riders) > fares.SEATS[vehicle]:
-            continue
-        if sum(r.units for r in riders) > fares.LUGGAGE_UNITS[vehicle]:
-            continue
-        return vehicle
-    return None
+def by_credibility(reqs):
+    """Highest credibility first; among equals, whoever posted first."""
+    return sorted(reqs, key=lambda r: (-r.score, r.created, str(r.id)))
 
 
-def feasible(riders):
-    """Can these riders share one vehicle? Returns the vehicle, or None."""
-    if not riders:
-        return None
-    if len({r.direction for r in riders}) > 1:
-        return None
-    if not one_path([r.destination for r in riders]):
-        return None
-    return vehicle_for(riders)
+def weakest(reqs):
+    """The member a more reliable newcomer would replace (T8)."""
+    return min(reqs, key=lambda r: (r.score, -r.created, str(r.id)))
 
 
-def _grow(seed, pool):
-    """Greedy: start from a seed rider and add whoever still fits."""
+def fill(seed, candidates):
+    """Grow a group from `seed`, taking the most credible candidates that
+    still fit (T6, T7)."""
     group = [seed]
-    # nearer stops first - they cost the group least
-    for cand in sorted(pool, key=lambda r: places.km_from_campus(r.destination)):
-        if cand is seed:
-            continue
-        if feasible(group + [cand]):
+    for cand in by_credibility(candidates):
+        if cand is not seed and fits(group + [cand]):
             group.append(cand)
     return group
-
-
-def group_riders(riders):
-    """Provisional grouping, used while a slot is open.
-
-    Seeds with the farthest unassigned rider: they define the route spine, and
-    nearer riders are genuinely on the way.
-    """
-    remaining = list(riders)
-    groups = []
-    while remaining:
-        seed = max(remaining, key=lambda r: places.km_from_campus(r.destination))
-        group = _grow(seed, remaining)
-        groups.append(group)
-        remaining = [r for r in remaining if r not in group]
-    return groups
-
-
-def _seated(groups):
-    return sum(len(g) for g in groups if len(g) > 1)
-
-
-def _total_spread(groups):
-    return sum(credibility.spread([r.score for r in g]) for g in groups)
-
-
-def reoptimise(riders):
-    """The single pass that runs at T-15 (SPEC S23).
-
-    Reconsiders every rider together instead of keeping whoever joined first:
-    seats as many riders as the rules allow, and among equally good
-    arrangements prefers the one whose groups have the smallest spread of
-    credibility scores.
-    """
-    riders = list(riders)
-    best = None
-    # try every rider as the first seed; small N, so this is cheap and beats
-    # depending on join order
-    for first in riders:
-        remaining = list(riders)
-        groups = []
-        seed = first
-        while remaining:
-            group = _grow(seed, remaining)
-            groups.append(group)
-            remaining = [r for r in remaining if r not in group]
-            if remaining:
-                seed = max(remaining,
-                           key=lambda r: places.km_from_campus(r.destination))
-        key = (_seated(groups), -_total_spread(groups))
-        if best is None or key > best[0]:
-            best = (key, groups)
-    return best[1] if best else []
-
-
-def describe(group):
-    """What a frozen group looks like: vehicle, drop order, fares."""
-    vehicle = feasible(group)
-    if vehicle is None:
-        return None
-    riders = [(r.id, r.destination) for r in group]
-    return {
-        "vehicle": vehicle,
-        "drop_order": places.order_for_drop([r.destination for r in group]),
-        "riders": [r.id for r in group],
-        "fares": fares.savings(riders, vehicle),
-        "estimate": True,
-    }

@@ -1,0 +1,53 @@
+name: Test and deploy
+
+# Tests run on every pull request and push. A push to main (a merged PR) is
+# then deployed to the Azure web app. Azure sign-in uses GitHub's OIDC token,
+# so no password or publish profile is stored in the repo.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the spec tests
+        run: python -m unittest discover -s tests -v
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write          # lets azure/login exchange GitHub's OIDC token
+    concurrency:
+      group: azure-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the tracked files
+        run: git archive --format=zip -o app.zip HEAD
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy to App Service
+        run: >
+          az webapp deploy
+          --resource-group cabsharing_group
+          --name cabsharing
+          --src-path app.zip
+          --type zip

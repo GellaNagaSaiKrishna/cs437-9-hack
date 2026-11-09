@@ -1,6 +1,6 @@
 # spec_10 — Campus Cab Sharing (consolidated spec)
 
-> **Design record, not the live spec.** These T1-T14 statements were folded into the S1-S25 redesign (PR #7). `SPEC.md` is the frozen spec the tests check.
+> **Design record.** These T1-T14 statements are now the live spec: `SPEC.md` adopts them (plus T15, signing out) and replaces S1-S25. Read `SPEC.md` for the current wording; this file keeps the original design-meeting notes and the old-to-new mapping.
 
 **Group 9** · IIT Gandhinagar · CS437 Open Hackathon
 

@@ -1,7 +1,7 @@
-"""One test class per SPEC.md statement. Run: python3 -m unittest discover -s tests
+"""One test class per SPEC.md statement. Run: python -m unittest discover -s tests
 
-Class names carry the statement number so /spec-status can map them back.
-Times are passed as minutes-to-departure, never read from the clock.
+Class names carry the statement ID (T1 ... T15) so /spec-status can map them
+back. The server owns time: tests move a fake clock, never the real one.
 """
 import json
 import pathlib
@@ -13,12 +13,18 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from app import credibility, fares, matching, places
-from app.auth import AuthError, identity_allowed, verify_token
-from app.matching import Rider
-from app.store import Error, PICKUP, PICKUP_RADIUS_M, Store, mask_contact
+from app import credibility, matching                       # noqa: E402
+from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
+from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
+                       NotYours, Store, mask_contact)
 
-A, B, C, D, E = (f"{n}@iitgn.ac.in" for n in ("asha", "bhav", "chit", "dev", "esha"))
+A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
+                    for n in ("asha", "bhav", "chit", "dev", "esha", "farid"))
+
+NOW = 1_000_000.0          # a fixed "now" so nothing depends on the real clock
+MIN, HOUR = 60.0, 3600.0
+SLOT = NOW + 5 * HOUR      # a departure comfortably in the future
+LATER = SLOT + 2 * HOUR    # a second, later slot
 
 
 def claims(email, verified=True, name=None):
@@ -26,13 +32,8 @@ def claims(email, verified=True, name=None):
             "name": name or email.split("@")[0]}
 
 
-NOW = 1_000_000.0          # a fixed "now" so nothing depends on the real clock
-HOUR = 3600.0
-
-
 def fresh(*emails):
-    """A store whose clock the test controls. The server owns time; the
-    client never sends it, so tests move the clock instead."""
+    """A store whose clock the test controls, with these users signed in."""
     box = {"t": NOW}
     s = Store(clock=lambda: box["t"])
     s.box = box
@@ -41,33 +42,40 @@ def fresh(*emails):
     return s
 
 
-def soon(s, hours=1):
-    """A departure far enough ahead that the slot opens unfrozen."""
-    return s.box["t"] + hours * HOUR
+def at(s, departure, minutes_before):
+    """Move the clock to `minutes_before` minutes ahead of `departure`."""
+    s.box["t"] = departure - minutes_before * MIN
 
 
-def at_minutes(s, slot_id, minutes):
-    """Move the clock so `slot_id` is `minutes` away from departure."""
-    s.box["t"] = s.slot(slot_id)["departure"] - minutes * 60.0
+def post(s, email, slots=(SLOT,), destination="kudasan",
+         direction="from_campus", handbags=0, suitcases=0):
+    return s.post_request(email, destination, direction, list(slots),
+                          handbags, suitcases)
 
 
-def at(metres_north=0.0):
-    """A coordinate `metres_north` away from the pickup point."""
-    return (PICKUP[0] + metres_north / 111_320.0, PICKUP[1])
+def set_score(s, email, score):
+    s.db.execute("UPDATE users SET score=? WHERE email=?", (score, email))
+    s.db.commit()
+
+
+def count(s, table):
+    return s.db.one(f"SELECT COUNT(*) AS n FROM {table}")["n"]
 
 
 class Live:
     """The real web app on a free local port, driven over HTTP.
 
-    Sign-in uses a stand-in verifier: the token is the email itself, so a test
-    can sign in as anyone with an @iitgn.ac.in address."""
+    Sign-in uses a stand-in for Google: the token is the email itself, and
+    `names` can give an account the name Google would return for it."""
 
-    def __init__(self, store):
+    def __init__(self, store, names=None):
         from http.server import HTTPServer
         from app.server import make_handler
+        names = names or {}
         self.store = store
-        self.httpd = HTTPServer(("127.0.0.1", 0),
-                                make_handler(store, verifier=lambda t: claims(t)))
+        self.httpd = HTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(store, verifier=lambda t: claims(t, name=names.get(t))))
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
@@ -94,473 +102,439 @@ class Live:
         return json.loads(text)["session"]
 
 
-class S1_CreatingASlot(unittest.TestCase):
-    def test(self):
-        s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s), vehicle_pref="cab",
-                            handbags=1, suitcases=1)
-        row = s.members(sid)[0]
-        self.assertEqual(s.slot(sid)["status"], "open")
-        self.assertEqual(row["destination"], "kudasan")
-        self.assertEqual(row["vehicle_pref"], "cab")
-        self.assertEqual((row["handbags"], row["suitcases"]), (1, 1))
+def live(test, store, names=None):
+    server = Live(store, names)
+    test.addCleanup(server.close)
+    return server
 
 
-class S2_JoiningAnOpenSlot(unittest.TestCase):
-    def test(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        self.assertEqual({m["email"] for m in s.members(sid)}, {A, B})
-
-
-class S3_NeverOutsidersCannotUse(unittest.TestCase):
-    def test(self):
-        s = Store()
-        with self.assertRaises(AuthError):
-            s.sign_in("t", lambda t: claims("x@gmail.com"))
-        with self.assertRaises(Error):
-            s.create_slot("x@gmail.com", "kudasan", NOW + HOUR)
-
-    def test_lookalike_domains_cannot_sign_in_create_or_join(self):
-        s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        slots = s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"]
-        members = s.db.execute("SELECT COUNT(*) c FROM members").fetchone()["c"]
-        for outsider in ("x@xiitgn.ac.in", "x@iitgn.ac.in.evil.com",
-                         "x@gmail.com"):
-            with self.assertRaises(AuthError):
-                s.sign_in("t", lambda t, o=outsider: claims(o))
-            with self.assertRaises(Error):
-                s.create_slot(outsider, "kudasan", soon(s))
-            with self.assertRaises(Error):
-                s.join_slot(outsider, sid, "sargasan")
-        self.assertEqual(
-            s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"], slots)
-        self.assertEqual(
-            s.db.execute("SELECT COUNT(*) c FROM members").fetchone()["c"], members)
-
-
-class S4_NeverDestinationsFromKnownListOnly(unittest.TestCase):
-    def test(self):
-        s = fresh(A)
-        with self.assertRaises(Error):
-            s.create_slot(A, "Mumbai", soon(s))
-        self.assertEqual(s.db.execute("SELECT COUNT(*) c FROM slots").fetchone()["c"], 0)
-
-    def test_campus_is_not_a_destination(self):
-        s = fresh(A)
-        with self.assertRaises(Error):
-            s.create_slot(A, places.CAMPUS, soon(s))
-
-
-class S5_SystemFormsTheGroup(unittest.TestCase):
-    def test(self):
-        s = fresh(A, B, C)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        s.join_slot(C, sid, "sargasan")
-        groups = s.grouping(sid)
-        self.assertTrue(any(len(g) > 1 for g in groups))
-
-    def test_no_endpoint_offers_candidates(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "kudasan")
-        view = s.view(A, sid)
-        self.assertNotIn("candidates", view)
-        self.assertTrue(all(p == {"hidden": True} for p in view["partners"]))
-
-
-class S6_NeverGroupedOffOneRoutePath(unittest.TestCase):
-    def test_on_path_shares(self):
-        self.assertTrue(places.can_share("kudasan", "dholakuva_metro"))
-
-    def test_diverging_branches_never_share(self):
-        self.assertFalse(places.can_share("kudasan", "airport"))
-        self.assertFalse(places.can_share("gift_city", "kudasan"))
-
-    def test_matcher_refuses(self):
-        self.assertIsNone(matching.feasible(
-            [Rider(A, "kudasan"), Rider(B, "airport")]))
-        self.assertIsNotNone(matching.feasible(
-            [Rider(A, "kudasan"), Rider(B, "dholakuva_metro")]))
-
-
-class S7_NeverOppositeDirections(unittest.TestCase):
-    def test(self):
-        self.assertIsNone(matching.feasible([
-            Rider(A, "kudasan", direction="from_campus"),
-            Rider(B, "kudasan", direction="to_campus")]))
-
-
-class S8_NeverSeatCapacityExceeded(unittest.TestCase):
-    def test(self):
-        riders = [Rider(str(i), "kudasan", vehicle_pref="cab") for i in range(5)]
-        groups = matching.group_riders(riders)
-        self.assertTrue(all(len(g) <= fares.SEATS["cab"] for g in groups))
-        self.assertEqual(sum(len(g) for g in groups), 5)
-
-    def test_auto_seats_three(self):
-        riders = [Rider(str(i), "kudasan", vehicle_pref="auto") for i in range(4)]
-        for g in matching.group_riders(riders):
-            self.assertLessEqual(len(g), fares.SEATS["auto"])
-
-
-class S9_NeverLuggageCapacityExceeded(unittest.TestCase):
-    def test_two_heavy_riders_do_not_share_a_cab(self):
-        self.assertIsNone(matching.feasible([
-            Rider(A, "kudasan", vehicle_pref="cab", suitcases=2),
-            Rider(B, "kudasan", vehicle_pref="cab", suitcases=2)]))
-
-    def test_auto_cannot_take_two_suitcases(self):
-        self.assertIsNone(matching.feasible(
-            [Rider(A, "kudasan", vehicle_pref="auto", suitcases=2)]))
-
-    def test_units(self):
-        self.assertEqual(fares.luggage_units(handbags=2, suitcases=1), 5)
-
-
-class S10_VehiclePreferenceHonoured(unittest.TestCase):
-    def test_auto_and_cab_never_share(self):
-        self.assertIsNone(matching.feasible([
-            Rider(A, "kudasan", vehicle_pref="auto"),
-            Rider(B, "kudasan", vehicle_pref="cab")]))
-
-    def test_any_fits_either(self):
-        self.assertEqual(matching.feasible([
-            Rider(A, "kudasan", vehicle_pref="cab"),
-            Rider(B, "kudasan", vehicle_pref="any")]), "cab")
-        self.assertEqual(matching.feasible([
-            Rider(A, "kudasan", vehicle_pref="auto"),
-            Rider(B, "kudasan", vehicle_pref="any")]), "auto")
-
-
-class S11_NeverInTwoGroups(unittest.TestCase):
-    def test(self):
-        riders = [Rider(A, "kudasan"), Rider(B, "dholakuva_metro"),
-                  Rider(C, "airport")]
-        groups = matching.group_riders(riders)
-        seen = [r.id for g in groups for r in g]
-        self.assertEqual(sorted(seen), sorted([A, B, C]))
-        self.assertEqual(len(seen), len(set(seen)))
-
-    def test_cannot_join_a_second_slot(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        other = s.create_slot(B, "sargasan", soon(s))
-        with self.assertRaises(Error):
-            s.join_slot(A, other, "sargasan")
-
-
-class S12_NeverIdentitiesBeforeFifteen(unittest.TestCase):
-    def test(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        view = s.view(A, sid)
-        self.assertFalse(view["revealed"])
-        body = repr(view)
-        self.assertNotIn("bhav", body)
-        self.assertNotIn("relay-", body)
-
-
-class S13_FreezeAndRevealAtFifteen(unittest.TestCase):
-    def test(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        at_minutes(s, sid, 15)
-        before = s.freeze(sid)
-        view = s.view(A, sid)
-        self.assertTrue(view["revealed"])
-        self.assertEqual(view["partners"][0]["name"], "bhav")
-        self.assertIn("contact", view["partners"][0])
-        self.assertEqual(before, s.freeze(sid))      # re-running changes nothing
-
-    def test_nobody_can_join_after_the_freeze(self):
-        s = fresh(A, B, C)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.freeze(sid)
-        with self.assertRaises(Error):
-            s.join_slot(C, sid, "kudasan")
-
-
-class S14_NeverRawPhone(unittest.TestCase):
-    def test(self):
-        s = fresh(A, B)
-        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", B))
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        at_minutes(s, sid, 15)
-        s.freeze(sid)
-        body = repr(s.view(A, sid))
-        self.assertNotIn("9876543210", body)
-        self.assertIn("relay-", body)
-
-    def test_handle_is_stable(self):
-        self.assertEqual(mask_contact(A), mask_contact(A))
-        self.assertNotEqual(mask_contact(A), mask_contact(B))
-
-    def test_no_http_response_carries_the_raw_phone(self):
-        """The store hides the phone, but the web app could still leak it.
-        Drive every rider-facing endpoint over HTTP and scan the raw bodies."""
-        s = fresh()
-        live = Live(s)
-        self.addCleanup(live.close)
-        a, b = live.sign_in(A), live.sign_in(B)
-        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", A))
-        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9123456780", B))
-        code, text = live.call("POST", "/slots", {
-            "destination": "kudasan", "departure": soon(s)}, a)
-        self.assertEqual(code, 201, text)
-        sid = json.loads(text)["slot"]
-        code, text = live.call("POST", f"/slots/{sid}/join",
-                               {"destination": "dholakuva_metro"}, b)
-        self.assertEqual(code, 200, text)
-        at_minutes(s, sid, 15)
-        live.call("POST", f"/slots/{sid}/freeze", {}, a)
-
-        bodies = [live.call("GET", "/slots", session=a)[1],
-                  live.call("GET", f"/slots/{sid}", session=a)[1],
-                  live.call("GET", f"/slots/{sid}", session=b)[1]]
-        for body in bodies:
-            self.assertNotIn("9876543210", body)
-            self.assertNotIn("9123456780", body)
-        self.assertIn(mask_contact(B), bodies[1])   # A sees B's masked handle
-        self.assertIn(mask_contact(A), bodies[2])   # and B sees A's
-
-
-class S15_CancelFreeUntilFreeze(unittest.TestCase):
-    def test_free_before(self):
-        s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s, hours=8))
-        at_minutes(s, sid, 7 * 60)          # more than six hours out
-        s.cancel(A, sid)
-        self.assertEqual(s.score(A), credibility.START)
-
-    def test_cancelled_rider_is_not_grouped(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "kudasan")
-        s.cancel(B, sid)
-        self.assertEqual([g for g in s.grouping(sid)], [[A]])
-
-    def test_after_freeze_costs(self):
-        s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        at_minutes(s, sid, 5)               # inside the freeze
-        s.cancel(A, sid)
-        self.assertEqual(s.score(A), credibility.START - 15)
-
-
-class S16_CredibilityStartsNeutralAndMoves(unittest.TestCase):
-    def test_start(self):
-        self.assertEqual(fresh(A).score(A), 70)
-
-    def test_each_event(self):
-        for event, expected in [("ride_completed", 73), ("cancel_early", 70),
-                                ("cancel_late", 65), ("cancel_after_freeze", 55),
-                                ("no_show", 45)]:
-            s = fresh(A)
-            s.adjust(A, event)
-            self.assertEqual(s.score(A), expected, event)
-
-    def test_clamped(self):
-        self.assertEqual(credibility.apply_event(0, "no_show"), 0)
-        self.assertEqual(credibility.apply_event(100, "ride_completed"), 100)
-
-    def test_cancel_event_boundaries(self):
-        self.assertEqual(credibility.cancel_event(14), "cancel_after_freeze")
-        self.assertEqual(credibility.cancel_event(15), "cancel_late")
-        self.assertEqual(credibility.cancel_event(6 * 60), "cancel_early")
-
-
-class S17_CredibilityDecaysTowardNeutral(unittest.TestCase):
-    def test(self):
-        self.assertAlmostEqual(credibility.decay(20), 22.5, places=4)
-        self.assertAlmostEqual(credibility.decay(100), 98.5, places=4)
-        self.assertAlmostEqual(credibility.decay(70), 70.0, places=4)
-
-
-class S18_NeverCredibilityExcludes(unittest.TestCase):
-    def test_zero_score_still_grouped(self):
-        riders = [Rider(A, "kudasan", score=0), Rider(B, "dholakuva_metro", score=100)]
-        self.assertEqual(len(matching.reoptimise(riders)), 1)
-
-    def test_spread_breaks_ties(self):
-        # four riders to one stop, cab seats 4 -> all fit; spread is the tiebreak
-        riders = [Rider(A, "kudasan", score=10), Rider(B, "kudasan", score=90)]
-        self.assertEqual(credibility.spread([r.score for r in riders]), 80.0)
-        self.assertEqual(credibility.spread([50]), 0.0)
-
-
-class S19_GpsCheckInAtPickup(unittest.TestCase):
-    def setUp(self):
-        self.s = fresh(A)
-        self.sid = self.s.create_slot(A, "kudasan", soon(self.s))
-
-    def test_inside_window_and_fence(self):
-        at_minutes(self.s, self.sid, 5)
-        self.assertEqual(
-            self.s.check_in(A, self.sid, *at(10), 20), "attended")
-        self.assertEqual(self.s.score(A), credibility.START + 3)
-
-    def test_outside_fence_rejected(self):
-        at_minutes(self.s, self.sid, 5)
-        with self.assertRaises(Error):
-            self.s.check_in(A, self.sid, *at(500), 20)
-
-    def test_outside_window_rejected(self):
-        at_minutes(self.s, self.sid, 30)    # still half an hour out
-        with self.assertRaises(Error):
-            self.s.check_in(A, self.sid, *at(10), 20)
-
-    def test_poor_accuracy_rejected(self):
-        at_minutes(self.s, self.sid, 5)
-        with self.assertRaises(Error):
-            self.s.check_in(A, self.sid, *at(10), PICKUP_RADIUS_M + 1)
-
-    def test_no_check_in_is_a_no_show(self):
-        at_minutes(self.s, self.sid, -15)   # past T+10, window shut
-        self.s.close_attendance(self.sid)
-        self.assertEqual(self.s.score(A), credibility.START - 25)
-
-
-class S20_ShareAndSavingShown(unittest.TestCase):
-    def test_known_chain(self):
-        riders = [(A, "dholakuva_metro"), (B, "kudasan")]
-        share = fares.shares(riders, "cab")
-        # cab: base 20 + 16.5/km; metro 6 km, kudasan 12 km
-        self.assertAlmostEqual(share[A], 59.5, places=2)
-        self.assertAlmostEqual(share[B], 158.5, places=2)
-
-    def test_shares_sum_to_one_vehicle_fare(self):
-        riders = [(A, "dholakuva_metro"), (B, "kudasan"), (C, "kudasan")]
-        total = sum(fares.shares(riders, "cab").values())
-        self.assertAlmostEqual(total, fares.solo_fare("kudasan", "cab"), places=1)
-
-    def test_saving_is_solo_minus_share(self):
-        out = fares.savings([(A, "dholakuva_metro"), (B, "kudasan")], "cab")
-        self.assertAlmostEqual(out[A]["saving"],
-                               out[A]["solo"] - out[A]["share"], places=2)
-        self.assertTrue(out[A]["estimate"])
-
-
-class S21_NeverHandlesMoney(unittest.TestCase):
-    def test_every_amount_is_an_estimate(self):
-        out = fares.savings([(A, "kudasan"), (B, "dholakuva_metro")], "cab")
-        self.assertTrue(all(v["estimate"] for v in out.values()))
-
-    def test_no_payment_surface(self):
-        import app.server as server
-        text = pathlib.Path(server.__file__).read_text().lower()
-        for word in ("payment", "razorpay", "stripe", "upi", "card_number"):
-            self.assertNotIn(word, text)
-
-
-class S22_NeverActOnAnothersRequest(unittest.TestCase):
-    def test_cancel(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        with self.assertRaises(Error):
-            s.cancel(B, sid)
-
-    def test_view(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        with self.assertRaises(Error):
-            s.view(B, sid)
-
-    def test_check_in(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        with self.assertRaises(Error):
-            s.check_in(B, sid, *at(5), 20)
-
-
-class S23_ProvisionalThenReoptimisedOnceAtFifteen(unittest.TestCase):
-    def test_reoptimise_beats_join_order(self):
-        # joined in an order that pairs the far rider with the near one first,
-        # stranding a rider who could have shared
-        riders = [Rider(A, "airport"), Rider(B, "dholakuva_metro"),
-                  Rider(C, "kudasan"), Rider(D, "sargasan")]
-        best = matching.reoptimise(riders)
-        seated = sum(len(g) for g in best if len(g) > 1)
-        self.assertGreaterEqual(seated, 3)
-
-    def test_frozen_grouping_never_changes(self):
-        s = fresh(A, B)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.join_slot(B, sid, "dholakuva_metro")
-        first = s.freeze(sid)
-        self.assertEqual(first, s.grouping(sid))
-        self.assertEqual(first, s.freeze(sid))
-
-
-class S24_NeverNonIitgnSignIn(unittest.TestCase):
+class T1_NeverNonIitgnMembers(unittest.TestCase):
     def test_verified_iitgn_allowed(self):
         self.assertTrue(identity_allowed(claims(A)))
-        self.assertEqual(verify_token("t", lambda t: claims(A))["email"], A)
+        s = fresh(A)
+        self.assertEqual(s.profile(A)["email"], A)
 
-    def test_rejections(self):
-        for bad in [claims("x@gmail.com"),
-                    claims(A, verified=False),
-                    claims("x@iitgn.ac.in.evil.com"),
-                    claims("x@xiitgn.ac.in"),
-                    claims("@iitgn.ac.in"),
-                    {}]:
+    def test_outsiders_refused_and_nothing_stored(self):
+        s = fresh()
+        for bad in [claims("x@gmail.com"), claims(A, verified=False),
+                    claims("x@iitgn.ac.in.example.com"),
+                    claims("x@xiitgn.ac.in"), claims("@iitgn.ac.in"), {}]:
             self.assertFalse(identity_allowed(bad), bad)
+            with self.assertRaises(AuthError):
+                s.sign_in("token", lambda t, bad=bad: bad)
+        self.assertEqual(count(s, "users"), 0)
 
     def test_missing_token(self):
         with self.assertRaises(AuthError):
             verify_token("", lambda t: claims(A))
 
-    def test_no_session_no_action(self):
-        s = Store()
+    def test_no_session_cannot_post(self):
+        s = fresh()
         with self.assertRaises(Error):
-            s.create_slot("nobody@iitgn.ac.in", "kudasan", NOW + HOUR)
+            post(s, "nobody@iitgn.ac.in")
+        self.assertEqual(count(s, "requests"), 0)
 
-    def test_no_session_cannot_join(self):
-        """Joining is an action too: an IITGN-looking email that never signed
-        in must not get into someone else's slot."""
+    def test_every_request_endpoint_needs_a_session(self):
         s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        with self.assertRaises(Error):
-            s.join_slot("nobody@iitgn.ac.in", sid, "sargasan")
-        self.assertEqual([m["email"] for m in s.members(sid)], [A])
-
-    def test_every_slot_endpoint_refuses_without_a_session(self):
-        s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        live = Live(s)
-        self.addCleanup(live.close)
-        calls = [("POST", "/slots", {"destination": "kudasan",
-                                     "departure": soon(s)}),
-                 ("GET", "/slots", None),
-                 ("GET", f"/slots/{sid}", None),
-                 ("POST", f"/slots/{sid}/join", {"destination": "sargasan"}),
-                 ("POST", f"/slots/{sid}/cancel", {}),
-                 ("POST", f"/slots/{sid}/checkin",
-                  {"lat": PICKUP[0], "lon": PICKUP[1], "accuracy_m": 5}),
-                 ("POST", f"/slots/{sid}/freeze", {})]
+        rid = post(s, A)
+        app = live(self, s)
+        calls = [("POST", "/requests", {"destination": "kudasan",
+                                        "slots": [SLOT], "handbags": 0,
+                                        "suitcases": 0}),
+                 ("GET", "/requests", None),
+                 ("GET", f"/requests/{rid}", None),
+                 ("POST", f"/requests/{rid}/accept", {}),
+                 ("POST", f"/requests/{rid}/cancel", {}),
+                 ("GET", "/me", None),
+                 ("POST", "/signout", {})]
         for session in (None, "made-up-token"):
             for method, path, body in calls:
-                code, text = live.call(method, path, body, session)
+                code, text = app.call(method, path, body, session)
                 self.assertEqual(code, 401, f"{method} {path} -> {code} {text}")
-        self.assertEqual([m["email"] for m in s.members(sid)], [A])
-        self.assertFalse(s.slot(sid)["frozen"])
+        self.assertEqual(count(s, "requests"), 1)
+        self.assertEqual(s.view(A, rid)["state"], "waiting")
 
 
-class S25_NeverSilentlyUnmatched(unittest.TestCase):
-    def test(self):
+class T2_PostWithSeveralSlots(unittest.TestCase):
+    def test_two_slots_listed_as_waiting(self):
         s = fresh(A)
-        sid = s.create_slot(A, "kudasan", soon(s))
-        s.freeze(sid)
-        view = s.view(A, sid)
-        self.assertEqual(view["status"], "unmatched")
-        self.assertEqual(view["partners"], [])
+        post(s, A, slots=(LATER, SLOT))
+        mine = s.my_requests(A)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["state"], "waiting")
+        self.assertEqual(mine[0]["slots"], [SLOT, LATER])
+
+    def test_refusals(self):
+        s = fresh(A)
+        for slots in ((), (NOW - HOUR,), (SLOT, NOW - 1)):
+            with self.assertRaises(Error):
+                post(s, A, slots=slots)
+        with self.assertRaises(Error):
+            post(s, A, destination="mumbai")
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        a = app.sign_in(A)
+        code, text = app.call("POST", "/requests", {
+            "destination": "airport", "direction": "to_campus",
+            "slots": [SLOT, LATER], "handbags": 0, "suitcases": 1}, a)
+        self.assertEqual(code, 201, text)
+        body = json.loads(app.call("GET", "/requests", session=a)[1])
+        self.assertEqual(body["requests"][0]["slots"], [SLOT, LATER])
+        self.assertEqual(body["requests"][0]["state"], "waiting")
+
+
+class T3_DeclareLuggage(unittest.TestCase):
+    def test_missing_counts_refused(self):
+        s = fresh(A)
+        for handbags, suitcases in ((None, 0), (0, None), (None, None),
+                                    (-1, 0), (0, -2)):
+            with self.assertRaises(Error):
+                s.post_request(A, "kudasan", "from_campus", [SLOT],
+                               handbags, suitcases)
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_counts_stored(self):
+        s = fresh(A)
+        rid = post(s, A, handbags=2, suitcases=1)
+        view = s.view(A, rid)
+        self.assertEqual((view["suitcases"], view["handbags"]), (1, 2))
+
+
+class T4_SystemFormsTheGroup(unittest.TestCase):
+    def test_compatible_grouped(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+
+    def test_incompatible_never_grouped(self):
+        for other in (dict(destination="airport"),
+                      dict(direction="to_campus"),
+                      dict(slots=(LATER,))):
+            s = fresh(A, B)
+            a, b = post(s, A), post(s, B, **other)
+            self.assertIsNone(s.group_of(a), other)
+            self.assertIsNone(s.group_of(b), other)
+
+    def test_no_endpoint_lists_other_students_requests(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        app.call("POST", "/requests", {"destination": "kudasan",
+                                       "slots": [SLOT], "handbags": 0,
+                                       "suitcases": 0}, a)
+        body = json.loads(app.call("GET", "/requests", session=b)[1])
+        self.assertEqual(body["requests"], [])
+        for path in ("/slots", "/requests/all", "/requests/open", "/groups"):
+            self.assertEqual(app.call("GET", path, session=b)[0], 404, path)
+
+
+class T5_NeverInTwoGroups(unittest.TestCase):
+    def test_other_slots_released(self):
+        s = fresh(A, B, C)
+        a = post(s, A, slots=(SLOT, LATER))
+        b = post(s, B, slots=(SLOT,))
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        c = post(s, C, slots=(LATER,))
+        self.assertIsNone(s.group_of(c))
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        self.assertEqual(s.view(A, a)["group"]["departure"], SLOT)
+        ids = [rid for g in s.groups() for rid in g]
+        self.assertEqual(len(ids), len(set(ids)))
+
+
+class T6_GroupFitsOneCab(unittest.TestCase):
+    def test_suitcases(self):
+        s = fresh(A, B, C)
+        a = post(s, A, suitcases=2)
+        post(s, B)
+        c = post(s, C, suitcases=2)
+        self.assertNotIn(c, s.group_of(a))
+
+    def test_at_most_four(self):
+        s = fresh(A, B, C, D, E)
+        for e in (A, B, C, D, E):
+            post(s, e)
+        for g in s.groups():
+            self.assertLessEqual(len(g), matching.MAX_SEATS)
+        self.assertEqual(sum(len(g) for g in s.groups()), 4)
+
+    def test_limits(self):
+        Req = matching.Req
+        self.assertFalse(matching.fits(
+            [Req(i, "kudasan", "from_campus", [SLOT]) for i in range(5)]))
+        self.assertFalse(matching.fits(
+            [Req(1, "kudasan", "from_campus", [SLOT], handbags=3),
+             Req(2, "kudasan", "from_campus", [SLOT], handbags=2)]))
+        self.assertTrue(matching.fits(
+            [Req(1, "kudasan", "from_campus", [SLOT], handbags=4, suitcases=3)]))
+
+
+class T7_HighCredibilityTogether(unittest.TestCase):
+    def check(self, order):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 60)
+        ids = {e: post(s, e) for e in order}
+        group = s.group_of(ids[A])
+        self.assertEqual(sorted(group), sorted(ids[e] for e in (A, B, C, D)))
+        self.assertNotIn(ids[E], group)
+
+    def test_low_score_posted_first(self):
+        self.check((E, A, B, C, D))
+
+    def test_low_score_posted_last(self):
+        self.check((A, B, C, D, E))
+
+
+class T8_RearrangeUntilReveal(unittest.TestCase):
+    def full_group_with_a_60(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 60)
+        ids = {e: post(s, e) for e in (E, A, B, C)}
+        self.assertEqual(len(s.group_of(ids[E])), 4)
+        return s, ids
+
+    def test_swap_an_hour_before(self):
+        s, ids = self.full_group_with_a_60()
+        at(s, SLOT, 60)
+        d = post(s, D)
+        self.assertIn(d, s.group_of(ids[A]))
+        self.assertEqual(s.view(E, ids[E])["state"], "waiting")
+
+    def test_fixed_ten_minutes_before(self):
+        s, ids = self.full_group_with_a_60()
+        before = sorted(s.group_of(ids[A]))
+        at(s, SLOT, 10)
+        d = post(s, D)
+        self.assertEqual(sorted(s.group_of(ids[A])), before)
+        self.assertIsNone(s.group_of(d))
+
+
+class T9_NeverRevealedEarly(unittest.TestCase):
+    def setUp(self):
+        self.s = fresh(A, B)
+        self.a, self.b = post(self.s, A), post(self.s, B)
+
+    def hidden(self, view):
+        self.assertFalse(view["group"]["revealed"])
+        self.assertEqual(view["group"]["partners"], [])
+        self.assertNotIn("bhav", repr(view))
+        self.assertNotIn(mask_contact(B), repr(view))
+
+    def test_everyone_accepted_an_hour_before(self):
+        at(self.s, SLOT, 60)
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        view = self.s.view(A, self.a)
+        self.hidden(view)
+        self.assertEqual(view["group"]["riders"], 2)
+
+    def test_fifteen_minutes_one_not_accepted(self):
+        self.s.accept(A, self.a)
+        at(self.s, SLOT, 15)
+        self.hidden(self.s.view(A, self.a))
+
+    def test_fifteen_minutes_all_accepted(self):
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        at(self.s, SLOT, 15)
+        view = self.s.view(A, self.a)
+        self.assertTrue(view["group"]["revealed"])
+        self.assertEqual(view["group"]["partners"],
+                         [{"name": "bhav", "contact": mask_contact(B)}])
+
+
+class T10_NeverRawPhone(unittest.TestCase):
+    def test_store(self):
+        s = fresh(A, B)
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", B))
+        a, b = post(s, A), post(s, B)
+        s.accept(A, a)
+        s.accept(B, b)
+        at(s, SLOT, 10)
+        view = s.view(A, a)
+        partner = view["group"]["partners"][0]
+        self.assertEqual(set(partner), {"name", "contact"})
+        self.assertTrue(partner["contact"].startswith("relay-"))
+        self.assertNotIn("9876543210", repr(view))
+
+    def test_no_http_response_carries_the_raw_phone(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9876543210", A))
+        s.db.execute("UPDATE users SET phone=? WHERE email=?", ("9123456780", B))
+        trip = {"destination": "kudasan", "slots": [SLOT], "handbags": 0,
+                "suitcases": 0}
+        ra = json.loads(app.call("POST", "/requests", trip, a)[1])["request"]
+        rb = json.loads(app.call("POST", "/requests", trip, b)[1])["request"]
+        app.call("POST", f"/requests/{ra}/accept", {}, a)
+        app.call("POST", f"/requests/{rb}/accept", {}, b)
+        at(s, SLOT, 10)
+        bodies = [app.call("GET", "/requests", session=a)[1],
+                  app.call("GET", f"/requests/{ra}", session=a)[1],
+                  app.call("GET", f"/requests/{rb}", session=b)[1],
+                  app.call("GET", "/me", session=a)[1]]
+        for body in bodies:
+            self.assertNotIn("9876543210", body)
+            self.assertNotIn("9123456780", body)
+        self.assertIn(mask_contact(B), bodies[1])
+        self.assertIn(mask_contact(A), bodies[2])
+
+    def test_handle_is_stable(self):
+        self.assertEqual(mask_contact(A), mask_contact(A))
+        self.assertNotEqual(mask_contact(A), mask_contact(B))
+
+
+class T11_CancelWindow(unittest.TestCase):
+    def test_free_three_hours_before(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 180)
+        self.assertEqual(s.cancel(A, a), "cancelled")
+        self.assertEqual(s.view(A, a)["state"], "cancelled")
         self.assertEqual(s.score(A), credibility.START)
+
+    def test_late_cancel_costs_and_reopens_the_seat(self):
+        s = fresh(A, B, C, D, E)
+        ids = {e: post(s, e) for e in (A, B, C, E)}
+        d = post(s, D)                       # fifth: waits for a seat
+        self.assertIsNone(s.group_of(d))
+        at(s, SLOT, 60)
+        s.cancel(A, ids[A])
+        self.assertEqual(s.score(A), credibility.START - 10)
+        group = s.group_of(ids[B])
+        self.assertEqual(sorted(group), sorted([ids[B], ids[C], ids[E], d]))
+        self.assertNotIn(ids[A], group)
+
+    def test_refused_ten_minutes_before(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 10)
+        with self.assertRaises(Error):
+            s.cancel(A, a)
+        self.assertEqual(s.view(A, a)["state"], "grouped")
+
+    def test_waiting_request_cancels_free_and_never_matches(self):
+        s = fresh(A, B)
+        a = post(s, A)
+        at(s, SLOT, 30)
+        s.cancel(A, a)
+        self.assertEqual(s.score(A), credibility.START)
+        at(s, SLOT, 120)
+        b = post(s, B)
+        self.assertIsNone(s.group_of(b))
+
+    def test_window_constants(self):
+        self.assertEqual(FREE_CANCEL_BEFORE, 2 * HOUR)
+        self.assertEqual(REVEAL_BEFORE, 15 * MIN)
+
+
+class T12_NeverActOnAnothersRequest(unittest.TestCase):
+    def test_store(self):
+        s = fresh(A, B, C)
+        a, c = post(s, A), post(s, C)
+        before = s.view(A, a)
+        for action in (s.view, s.accept, s.cancel):
+            with self.assertRaises(NotYours):
+                action(B, a)
+        self.assertEqual(s.view(A, a), before)
+
+    def test_http(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        rid = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0}, a)[1])["request"]
+        for method, path in (("GET", f"/requests/{rid}"),
+                             ("POST", f"/requests/{rid}/accept"),
+                             ("POST", f"/requests/{rid}/cancel")):
+            code, _ = app.call(method, path, {} if method == "POST" else None, b)
+            self.assertEqual(code, 403, path)
+        self.assertEqual(s.view(A, rid)["state"], "waiting")
+
+
+class T13_NeverMoney(unittest.TestCase):
+    WORDS = ("fare", "price", "cost", "payment", "amount", "₹", "rupee")
+
+    def test_no_money_in_any_response(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        trip = {"destination": "airport", "slots": [SLOT], "handbags": 1,
+                "suitcases": 1}
+        ra = json.loads(app.call("POST", "/requests", trip, a)[1])["request"]
+        rb = json.loads(app.call("POST", "/requests", trip, b)[1])["request"]
+        bodies = [app.call("POST", f"/requests/{ra}/accept", {}, a)[1],
+                  app.call("POST", f"/requests/{rb}/accept", {}, b)[1]]
+        at(s, SLOT, 10)
+        bodies += [app.call("GET", f"/requests/{ra}", session=a)[1],
+                   app.call("GET", "/requests", session=b)[1],
+                   app.call("GET", "/places")[1]]
+        self.assertIn('"revealed": true', bodies[2])
+        for body in bodies:
+            for word in self.WORDS:
+                self.assertNotIn(word, body.lower(), word)
+
+    def test_no_payment_endpoint(self):
+        s = fresh()
+        app = live(self, s)
+        a = app.sign_in(A)
+        for path in ("/pay", "/payment", "/payments", "/checkout", "/fares"):
+            self.assertEqual(app.call("POST", path, {}, a)[0], 404, path)
+            self.assertEqual(app.call("GET", path, session=a)[0], 404, path)
+
+
+class T14_NameFromInstitute(unittest.TestCase):
+    def test_reveal_shows_the_google_name_not_a_typed_one(self):
+        s = fresh()
+        app = live(self, s, names={A: "Asha Raman", B: "Bhavya Shah"})
+        a, b = app.sign_in(A), app.sign_in(B)
+        trip = {"destination": "kudasan", "slots": [SLOT], "handbags": 0,
+                "suitcases": 0, "name": "Somebody Else"}
+        ra = json.loads(app.call("POST", "/requests", trip, a)[1])["request"]
+        rb = json.loads(app.call("POST", "/requests", trip, b)[1])["request"]
+        app.call("POST", f"/requests/{ra}/accept", {}, a)
+        app.call("POST", f"/requests/{rb}/accept", {}, b)
+        at(s, SLOT, 10)
+        view = json.loads(app.call("GET", f"/requests/{rb}", session=b)[1])
+        self.assertEqual(view["group"]["partners"][0]["name"], "Asha Raman")
+        self.assertNotIn("Somebody Else", json.dumps(view))
+
+    def test_no_endpoint_sets_a_name(self):
+        s = fresh()
+        app = live(self, s)
+        a = app.sign_in(A)
+        for path in ("/me", "/profile", "/name"):
+            code, _ = app.call("POST", path, {"name": "Fake"}, a)
+            self.assertEqual(code, 404, path)
+        self.assertEqual(s.profile(A)["name"], "asha")
+
+    def test_name_follows_google_on_next_sign_in(self):
+        s = fresh(A)
+        s.sign_in("token", lambda t: claims(A, name="Asha R."))
+        self.assertEqual(s.profile(A)["name"], "Asha R.")
+
+
+class T15_NeverAfterSignOut(unittest.TestCase):
+    def test(self):
+        s = fresh()
+        app = live(self, s)
+        a = app.sign_in(A)
+        self.assertEqual(app.call("GET", "/me", session=a)[0], 200)
+        self.assertEqual(app.call("POST", "/signout", {}, a)[0], 200)
+        for method, path, body in (("GET", "/me", None),
+                                   ("GET", "/requests", None),
+                                   ("POST", "/requests", {
+                                       "destination": "kudasan",
+                                       "slots": [SLOT], "handbags": 0,
+                                       "suitcases": 0}),
+                                   ("POST", "/signout", {})):
+            self.assertEqual(app.call(method, path, body, a)[0], 401, path)
+        self.assertEqual(count(s, "requests"), 0)
 
 
 if __name__ == "__main__":

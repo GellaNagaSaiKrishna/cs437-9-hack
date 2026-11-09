@@ -34,9 +34,10 @@ cd cs437-9-hack
 ```
 
 ```bash
-# run the app, then open http://localhost:8000
-python3 app/server.py
-# a different port:  python3 app/server.py 8080
+# run the app with developer email sign-in, then open http://localhost:8000
+DEV_AUTH=1 python3 app/server.py        # PowerShell: $env:DEV_AUTH="1"; python app/server.py
+# a different port:  PORT=8080 python3 app/server.py
+# real "Continue with Google": set GOOGLE_CLIENT_ID to your OAuth client id
 ```
 
 ```bash
@@ -46,17 +47,22 @@ python3 -m unittest discover -s tests -v
 
 On Windows, type `python` (or `py`) instead of `python3`.
 
-To try a match in the browser: type one `@iitgn.ac.in` email, post a trip,
-then change the email to a second `@iitgn.ac.in` address and post the same
-destination, direction and time. Both requests show `matched`; press
-**Accept** as each student and the partner's phone appears. Requests are kept
-in `rides.db` in the folder you ran from; delete it to start fresh.
+To try a match in the browser (with `DEV_AUTH=1`): sign in as one
+`@iitgn.ac.in` email, post a trip with one or more times, sign out, sign in as
+a second `@iitgn.ac.in` address and post the same destination and direction
+with a shared time. Both trips show **In a group**; each student presses
+**Accept this group**, and names and masked contacts appear 15 minutes before
+departure. Requests are kept in `rides.db` in the folder you ran from; delete
+it to start fresh.
 
-Eleven statements, a test for each, all passing. The tests check the store
-and the matching rule directly, and also drive the real web app on a free
-local port. The spec is in [`SPEC.md`](SPEC.md); the matching rule is
-`app/matching.py`, storage and the rule enforcement are `app/store.py`, and
-the web app is `app/server.py` with `index.html`.
+Fifteen statements (T1-T15), a test class for each, all passing. The tests
+check the store and the grouping rules directly, and also drive the real web
+app on a free local port. The spec is in [`SPEC.md`](SPEC.md); the cab limits
+and credibility order are `app/matching.py`, storage and the rule enforcement
+are `app/store.py`, and the web app is `app/server.py` with `index.html`.
+
+The live app is deployed to Azure App Service; every merge to `main` runs the
+tests and deploys (`.github/workflows/deploy.yml`).
 
 ---
 
@@ -65,6 +71,6 @@ the web app is `app/server.py` with `index.html`.
 | Feature | Description |
 | :--- | :--- |
 | **Travel Posting** | Users publish intended destination, departure date, and flexible time window. |
-| **Ride Matching** | The system pairs users itself. Nobody browses other people's requests and nobody picks a co-passenger from a list — see `SPEC.md` S3. |
-| **Coordination Hub** | Contact details are exchanged only after both students accept the match — see `SPEC.md` S5. |
-| **Verification** | Campus-restricted authentication (e.g., `@iitgn.ac.in` domain) to ensure safety and trust among riders. |
+| **Ride Matching** | The system pairs users itself. Nobody browses other people's requests and nobody picks a co-passenger from a list — see `SPEC.md` T4. |
+| **Coordination Hub** | Names and masked contacts appear only when everyone in the group has accepted and departure is 15 minutes away — see `SPEC.md` T9, T10. |
+| **Verification** | "Continue with Google" for verified `@iitgn.ac.in` accounts only — see `SPEC.md` T1, T14. |

@@ -87,16 +87,23 @@ never happen, so a test can check it. Seven are "never" statements (T1, T5, T9,
 T10, T12, T13, T15).
 
 ### T1 — Never: only verified IITGN members can use the app
-Signing in is "Continue with Google" against IITGN's Google Workspace. A
-session is created only when Google returns a **verified** email whose domain
-is exactly `iitgn.ac.in`. Any other domain, an unverified email, a lookalike
-domain (`iitgn.ac.in.example.com`, `xiitgn.ac.in`), or a missing token never
-signs in, nothing is stored for them, and every request endpoint refuses a
-caller without a session.
+Signing in is "Continue with Google" against IITGN's Google Workspace, and
+there is no other way in. A session is created only when Google confirms a
+token that was issued **for this app** (its `aud` is our client ID), for a
+**verified** email whose domain is exactly `iitgn.ac.in`, from an account of
+the IITGN Workspace (hosted domain `hd` = `iitgn.ac.in`). Any other domain, an
+unverified email, a personal Google account using an IITGN address (no `hd`),
+a token for another app, a lookalike domain (`iitgn.ac.in.example.com`,
+`xiitgn.ac.in`), a typed email, or a missing token never signs in, nothing is
+stored for them, and every request endpoint refuses a caller without a
+session.
 - *Test:* sign-in with a `gmail.com` identity, an unverified `@iitgn.ac.in`
-  identity, each lookalike and a missing token is refused and no user is
-  stored; posting without a session is refused and nothing is stored; every
-  request endpoint answers 401 without a session.
+  identity, a missing or wrong `hd`, each lookalike and a missing token is
+  refused and no user is stored; through the real server, a token whose `aud`
+  is another app's, a token without `hd`, and a `dev:` token (even with
+  `DEV_AUTH=1` set) get no session while a good Google token does; posting
+  without a session is refused and nothing is stored; every request endpoint
+  answers 401 without a session.
 
 ### T2 — Post a request with one or more slots
 A signed-in student posts a trip: a destination from the known list, a

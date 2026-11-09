@@ -25,27 +25,6 @@ SESSIONS = {}       # token -> email
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def dev_mode():
-    return os.environ.get("DEV_AUTH") == "1"
-
-
-def dev_verifier(token):
-    """Stand-in for Google, enabled only by DEV_AUTH=1.
-
-    Lets the app be tried locally without Google credentials. It refuses to
-    run unless the environment asks for it, because anything that mints a
-    session from a plain string must never be reachable in deployment. The
-    domain rule still applies (SPEC T1).
-    """
-    if not dev_mode():
-        raise AuthError("sign-in is not configured")
-    if not token.startswith("dev:"):
-        raise AuthError("not a dev token")
-    email = token[4:].strip().lower()
-    return {"email": email, "email_verified": True,
-            "name": email.split("@")[0] or email}
-
-
 def make_handler(store, verifier=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):      # keep the test output quiet
@@ -109,8 +88,7 @@ def make_handler(store, verifier=None):
 
                 if method == "GET" and parts == ["config"]:
                     return 200, {
-                        "google_client_id": os.environ.get("GOOGLE_CLIENT_ID", ""),
-                        "dev_sign_in": dev_mode()}
+                        "google_client_id": os.environ.get("GOOGLE_CLIENT_ID", "")}
 
                 if method == "GET" and parts == ["places"]:
                     return 200, {"places": [
@@ -119,11 +97,8 @@ def make_handler(store, verifier=None):
                         for p, n in places.PLACES.items() if p != places.CAMPUS]}
 
                 if method == "POST" and parts == ["signin"]:
-                    token = self._body().get("token", "")
-                    use = verifier
-                    if use is None and dev_mode() and str(token).startswith("dev:"):
-                        use = dev_verifier
-                    email = store.sign_in(token, use)
+                    # only a Google ID token, checked by app.auth (T1, #14)
+                    email = store.sign_in(self._body().get("token", ""), verifier)
                     session = secrets.token_urlsafe(24)
                     SESSIONS[session] = email
                     return 200, {"session": session, **store.profile(email)}

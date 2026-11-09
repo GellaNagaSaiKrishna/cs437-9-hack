@@ -3,13 +3,18 @@
 The network call that fetches a token's claims from Google is kept apart from
 the rules that decide who is allowed, so the rules are pure and tested:
 
-- `google_claims_ok` - the token was issued by Google, for *this* app's
-  client ID (`aud`), and the email is verified;
+- `google_claims_ok` - the token was issued by Google, for one of *our*
+  client IDs (`aud`), and the email is verified. Our client IDs are the web
+  page's (`GOOGLE_CLIENT_ID`) and the InsIIT mobile app's
+  (`INSIIT_GOOGLE_CLIENT_ID`), whose Cabshare screen signs in with the same
+  Google account and sends us its Google ID token;
 - `identity_allowed` - the account belongs to the IITGN Google Workspace:
   `hd` is exactly `iitgn.ac.in` and so is the email's domain. A personal
   Google account registered with an IITGN address has no `hd` and is refused.
 
 There is no other way in: no development or email-only sign-in (issue #14).
+InsIIT's Firebase ID tokens are not accepted either: they carry no `hd`, so
+they cannot tell a Workspace account from a personal one.
 """
 import json
 import os
@@ -23,6 +28,26 @@ ISSUERS = ("accounts.google.com", "https://accounts.google.com")
 
 class AuthError(Exception):
     pass
+
+
+def allowed_client_ids():
+    """Every OAuth client ID whose Google ID tokens we accept: the web page's
+    (`GOOGLE_CLIENT_ID`, one ID - it is also handed to the page by /config)
+    first, then the InsIIT app's (`INSIIT_GOOGLE_CLIENT_ID`, which may list
+    several, comma-separated, e.g. a dev and a release build)."""
+    ids = [os.environ.get("GOOGLE_CLIENT_ID", "").strip()]
+    ids += os.environ.get("INSIIT_GOOGLE_CLIENT_ID", "").split(",")
+    out = []
+    for cid in (c.strip() for c in ids):
+        if cid and cid not in out:
+            out.append(cid)
+    return tuple(out)
+
+
+def _as_ids(client_id):
+    if isinstance(client_id, str):
+        return (client_id,) if client_id else ()
+    return tuple(c for c in (client_id or ()) if c)
 
 
 def identity_allowed(claims):
@@ -51,16 +76,18 @@ def identity_allowed(claims):
 def google_claims_ok(claims, client_id):
     """Check what Google said about a token before trusting any of it.
 
-    Returns the claims with `email_verified` as a real bool (Google sends a
-    string). Raises AuthError if the token was not issued by Google or was
-    issued for a different app (`aud` is not our client ID)."""
-    if not client_id:
+    `client_id` is one client ID or several. Returns the claims with
+    `email_verified` as a real bool (Google sends a string). Raises AuthError
+    if the token was not issued by Google or was issued for a different app
+    (`aud` is none of our client IDs)."""
+    client_ids = _as_ids(client_id)
+    if not client_ids:
         raise AuthError("GOOGLE_CLIENT_ID is not configured")
     if not isinstance(claims, dict):
         raise AuthError("Google could not verify this sign-in")
     if claims.get("iss") not in ISSUERS:
         raise AuthError("token was not issued by Google")
-    if claims.get("aud") != client_id:
+    if claims.get("aud") not in client_ids:
         raise AuthError("token was not issued for this app")
     claims = dict(claims)
     claims["email_verified"] = str(claims.get("email_verified")).lower() == "true"
@@ -80,8 +107,8 @@ def tokeninfo(token):  # pragma: no cover - network
 
 
 def google_verifier(token, client_id=None, fetch=None):
-    """The production verifier: Google's claims, checked against our app."""
-    client_id = client_id or os.environ.get("GOOGLE_CLIENT_ID", "")
+    """The production verifier: Google's claims, checked against our apps."""
+    client_id = _as_ids(client_id) or allowed_client_ids()
     if not client_id:
         raise AuthError("GOOGLE_CLIENT_ID is not configured")
     return google_claims_ok((fetch or tokeninfo)(token), client_id)

@@ -225,6 +225,87 @@ class T1_NeverNonIitgnMembers(unittest.TestCase):
         self.assertEqual(s.view(A, rid)["state"], "waiting")
 
 
+class T1_InsiitAppSignIn(unittest.TestCase):
+    """The InsIIT mobile app's Cabshare screen signs in with the Google ID
+    token of the account already signed in to InsIIT. Its `aud` is InsIIT's
+    client ID, accepted only when INSIIT_GOOGLE_CLIENT_ID names it; every
+    other T1 rule (verified email, `hd`, exact domain) still applies."""
+    INSIIT_ID = "5678-insiit.apps.googleusercontent.com"
+
+    def _server(self, env, answers):
+        s = fresh()
+        app = live(self, s, verifier=None)
+
+        def fake_tokeninfo(token):
+            if token not in answers:
+                raise AuthError("Google could not verify this sign-in")
+            return answers[token]
+
+        for patch in (mock.patch.dict("os.environ", env, clear=True),
+                      mock.patch.object(auth, "tokeninfo", fake_tokeninfo)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return s, app
+
+    def test_insiit_token_signs_in_when_configured(self):
+        answers = {"insiit": google(aud=self.INSIIT_ID),
+                   "web": google(email=B, aud=CLIENT_ID)}
+        s, app = self._server({"GOOGLE_CLIENT_ID": CLIENT_ID,
+                               "INSIIT_GOOGLE_CLIENT_ID":
+                                   f" other-build-id , {self.INSIIT_ID}"},
+                              answers)
+        for token, email in (("insiit", A), ("web", B)):
+            code, text = app.call("POST", "/signin", {"token": token})
+            self.assertEqual(code, 200, f"{token}: {text}")
+            body = json.loads(text)
+            self.assertEqual(body["email"], email)
+            code, text = app.call("GET", "/requests", session=body["session"])
+            self.assertEqual(code, 200, text)
+        # the web page is still told only its own client ID
+        config = json.loads(app.call("GET", "/config")[1])
+        self.assertEqual(config, {"google_client_id": CLIENT_ID})
+
+    def test_insiit_token_refused_when_not_configured(self):
+        s, app = self._server({"GOOGLE_CLIENT_ID": CLIENT_ID},
+                              {"insiit": google(aud=self.INSIIT_ID)})
+        code, text = app.call("POST", "/signin", {"token": "insiit"})
+        self.assertEqual(code, 401, text)
+        self.assertNotIn("session", text)
+        self.assertEqual(count(s, "users"), 0)
+
+    def test_insiit_token_still_needs_workspace_account(self):
+        """No `hd`, an unverified email, another domain, or a Firebase ID
+        token (issuer securetoken.google.com, no `hd`) never signs in."""
+        firebase = google(aud="insiit-project", hd=None,
+                          iss="https://securetoken.google.com/insiit-project")
+        answers = {"no-hd": google(aud=self.INSIIT_ID, hd=None),
+                   "unverified": google(aud=self.INSIIT_ID,
+                                        email_verified="false"),
+                   "gmail": google(email="x@gmail.com", aud=self.INSIIT_ID,
+                                   hd=None),
+                   "firebase": firebase}
+        s, app = self._server({"GOOGLE_CLIENT_ID": CLIENT_ID,
+                               "INSIIT_GOOGLE_CLIENT_ID":
+                                   self.INSIIT_ID + ",insiit-project"},
+                              answers)
+        for token in answers:
+            code, text = app.call("POST", "/signin", {"token": token})
+            self.assertEqual(code, 401, f"{token}: {text}")
+            self.assertNotIn("session", text)
+        self.assertEqual(count(s, "users"), 0)
+
+    def test_allowed_client_ids(self):
+        env = {"GOOGLE_CLIENT_ID": CLIENT_ID,
+               "INSIIT_GOOGLE_CLIENT_ID": f"{self.INSIIT_ID}, ,{CLIENT_ID}"}
+        with mock.patch.dict("os.environ", env, clear=True):
+            self.assertEqual(auth.allowed_client_ids(),
+                             (CLIENT_ID, self.INSIIT_ID))
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(auth.allowed_client_ids(), ())
+            with self.assertRaises(AuthError):
+                auth.google_verifier("t", fetch=lambda t: google())
+
+
 class T2_PostWithSeveralSlots(unittest.TestCase):
     def test_two_slots_listed_as_waiting(self):
         s = fresh(A)

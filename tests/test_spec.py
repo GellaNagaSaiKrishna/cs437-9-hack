@@ -537,5 +537,41 @@ class T15_NeverAfterSignOut(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 0)
 
 
+class S24_LiveSignInHasNoDevBackdoor(unittest.TestCase):
+    """Issue #14: with no injected verifier and DEV_AUTH unset, the dev token
+    must not mint a session; and DEV_AUTH=1 must not start with a real DB."""
+
+    def test_dev_token_gets_no_session_without_dev_auth(self):
+        import os
+        from http.server import HTTPServer
+        from unittest import mock
+        from app.server import make_handler
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DEV_AUTH", "GOOGLE_CLIENT_ID")}
+        httpd = HTTPServer(("127.0.0.1", 0), make_handler(Store()))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{httpd.server_address[1]}/signin",
+            data=json.dumps({"token": "dev:x@iitgn.ac.in"}).encode(),
+            method="POST")
+        with mock.patch.dict(os.environ, env, clear=True):
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    code, text = r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                code, text = e.code, e.read().decode()
+        self.assertNotEqual(code, 200, text)
+        self.assertNotIn("session", json.loads(text))
+
+    def test_server_refuses_dev_auth_with_database_url(self):
+        from app.server import check_config
+        with self.assertRaises(SystemExit):
+            check_config({"DEV_AUTH": "1", "DATABASE_URL": "postgres://h/db"})
+        check_config({"DEV_AUTH": "1"})                      # local dev is fine
+        check_config({"DATABASE_URL": "postgres://h/db"})    # production is fine
+
+
 if __name__ == "__main__":
     unittest.main()

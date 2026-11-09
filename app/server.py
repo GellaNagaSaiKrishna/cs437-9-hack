@@ -190,8 +190,20 @@ def serve(store=None, port=0, host="127.0.0.1"):
     return HTTPServer((host, port), make_handler(store or Store()))
 
 
+def check_config(env):
+    """Refuse a configuration where the dev sign-in could reach a real database.
+
+    DEV_AUTH=1 lets anyone sign in as any student by typing an email, so it is
+    only allowed for local SQLite (no DATABASE_URL). Issue #14, SPEC S24.
+    """
+    if env.get("DEV_AUTH") == "1" and env.get("DATABASE_URL"):
+        raise SystemExit("refusing to start: DEV_AUTH=1 must not be combined "
+                         "with DATABASE_URL (dev sign-in is local only)")
+
+
 def main():  # pragma: no cover - entrypoint
     """Run the app. HOST=0.0.0.0 in deployment; DATABASE_URL picks the store."""
+    check_config(os.environ)
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "127.0.0.1")
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")

@@ -41,7 +41,8 @@
 }
 
 *{box-sizing:border-box}
-html,body{margin:0}
+[hidden]{display:none !important}
+html,body{margin:0;overflow-x:hidden}
 body{
   background:var(--bg); color:var(--text);
   font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -60,8 +61,11 @@ header{
   border-bottom:1px solid var(--border);
 }
 header .wrap{display:flex;align-items:center;gap:10px;padding-block:12px}
-header h1{font-size:1.05rem;margin:0;font-weight:650;letter-spacing:-.01em}
+header h1{font-size:1.05rem;margin:0;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
 header .spacer{margin-left:auto}
+.who{display:flex;flex-direction:column;align-items:flex-end;min-width:0;line-height:1.2}
+.who .name{font-size:.85rem;font-weight:600;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who .score{font-size:.75rem;color:var(--text-muted)}
 
 .card{
   background:var(--surface);border:1px solid var(--border);
@@ -81,10 +85,12 @@ input,select{
 button{
   min-height:var(--tap);padding:11px 16px;border-radius:10px;cursor:pointer;
   border:1px solid var(--border);background:var(--surface-2);color:var(--text);
-  font-weight:600;
+  font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;
 }
 button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}
 button.full{width:100%}
+button.small{min-height:36px;padding:6px 12px;font-size:.85rem}
+button.icon-only{min-width:var(--tap);padding:0}
 button[disabled]{opacity:.55;cursor:not-allowed}
 
 /* chips wrap rather than truncate */
@@ -109,27 +115,35 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 .icon{width:1.1em;height:1.1em;flex:none;stroke:currentColor;fill:none;
       stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-.slot{display:flex;gap:12px;align-items:flex-start;width:100%;text-align:left}
-.slot .meta{min-width:0;flex:1}
-.slot .where{font-weight:650;overflow-wrap:anywhere}
-.slot .sub{font-size:.85rem;color:var(--text-muted);overflow-wrap:anywhere}
-
-.save{
-  display:flex;justify-content:space-between;gap:10px;align-items:baseline;
-  padding:10px 0;border-top:1px solid var(--border);
-}
-.save strong{font-size:1.15rem}
 .muted{color:var(--text-muted);font-size:.85rem}
-.est{font-size:.75rem;color:var(--text-muted)}
-
+.trip{padding:12px 0;border-top:1px solid var(--border)}
+.trip:first-child{border-top:0;padding-top:0}
+.trip .where{font-weight:650;overflow-wrap:anywhere;margin:8px 0 6px}
+.person{
+  display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;
+  background:var(--surface-2);border:1px solid var(--border);margin-top:8px;
+  overflow-wrap:anywhere;
+}
 .hidden-person{
   display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;
   background:var(--surface-2);border:1px dashed var(--border);
-  color:var(--text-muted);font-size:.9rem;
+  color:var(--text-muted);font-size:.9rem;margin-top:8px;
+}
+.slot-row{display:flex;gap:8px;margin-bottom:8px}
+.slot-row input{flex:1;min-width:0}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#gbtn{display:flex;justify-content:center;min-height:44px;margin-top:12px}
+.divider{display:flex;align-items:center;gap:10px;margin:14px 0 4px;color:var(--text-muted);font-size:.8rem}
+.divider::before,.divider::after{content:"";flex:1;border-top:1px solid var(--border)}
+
+@media (max-width:420px){
+  #signout .label{display:none}
+  #signout{min-width:var(--tap);min-height:var(--tap);padding:0}
+  header h1{font-size:.95rem}
 }
 
-#msg{margin:0 0 12px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+#msg{margin:0 0 12px;min-height:0}
+#msg:empty{display:none}
 
 @media (prefers-reduced-motion: no-preference){
   .card{transition:border-color .15s ease}
@@ -145,8 +159,15 @@ button[disabled]{opacity:.55;cursor:not-allowed}
     </svg>
     <h1>Campus Cab Share</h1>
     <div class="spacer"></div>
-    <button id="theme" aria-label="Switch colour theme" title="Switch colour theme"
-            style="min-width:var(--tap)">
+    <div class="who" id="who" hidden>
+      <span class="name" id="who-name"></span>
+      <span class="score" id="who-score"></span>
+    </div>
+    <button id="signout" class="small" hidden title="Sign out" aria-label="Sign out">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+      <span class="label">Sign out</span>
+    </button>
+    <button id="theme" class="icon-only" aria-label="Switch colour theme" title="Switch colour theme">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
         <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
       </svg>
@@ -161,80 +182,79 @@ button[disabled]{opacity:.55;cursor:not-allowed}
   <section class="card" id="signin-card">
     <h2>Sign in</h2>
     <p class="muted" style="margin-top:0">
-      Only verified <strong>@iitgn.ac.in</strong> accounts can use this app.
+      Use your <strong>@iitgn.ac.in</strong> Google account. Your name comes from
+      your institute account and is shown to co-riders only shortly before the ride.
     </p>
-    <label for="email">IITGN email</label>
-    <input id="email" type="email" inputmode="email" autocomplete="email"
-           placeholder="you@iitgn.ac.in" spellcheck="false">
-    <p style="margin:12px 0 0">
-      <button class="primary full" id="signin-btn">
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
-        Continue
-      </button>
+    <div id="gbtn"></div>
+    <p class="muted" id="signin-off" hidden style="margin:12px 0 0">
+      Google sign-in is not configured on this server yet.
     </p>
+    <div id="dev-signin" hidden>
+      <div class="divider">developer sign-in</div>
+      <label for="email">IITGN email</label>
+      <input id="email" type="email" inputmode="email" autocomplete="email"
+             placeholder="you@iitgn.ac.in" spellcheck="false">
+      <p style="margin:12px 0 0">
+        <button class="full" id="dev-btn">Continue (dev only)</button>
+      </p>
+    </div>
   </section>
 
-  <!-- create a slot -->
-  <section class="card" id="create-card" hidden>
+  <!-- post a trip -->
+  <section class="card" id="post-card" hidden>
     <h2>Post a trip</h2>
     <label for="dest">Where to</label>
     <select id="dest"></select>
+    <label for="dir">Direction</label>
+    <select id="dir">
+      <option value="from_campus">Leaving campus</option>
+      <option value="to_campus">Back to campus</option>
+    </select>
+    <label>Times you could leave</label>
+    <div id="slot-list"></div>
+    <button class="small" id="add-slot" type="button">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      Add another time
+    </button>
     <div class="row">
-      <div>
-        <label for="dir">Direction</label>
-        <select id="dir">
-          <option value="from_campus">Leaving campus</option>
-          <option value="to_campus">Back to campus</option>
-        </select>
-      </div>
-      <div>
-        <label for="veh">Vehicle</label>
-        <select id="veh">
-          <option value="any">Any</option>
-          <option value="auto">Auto</option>
-          <option value="cab">Cab</option>
-        </select>
-      </div>
-    </div>
-    <div class="row">
-      <div>
-        <label for="bags">Handbags</label>
-        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric">
-      </div>
       <div>
         <label for="cases">Suitcases</label>
-        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric">
+        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric" required>
+      </div>
+      <div>
+        <label for="bags">Handbags</label>
+        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric" required>
       </div>
     </div>
-    <label for="when">Leaving at</label>
-    <input id="when" type="datetime-local">
+    <p class="muted" style="margin:10px 0 0">
+      A cab takes up to 4 riders, 3 suitcases and 4 handbags. We group you
+      automatically with students going to the same place at one of your times.
+    </p>
     <p style="margin:12px 0 0">
-      <button class="primary full" id="create-btn">
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        Post trip
-      </button>
+      <button class="primary full" id="post-btn">Post trip</button>
     </p>
   </section>
 
-  <!-- open slots -->
-  <section class="card" id="slots-card" hidden>
-    <h2>Open trips you can join</h2>
-    <div id="slots"></div>
-  </section>
-
-  <!-- my trip -->
-  <section class="card" id="trip-card" hidden>
-    <h2>Your trip</h2>
-    <div id="trip"></div>
+  <!-- my trips -->
+  <section class="card" id="trips-card" hidden>
+    <h2>Your trips</h2>
+    <div id="trips"></div>
   </section>
 </main>
 
 <script>
 const $ = (s) => document.querySelector(s);
-const api = (path) => path;              // same origin
-let session = null, places = [], mySlot = null, timer = null;
+const KEY = 'cabshare.session';
+let session = null, config = {}, places = [], timer = null;
 
-/* ---- inline SVG icons (Heroicons-style paths, never emoji) ------------- */
+/* ---- storage that never breaks the page ------------------------------- */
+const store = {
+  get(){ try { return localStorage.getItem(KEY); } catch(_) { return null; } },
+  set(v){ try { localStorage.setItem(KEY, v); } catch(_) {} },
+  clear(){ try { localStorage.removeItem(KEY); } catch(_) {} }
+};
+
+/* ---- inline SVG icons (never emoji) ------------------------------------ */
 const ICON = {
   pin:  'M12 21s7-5.1 7-10a7 7 0 1 0-14 0c0 4.9 7 10 7 10z|M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 7v5l3 2',
@@ -242,24 +262,27 @@ const ICON = {
   check:'M20 6 9 17l-5-5',
   alert:'M12 9v4M12 17h.01|M10.3 4 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0z',
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2|M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  users:'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2|M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z|M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   bag:  'M6 7h12l1 14H5L6 7z|M9 7V5a3 3 0 0 1 6 0v2',
-  rupee:'M6 4h12M6 9h12M16 4c0 5-4 5-7 5l7 11'
+  x:    'M18 6 6 18M6 6l12 12',
+  phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z'
 };
-function svg(name, cls = 'icon'){
-  const paths = (ICON[name] || '').split('|')
-    .map(d => `<path d="${d}"/>`).join('');
-  return `<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
+function svg(name){
+  const paths = (ICON[name] || '').split('|').map(d => `<path d="${d}"/>`).join('');
+  return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
 }
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function say(text, kind){
   const el = $('#msg');
   el.innerHTML = text
-    ? `<span class="badge ${kind || 'info'}">${svg(kind === 'bad' ? 'alert' : 'check')}<span>${text}</span></span>`
+    ? `<span class="badge ${kind || 'info'}">${svg(kind === 'bad' ? 'alert' : 'check')}<span>${esc(text)}</span></span>`
     : '';
 }
 
 async function call(method, path, body){
-  const res = await fetch(api(path), {
+  const res = await fetch(path, {
     method,
     headers: {'Content-Type':'application/json',
               ...(session ? {Authorization:'Bearer ' + session} : {})},
@@ -267,170 +290,234 @@ async function call(method, path, body){
   });
   let data = {};
   try { data = await res.json(); } catch (_) {}
+  if (res.status === 401 && session){
+    signedOut('Your session ended. Please sign in again.');
+    throw new Error('signed out');
+  }
   if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
   return data;
 }
 
-/* ---- rendering --------------------------------------------------------- */
+/* ---- formatting --------------------------------------------------------- */
+const fmt = (t) => new Date(t*1000).toLocaleString([], {
+  weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
 function placeName(id){
   const p = places.find(p => p.id === id);
   return p ? p.name : id;
 }
-
-function renderSlots(list){
-  const box = $('#slots');
-  if (!list.length){
-    box.innerHTML = `<p class="muted" style="margin:0">No open trips yet. Post one and
-      someone heading the same way can join.</p>`;
-    return;
-  }
-  box.innerHTML = list.map(s => `
-    <div style="padding:10px 0;border-top:1px solid var(--border)">
-      <div class="slot">
-        <span style="color:var(--accent)">${svg('pin')}</span>
-        <span class="meta">
-          <span class="where">${placeName(s.destination || '')}</span>
-          <span class="sub">${new Date(s.departure*1000).toLocaleString()} ·
-            ${s.direction === 'to_campus' ? 'to campus' : 'leaving campus'}</span>
-        </span>
-        <button data-join="${s.id}">Join</button>
-      </div>
-    </div>`).join('');
-  box.querySelectorAll('[data-join]').forEach(b =>
-    b.addEventListener('click', () => joinSlot(b.dataset.join)));
+function localInput(date){
+  const d = new Date(date.getTime() - date.getTimezoneOffset()*60000);
+  return d.toISOString().slice(0,16);
 }
 
-function renderTrip(t){
-  const hidden = !t.revealed;
-  const people = (t.partners || []).map(p => p.hidden
-    ? `<div class="hidden-person">${svg('lock')}
-         <span>Co-passenger hidden until 15 minutes before departure</span></div>`
-    : `<div class="chip">${svg('user')}<span>${p.name}</span>
-         <span class="muted">${p.contact}</span></div>`).join('');
-
-  const statusBadge = t.status === 'matched'
-    ? `<span class="badge good">${svg('check')}<span>Matched</span></span>`
-    : `<span class="badge warn">${svg('alert')}<span>No co-passenger yet</span></span>`;
-
-  const mine = t.fares && t.fares[t.me];
-  const money = mine ? `
-    <div class="save">
-      <span class="muted">Your share</span>
-      <strong>${svg('rupee')}${mine.share.toFixed(0)}</strong>
-    </div>
-    <div class="save">
-      <span class="muted">You save</span>
-      <strong style="color:var(--good)">${svg('rupee')}${mine.saving.toFixed(0)}</strong>
-    </div>
-    <p class="est">Estimate only — fares are not collected in this app.</p>` : '';
-
-  $('#trip').innerHTML = `
-    <ul class="chips" style="margin-bottom:10px">
-      <li>${statusBadge}</li>
-      <li class="chip">${svg('pin')}<span>${placeName(t.destination)}</span></li>
-      <li class="chip">${svg('clock')}<span>${new Date(t.departure*1000).toLocaleString()}</span></li>
-      ${hidden ? `<li><span class="badge info">${svg('lock')}<span>Identities hidden</span></span></li>` : ''}
-    </ul>
-    ${people || `<p class="muted" style="margin:0">Waiting for someone to join.</p>`}
-    ${money}
-    <div class="row" style="margin-top:12px">
-      <button id="checkin-btn">${svg('pin')} Check in</button>
-      <button id="cancel-btn">Cancel trip</button>
-    </div>`;
-  $('#cancel-btn').addEventListener('click', cancelTrip);
-  $('#checkin-btn').addEventListener('click', checkIn);
+/* ---- sign in / sign out ------------------------------------------------- */
+function showSignedIn(me){
+  $('#signin-card').hidden = true;
+  $('#post-card').hidden = false;
+  $('#trips-card').hidden = false;
+  $('#who').hidden = false;
+  $('#signout').hidden = false;
+  $('#who-name').textContent = me.name || me.email;
+  $('#who-name').title = me.email;
+  $('#who-score').textContent = `Credibility ${Math.round(me.score)}`;
 }
 
-/* ---- actions ----------------------------------------------------------- */
-async function signIn(){
-  const email = $('#email').value.trim();
-  if (!email.endsWith('@iitgn.ac.in')){
-    say('Use your @iitgn.ac.in address', 'bad'); return;
-  }
+function signedOut(text){
+  session = null; store.clear();
+  $('#signin-card').hidden = false;
+  $('#post-card').hidden = true;
+  $('#trips-card').hidden = true;
+  $('#who').hidden = true;
+  $('#signout').hidden = true;
+  say(text || '', text ? 'info' : undefined);
+  try { google.accounts.id.disableAutoSelect(); } catch (_) {}
+}
+
+async function startSession(token){
   try{
-    const out = await call('POST','/signin',{token:'dev:'+email});
-    session = out.session;
-    say('Signed in as ' + out.email, 'good');
-    $('#signin-card').hidden = true;
-    $('#create-card').hidden = false;
-    $('#slots-card').hidden = false;
+    const out = await call('POST','/signin',{token});
+    session = out.session; store.set(session);
+    showSignedIn(out); say('Signed in as ' + out.email, 'good');
     await loadPlaces(); await refresh();
   }catch(e){ say(e.message, 'bad'); }
 }
 
+async function signOut(){
+  try { await call('POST','/signout',{}); } catch (_) {}
+  signedOut('You have signed out.');
+}
+
+function setupGoogle(){
+  if (!config.google_client_id){
+    $('#gbtn').hidden = true;
+    $('#signin-off').hidden = !!config.dev_sign_in;
+    return;
+  }
+  const s = document.createElement('script');
+  s.src = 'https://accounts.google.com/gsi/client';
+  s.async = true; s.defer = true;
+  s.onload = () => {
+    google.accounts.id.initialize({
+      client_id: config.google_client_id,
+      callback: (r) => startSession(r.credential),
+      hd: 'iitgn.ac.in',
+      ux_mode: 'popup',
+      auto_select: false
+    });
+    const box = $('#gbtn');
+    google.accounts.id.renderButton(box, {
+      type:'standard', theme:'outline', size:'large', text:'continue_with',
+      shape:'pill', width: Math.min(320, box.clientWidth || 320)
+    });
+  };
+  s.onerror = () => say('Could not load Google sign-in. Check your connection.', 'bad');
+  document.head.appendChild(s);
+}
+
+function devSignIn(){
+  const email = $('#email').value.trim();
+  if (!email.endsWith('@iitgn.ac.in')){ say('Use your @iitgn.ac.in address', 'bad'); return; }
+  startSession('dev:' + email);
+}
+
+/* ---- posting ------------------------------------------------------------ */
+function addSlot(value){
+  const row = document.createElement('div');
+  row.className = 'slot-row';
+  row.innerHTML = `<input type="datetime-local" aria-label="Departure time">
+    <button type="button" class="icon-only" aria-label="Remove this time" title="Remove this time">${svg('x')}</button>`;
+  row.querySelector('input').value = value;
+  row.querySelector('button').addEventListener('click', () => {
+    if ($('#slot-list').children.length > 1) row.remove();
+  });
+  $('#slot-list').appendChild(row);
+}
+
 async function loadPlaces(){
+  if (places.length) return;
   const out = await call('GET','/places');
   places = out.places;
   $('#dest').innerHTML = places
-    .map(p => `<option value="${p.id}">${p.name} — ${p.km_from_campus} km</option>`).join('');
-  const t = new Date(Date.now() + 90*60*1000);
-  t.setMinutes(t.getMinutes() - t.getTimezoneOffset());
-  $('#when').value = t.toISOString().slice(0,16);
+    .map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  if (!$('#slot-list').children.length) addSlot(localInput(new Date(Date.now() + 3*3600*1000)));
 }
 
-async function createSlot(){
+async function postTrip(){
+  const slots = [...document.querySelectorAll('#slot-list input')]
+    .map(i => i.value ? new Date(i.value).getTime()/1000 : null).filter(Boolean);
+  if (!slots.length){ say('Add at least one time you could leave','bad'); return; }
+  const cases = $('#cases').value, bags = $('#bags').value;
+  if (cases === '' || bags === ''){ say('Say how many suitcases and handbags you carry','bad'); return; }
   try{
-    const when = new Date($('#when').value).getTime()/1000;
-    if (!when){ say('Pick a departure time','bad'); return; }
-    const out = await call('POST','/slots',{
-      destination:$('#dest').value, departure:when,
-      direction:$('#dir').value, vehicle_pref:$('#veh').value,
-      handbags:+$('#bags').value, suitcases:+$('#cases').value});
-    mySlot = out.slot; say('Trip posted','good'); await refresh();
-  }catch(e){ say(e.message,'bad'); }
+    const out = await call('POST','/requests',{
+      destination:$('#dest').value, direction:$('#dir').value, slots,
+      suitcases:+cases, handbags:+bags});
+    say(out.state === 'grouped' ? 'Trip posted — you are in a group already' : 'Trip posted — waiting for a group', 'good');
+    await refresh();
+  }catch(e){ if (e.message !== 'signed out') say(e.message,'bad'); }
 }
 
-async function joinSlot(id){
-  try{
-    await call('POST',`/slots/${id}/join`,{
-      destination:$('#dest').value, vehicle_pref:$('#veh').value,
-      handbags:+$('#bags').value, suitcases:+$('#cases').value});
-    mySlot = +id; say('Joined','good'); await refresh();
-  }catch(e){ say(e.message,'bad'); }
+/* ---- my trips ----------------------------------------------------------- */
+function cancelButton(t){
+  if (t.state === 'cancelled') return '';
+  if (t.state === 'waiting')
+    return `<button class="small" data-cancel="${t.request}">Cancel (free)</button>`;
+  const left = t.group.departure - Date.now()/1000;
+  if (t.group.fixed || left <= 15*60)
+    return `<button class="small" disabled>Can't cancel within 15 min</button>`;
+  return left > 2*3600
+    ? `<button class="small" data-cancel="${t.request}">Cancel (free)</button>`
+    : `<button class="small" data-cancel="${t.request}" data-late="1">Cancel (−10 credibility)</button>`;
 }
 
-async function cancelTrip(){
-  try{ await call('POST',`/slots/${mySlot}/cancel`,{});
-       mySlot=null; say('Cancelled','good'); await refresh(); }
-  catch(e){ say(e.message,'bad'); }
-}
-
-async function checkIn(){
-  if (!navigator.geolocation){ say('This device has no location support','bad'); return; }
-  navigator.geolocation.getCurrentPosition(async pos => {
-    try{
-      const out = await call('POST',`/slots/${mySlot}/checkin`,{
-        lat:pos.coords.latitude, lon:pos.coords.longitude,
-        accuracy_m:pos.coords.accuracy});
-      say('Checked in — ' + out.status,'good');
-    }catch(e){ say(e.message,'bad'); }
-  }, () => say('Location permission is needed to check in','bad'),
-     {enableHighAccuracy:true, timeout:10000});
+function renderTrip(t){
+  const dir = t.direction === 'to_campus' ? 'to campus' : 'leaving campus';
+  const luggage = `${t.suitcases} suitcase${t.suitcases === 1 ? '' : 's'}, ${t.handbags} handbag${t.handbags === 1 ? '' : 's'}`;
+  let badge, body = '';
+  if (t.state === 'cancelled'){
+    badge = `<span class="badge bad">${svg('x')}<span>Cancelled</span></span>`;
+  } else if (t.state === 'waiting'){
+    badge = `<span class="badge warn">${svg('clock')}<span>Waiting for a group</span></span>`;
+    body = `<ul class="chips">${t.slots.map(s => `<li class="chip">${svg('clock')}<span>${fmt(s)}</span></li>`).join('')}</ul>
+      <p class="muted" style="margin:8px 0 0">We'll group you with students going to the same place at one of these times.</p>`;
+  } else {
+    const g = t.group;
+    badge = `<span class="badge good">${svg('check')}<span>In a group</span></span>`;
+    const people = g.revealed
+      ? g.partners.map(p => `<div class="person">${svg('user')}<span><strong>${esc(p.name)}</strong><br>
+          <span class="muted">${svg('phone')} ${esc(p.contact)}</span></span></div>`).join('')
+      : `<div class="hidden-person">${svg('lock')}<span>Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div>`;
+    const accept = t.accepted
+      ? `<span class="badge info">${svg('check')}<span>${g.everyone_accepted ? 'Everyone accepted' : 'You accepted · waiting for the others'}</span></span>`
+      : `<button class="small primary" data-accept="${t.request}">Accept this group</button>`;
+    body = `<ul class="chips">
+        <li class="chip">${svg('clock')}<span>${fmt(g.departure)}</span></li>
+        <li class="chip">${svg('users')}<span>${g.riders} riders</span></li>
+        <li class="chip">${svg('bag')}<span>${g.suitcases} suitcases, ${g.handbags} handbags in total</span></li>
+      </ul>
+      ${people}
+      <div class="actions">${accept}</div>`;
+  }
+  return `<div class="trip">
+    ${badge}
+    <div class="where">${svg('pin')} ${esc(placeName(t.destination))} <span class="muted">· ${dir}</span></div>
+    <p class="muted" style="margin:0 0 8px">${luggage}</p>
+    ${body}
+    <div class="actions">${cancelButton(t)}</div>
+  </div>`;
 }
 
 async function refresh(){
+  if (!session) return;
   try{
-    const out = await call('GET','/slots');
-    renderSlots(out.slots.filter(s => s.id !== mySlot));
-    if (mySlot){
-      const t = await call('GET',`/slots/${mySlot}`);
-      t.me = t.me || null;
-      $('#trip-card').hidden = false; renderTrip(t);
-    } else { $('#trip-card').hidden = true; }
+    const [me, out] = await Promise.all([call('GET','/me'), call('GET','/requests')]);
+    showSignedIn(me);
+    const list = out.requests;
+    const box = $('#trips');
+    box.innerHTML = list.length ? list.map(renderTrip).join('')
+      : `<p class="muted" style="margin:0">No trips yet. Post one above.</p>`;
+    box.querySelectorAll('[data-accept]').forEach(b =>
+      b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
+    box.querySelectorAll('[data-cancel]').forEach(b =>
+      b.addEventListener('click', () => {
+        if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
+        act(b.dataset.cancel, 'cancel', 'Trip cancelled');
+      }));
   }catch(e){ /* a refresh failing should not wipe the screen */ }
 }
 
-/* ---- wiring ------------------------------------------------------------ */
-$('#signin-btn').addEventListener('click', signIn);
-$('#email').addEventListener('keydown', e => { if (e.key==='Enter') signIn(); });
-$('#create-btn').addEventListener('click', createSlot);
+async function act(id, what, done){
+  try{ await call('POST',`/requests/${id}/${what}`,{}); say(done,'good'); await refresh(); }
+  catch(e){ if (e.message !== 'signed out') say(e.message,'bad'); }
+}
+
+/* ---- wiring ------------------------------------------------------------- */
+$('#signout').addEventListener('click', signOut);
+$('#dev-btn').addEventListener('click', devSignIn);
+$('#email').addEventListener('keydown', e => { if (e.key === 'Enter') devSignIn(); });
+$('#post-btn').addEventListener('click', postTrip);
+$('#add-slot').addEventListener('click', () => {
+  const inputs = document.querySelectorAll('#slot-list input');
+  const last = inputs.length ? new Date(inputs[inputs.length-1].value) : new Date();
+  addSlot(localInput(new Date((isNaN(last) ? Date.now() : last.getTime()) + 2*3600*1000)));
+});
 $('#theme').addEventListener('click', () => {
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  const now = document.documentElement.getAttribute('data-theme')
-           || (dark ? 'dark' : 'light');
+  const now = document.documentElement.getAttribute('data-theme') || (dark ? 'dark' : 'light');
   document.documentElement.setAttribute('data-theme', now === 'dark' ? 'light' : 'dark');
 });
-timer = setInterval(() => { if (session) refresh(); }, 15000);
+
+(async function start(){
+  try { config = await call('GET','/config'); } catch (_) { config = {}; }
+  $('#dev-signin').hidden = !config.dev_sign_in;
+  setupGoogle();
+  session = store.get();
+  if (session){
+    try { showSignedIn(await call('GET','/me')); await loadPlaces(); await refresh(); }
+    catch (_) { signedOut(); }
+  }
+  timer = setInterval(refresh, 15000);
+})();
 </script>
 </body>
 </html>

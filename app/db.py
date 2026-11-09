@@ -101,21 +101,28 @@ class Database:
 
 
 def schema(db):
-    """DDL, with only the id column differing between engines."""
+    """DDL, with only the id and float columns differing between engines.
+
+    A request (one student's trip) offers one or more slots; once grouped it
+    points at a cab. `cabs` rather than `groups`, which is an SQL keyword."""
+    real = "REAL" if db.engine == "sqlite" else "DOUBLE PRECISION"
     return [
         f"""CREATE TABLE IF NOT EXISTS users (
             email TEXT PRIMARY KEY, name TEXT NOT NULL,
-            phone TEXT NOT NULL, score REAL NOT NULL)""",
-        f"""CREATE TABLE IF NOT EXISTS slots (
+            phone TEXT NOT NULL, score {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS cabs (
             id {db.serial_pk},
-            direction TEXT NOT NULL, departure DOUBLE PRECISION NOT NULL,
-            status TEXT NOT NULL DEFAULT 'open',
-            frozen INTEGER NOT NULL DEFAULT 0)""".replace(
-            "DOUBLE PRECISION", "REAL" if db.engine == "sqlite" else "DOUBLE PRECISION"),
-        """CREATE TABLE IF NOT EXISTS members (
-            slot_id INTEGER NOT NULL, email TEXT NOT NULL,
-            destination TEXT NOT NULL, vehicle_pref TEXT NOT NULL,
+            destination TEXT NOT NULL, direction TEXT NOT NULL,
+            departure {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS requests (
+            id {db.serial_pk},
+            email TEXT NOT NULL, destination TEXT NOT NULL,
+            direction TEXT NOT NULL,
             handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
-            state TEXT NOT NULL DEFAULT 'joined', grp INTEGER,
-            PRIMARY KEY (slot_id, email))""",
+            state TEXT NOT NULL DEFAULT 'waiting',
+            cab_id INTEGER, accepted INTEGER NOT NULL DEFAULT 0,
+            created {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS request_slots (
+            request_id INTEGER NOT NULL, departure {real} NOT NULL,
+            PRIMARY KEY (request_id, departure))""",
     ]

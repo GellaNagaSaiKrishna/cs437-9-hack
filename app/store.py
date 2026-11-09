@@ -1,46 +1,35 @@
-"""Storage and the slot lifecycle.
+"""Storage and the life of a request: post, group, accept, reveal, cancel.
 
-Time is owned by the server. A slot stores its departure as an epoch second,
-and every rule about T-15 or the check-in window is derived from the server's
-own clock - never from anything a client sends. Tests inject a fake `clock`
-instead, so they stay deterministic without handing time back to the caller.
+Time is owned by the server. Every rule about "15 minutes before" or "2 hours
+before" is derived from the server's own clock - never from anything a client
+sends. Tests inject a fake `clock` instead, so they stay deterministic.
 
 A raw phone number is stored (we need something to mask) but never leaves this
-module un-masked - see `mask_contact` and SPEC S14.
+module un-masked - see `mask_contact` and SPEC T10.
 """
 import hashlib
-import math
 import time
 
-from app import auth, credibility, fares, matching, places
+from app import auth, credibility, matching, places
 from app.db import Database, schema
 
-FREEZE_MIN = 15           # grouping freezes and identities reveal here
-CHECKIN_OPEN = 10         # T-10
-CHECKIN_CLOSE = -10       # T+10 (negative = after departure)
-
-# UNVERIFIED placeholder - the real Jaiswal mess coordinates must be measured
-# on site before this is trusted (SPEC, Pickup point).
-PICKUP = (23.2156, 72.6369)
-PICKUP_RADIUS_M = 100.0
+REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
+FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
+DIRECTIONS = ("from_campus", "to_campus")
 
 
 class Error(Exception):
     pass
 
 
+class NotYours(Error):
+    """Acting on someone else's request (SPEC T12)."""
+
+
 def mask_contact(email):
-    """A per-app relay handle. Never the real number (SPEC S14)."""
+    """A per-app relay handle. Never the real number (SPEC T10)."""
     digest = hashlib.sha256(email.encode()).hexdigest()
     return f"relay-{digest[:8]}@share.iitgn"
-
-
-def metres_between(a, b):
-    """Great-circle metres between two (lat, lon) points."""
-    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
-    dlat, dlon = lat2 - lat1, lon2 - lon1
-    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    return 2 * 6371000.0 * math.asin(math.sqrt(h))
 
 
 class Store:
@@ -51,239 +40,271 @@ class Store:
         self.lock = self.db.lock
         self.clock = clock
         self.db.script(schema(self.db))
-        
-    # --- time, owned here --------------------------------------------
-    def minutes_to(self, slot_id):
-        """Minutes until this slot departs, from the server's clock."""
-        return (self.slot(slot_id)["departure"] - self.clock()) / 60.0
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
+        """Only a verified IITGN Google identity gets in (T1). The name always
+        comes from Google, refreshed on every sign-in (T14)."""
         who = auth.verify_token(token, verifier)
+        email = who["email"]
+        name = who["name"] or email.split("@")[0]
         with self.lock:
-            self.db.execute(
-                "INSERT OR IGNORE INTO users(email,name,phone,score) VALUES(?,?,?,?)",
-                (who["email"], who["name"] or who["email"].split("@")[0],
-                 "0000000000", credibility.START))
+            if self.db.one("SELECT 1 FROM users WHERE email=?", (email,)):
+                self.db.execute("UPDATE users SET name=? WHERE email=?",
+                                (name, email))
+            else:
+                self.db.execute(
+                    "INSERT INTO users(email,name,phone,score) VALUES(?,?,?,?)",
+                    (email, name, "0000000000", credibility.START))
             self.db.commit()
-        return who["email"]
+        return email
 
-    def _require_user(self, email):
+    def _user(self, email):
         row = self.db.one("SELECT * FROM users WHERE email=?", (email,))
         if row is None:
             raise Error("no session: sign in with a verified IITGN account")
         return row
 
+    def profile(self, email):
+        u = self._user(email)
+        return {"email": u["email"], "name": u["name"], "score": u["score"]}
+
     def score(self, email):
-        return self._require_user(email)["score"]
+        return self._user(email)["score"]
 
-    def adjust(self, email, event):
-        row = self._require_user(email)
-        with self.lock:
-            self.db.execute("UPDATE users SET score=? WHERE email=?",
-                            (credibility.apply_event(row["score"], event), email))
-            self.db.commit()
-
-    def decay_all(self, weeks=1):
-        with self.lock:
-            for row in self.db.query("SELECT email,score FROM users"):
-                self.db.execute("UPDATE users SET score=? WHERE email=?",
-                                (credibility.decay(row["score"], weeks), row["email"]))
-            self.db.commit()
-
-    # --- slots -------------------------------------------------------
-    def create_slot(self, email, destination, departure, direction="from_campus",
-                    vehicle_pref="any", handbags=0, suitcases=0):
-        """`departure` is an epoch second. It must be in the future."""
-        self._require_user(email)
-        if destination not in places.PLACES or destination == places.CAMPUS:
+    # --- posting -----------------------------------------------------
+    def post_request(self, email, destination, direction, slots,
+                     handbags=None, suitcases=None):
+        """A trip with one or more departure slots (T2) and its luggage (T3)."""
+        self._user(email)
+        if destination == places.CAMPUS or destination not in places.PLACES:
             raise Error(f"unknown destination: {destination}")
-        if departure - self.clock() <= FREEZE_MIN * 60:
-            raise Error("departure must be more than 15 minutes away")
+        if direction not in DIRECTIONS:
+            raise Error(f"unknown direction: {direction}")
+        if handbags is None or suitcases is None:
+            raise Error("say how many suitcases and handbags you are carrying")
+        try:
+            handbags, suitcases = int(handbags), int(suitcases)
+        except (TypeError, ValueError):
+            raise Error("luggage counts must be whole numbers")
+        if handbags < 0 or suitcases < 0:
+            raise Error("luggage counts cannot be negative")
+        try:
+            slots = sorted({float(s) for s in (slots or [])})
+        except (TypeError, ValueError):
+            raise Error("each slot must be a time")
+        if not slots:
+            raise Error("offer at least one departure slot")
+        if any(s <= self.clock() for s in slots):
+            raise Error("every slot must be in the future")
         with self.lock:
-            slot_id = self.db.insert_returning_id(
-                "INSERT INTO slots(direction,departure) VALUES(?,?)",
-                (direction, float(departure)))
-            self._add_member(slot_id, email, destination, vehicle_pref,
-                             handbags, suitcases)
+            rid = self.db.insert_returning_id(
+                "INSERT INTO requests(email,destination,direction,handbags,"
+                "suitcases,created) VALUES(?,?,?,?,?,?)",
+                (email, destination, direction, handbags, suitcases,
+                 self.clock()))
+            for s in slots:
+                self.db.execute(
+                    "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
+                    (rid, s))
+            self._place(rid)
             self.db.commit()
-        return slot_id
+        return rid
 
-    def _add_member(self, slot_id, email, destination, vehicle_pref,
-                    handbags, suitcases):
-        if self.db.one("SELECT 1 FROM members WHERE email=? AND state='joined'",
-                       (email,)):
-            raise Error("already in a slot")
-        self.db.execute(
-            "INSERT INTO members(slot_id,email,destination,vehicle_pref,"
-            "handbags,suitcases) VALUES(?,?,?,?,?,?)",
-            (slot_id, email, destination, vehicle_pref, handbags, suitcases))
-
-    def join_slot(self, email, slot_id, destination, vehicle_pref="any",
-                  handbags=0, suitcases=0):
-        self._require_user(email)
-        self.tick(slot_id)          # a slot past T-15 is frozen before anyone joins
-        if self.slot(slot_id)["frozen"]:
-            raise Error("slot is frozen")
-        if destination not in places.PLACES or destination == places.CAMPUS:
-            raise Error(f"unknown destination: {destination}")
-        with self.lock:
-            self._add_member(slot_id, email, destination, vehicle_pref,
-                             handbags, suitcases)
-            self.db.commit()
-        return slot_id
-
-    def slot(self, slot_id):
-        row = self.db.one("SELECT * FROM slots WHERE id=?", (slot_id,))
+    # --- reading the database as matcher objects ---------------------
+    def _row(self, rid):
+        row = self.db.one("SELECT * FROM requests WHERE id=?", (rid,))
         if row is None:
-            raise Error("no such slot")
+            raise Error("no such request")
         return row
 
-    def open_slots(self):
-        self.tick_all()
-        # a slot's headline destination is whoever opened it; riders joining
-        # may be dropped earlier along the same route
-        return self.db.query(
-            "SELECT s.id, s.direction, s.departure, s.status, "
-            "       (SELECT m.destination FROM members m "
-            "        WHERE m.slot_id = s.id AND m.state = 'joined' "
-            "        LIMIT 1) AS destination, "
-            "       (SELECT COUNT(*) FROM members m2 "
-            "        WHERE m2.slot_id = s.id AND m2.state = 'joined') AS riders "
-            "FROM slots s WHERE s.frozen = 0")
+    def _own(self, email, rid):
+        row = self._row(rid)
+        if row["email"] != email:
+            raise NotYours("not your request")
+        return row
 
-    def members(self, slot_id, state="joined"):
-        return self.db.query(
-            "SELECT * FROM members WHERE slot_id=? AND state=?", (slot_id, state))
+    def _cab(self, cab_id):
+        return self.db.one("SELECT * FROM cabs WHERE id=?", (cab_id,))
 
-    def _riders(self, slot_id):
-        direction = self.slot(slot_id)["direction"]
-        return [matching.Rider(m["email"], m["destination"], direction,
-                               m["vehicle_pref"], m["handbags"], m["suitcases"],
-                               self.score(m["email"]))
-                for m in self.members(slot_id)]
+    def _offered(self, rid):
+        return [r["departure"] for r in self.db.query(
+            "SELECT departure FROM request_slots WHERE request_id=? "
+            "ORDER BY departure", (rid,))]
 
-    # --- grouping ----------------------------------------------------
-    def tick(self, slot_id):
-        """Freeze the slot if the server's clock has reached T-15 (SPEC S23)."""
-        row = self.slot(slot_id)
-        if not row["frozen"] and self.minutes_to(slot_id) <= FREEZE_MIN:
-            return self.freeze(slot_id)
-        return None
+    def _as_req(self, row):
+        # once grouped, only the group's slot counts; the others are released (T5)
+        slots = ([self._cab(row["cab_id"])["departure"]]
+                 if row["state"] == "grouped" else self._offered(row["id"]))
+        return matching.Req(row["id"], row["destination"], row["direction"],
+                            slots, row["handbags"], row["suitcases"],
+                            self.score(row["email"]), row["created"])
 
-    def tick_all(self):
-        for row in self.db.query("SELECT id FROM slots WHERE frozen=0"):
-            self.tick(row["id"])
+    def _members(self, cab_id):
+        return [self._as_req(r) for r in self.db.query(
+            "SELECT * FROM requests WHERE cab_id=? AND state='grouped' "
+            "ORDER BY id", (cab_id,))]
 
-    def grouping(self, slot_id):
-        """Provisional grouping while the slot is open (SPEC S23)."""
-        self.tick(slot_id)
-        if self.slot(slot_id)["frozen"]:
-            return self._frozen_groups(slot_id)
-        return [[r.id for r in g] for g in matching.group_riders(self._riders(slot_id))]
+    def _waiting(self, destination, direction):
+        return [self._as_req(r) for r in self.db.query(
+            "SELECT * FROM requests WHERE state='waiting' AND destination=? "
+            "AND direction=? ORDER BY id", (destination, direction))]
 
-    def freeze(self, slot_id):
-        """The single re-optimisation at T-15, then no further change."""
-        if self.slot(slot_id)["frozen"]:
-            return self._frozen_groups(slot_id)
-        groups = matching.reoptimise(self._riders(slot_id))
-        with self.lock:
-            for n, group in enumerate(groups):
+    def _fixed(self, departure):
+        """From REVEAL_BEFORE onwards a group never changes (T8)."""
+        return departure - self.clock() <= REVEAL_BEFORE
+
+    # --- grouping (callers hold the lock) -----------------------------
+    def _seat(self, rid, cab_id):
+        self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
+                        "accepted=0 WHERE id=?", (cab_id, rid))
+
+    def _unseat(self, rid):
+        self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
+                        "accepted=0 WHERE id=?", (rid,))
+
+    def _place(self, rid):
+        """Put a waiting request into a cab if the rules allow (T4-T8).
+
+        For each offered slot, earliest first: join a cab with room; else take
+        the place of a less reliable member, who is then placed again; else
+        start a new cab with the most reliable waiting requests that fit."""
+        row = self._row(rid)
+        if row["state"] != "waiting":
+            return False
+        me = self._as_req(row)
+        for slot in me.slots:
+            if self._fixed(slot):
+                continue
+            cabs = [c["id"] for c in self.db.query(
+                "SELECT id FROM cabs WHERE destination=? AND direction=? "
+                "AND departure=? ORDER BY id",
+                (me.destination, me.direction, slot))]
+            for cab_id in cabs:
+                members = self._members(cab_id)
+                if members and matching.fits(members + [me]):
+                    self._seat(rid, cab_id)
+                    return True
+            for cab_id in cabs:
+                members = self._members(cab_id)
+                if not members:
+                    continue
+                out = matching.weakest(members)
+                rest = [m for m in members if m is not out]
+                if me.score > out.score and matching.fits(rest + [me]):
+                    self._unseat(out.id)
+                    self._seat(rid, cab_id)
+                    self._place(out.id)
+                    return True
+            others = [r for r in self._waiting(me.destination, me.direction)
+                      if r.id != rid and slot in r.slots]
+            group = matching.fill(me, others)
+            if len(group) >= 2:
+                cab_id = self.db.insert_returning_id(
+                    "INSERT INTO cabs(destination,direction,departure) "
+                    "VALUES(?,?,?)", (me.destination, me.direction, slot))
                 for r in group:
-                    self.db.execute(
-                        "UPDATE members SET grp=? WHERE slot_id=? AND email=?",
-                        (n, slot_id, r.id))
-            alone = all(len(g) == 1 for g in groups) if groups else True
-            self.db.execute("UPDATE slots SET frozen=1,status=? WHERE id=?",
-                            ("unmatched" if alone else "matched", slot_id))
-            self.db.commit()
-        return [[r.id for r in g] for g in groups]
+                    self._seat(r.id, cab_id)
+                return True
+        return False
 
-    def _frozen_groups(self, slot_id):
-        rows = self.db.query(
-            "SELECT email,grp FROM members WHERE slot_id=? AND state='joined' "
-            "ORDER BY grp", (slot_id,))
-        out = {}
-        for r in rows:
-            out.setdefault(r["grp"], []).append(r["email"])
-        return list(out.values())
+    def _refill(self, cab_id):
+        """A place came free: fill it from waiting requests, most reliable
+        first (T11). A cab left with one rider is dissolved."""
+        members = self._members(cab_id)
+        if len(members) <= 1:
+            for m in members:
+                self._unseat(m.id)
+            self.db.execute("DELETE FROM cabs WHERE id=?", (cab_id,))
+            for m in members:
+                self._place(m.id)
+            return
+        cab = self._cab(cab_id)
+        for cand in matching.by_credibility(
+                self._waiting(cab["destination"], cab["direction"])):
+            if cab["departure"] in cand.slots and matching.fits(members + [cand]):
+                self._seat(cand.id, cab_id)
+                members.append(cand)
 
-    # --- what a rider may see ----------------------------------------
-    def view(self, email, slot_id):
-        """A rider's view. Identities stay hidden until T-15 (SPEC S12/S13)."""
-        me = self.db.one(
-            "SELECT * FROM members WHERE slot_id=? AND email=?", (slot_id, email))
-        if me is None:
-            raise Error("not your slot")
-        self.tick(slot_id)
-        revealed = self.minutes_to(slot_id) <= FREEZE_MIN
-        groups = self._frozen_groups(slot_id) if self.slot(slot_id)["frozen"] \
-            else self.grouping(slot_id)
-        mine = next((g for g in groups if email in g), [email])
-        others = [e for e in mine if e != email]
+    def group_of(self, rid):
+        """Request ids sharing this request's cab, or None while waiting."""
+        row = self._row(rid)
+        if row["state"] != "grouped":
+            return None
+        return [m.id for m in self._members(row["cab_id"])]
 
-        out = {"slot": slot_id, "me": email, "destination": me["destination"],
-               "departure": self.slot(slot_id)["departure"],
-               "status": "unmatched" if len(mine) == 1 else "matched",
-               "revealed": revealed, "partners": []}
-        if not revealed:
-            out["partners"] = [{"hidden": True} for _ in others]
-            return out
-        for e in others:
-            u = self._require_user(e)
-            out["partners"].append({"name": u["name"], "contact": mask_contact(e)})
-        riders = [(m["email"], m["destination"])
-                  for m in self.members(slot_id) if m["email"] in mine]
-        vehicle = matching.feasible([r for r in self._riders(slot_id) if r.id in mine])
-        if vehicle and len(mine) > 1:
-            out["fares"] = fares.savings(riders, vehicle)
-            out["vehicle"] = vehicle
-        return out
+    def groups(self):
+        return [[m.id for m in self._members(c["id"])]
+                for c in self.db.query("SELECT id FROM cabs ORDER BY id")]
 
-    # --- cancelling and attendance -----------------------------------
-    def cancel(self, email, slot_id):
-        me = self.db.one("SELECT * FROM members WHERE slot_id=? AND email=?",
-                         (slot_id, email))
-        if me is None:
-            raise Error("not your slot")
-        minutes = self.minutes_to(slot_id)
+    # --- what a student may do with their own request -----------------
+    def accept(self, email, rid):
         with self.lock:
-            self.db.execute(
-                "UPDATE members SET state='cancelled' WHERE slot_id=? AND email=?",
-                (slot_id, email))
+            row = self._own(email, rid)
+            if row["state"] != "grouped":
+                raise Error("there is no group to accept yet")
+            self.db.execute("UPDATE requests SET accepted=1 WHERE id=?", (rid,))
             self.db.commit()
-        self.adjust(email, credibility.cancel_event(minutes))
+        return "accepted"
+
+    def cancel(self, email, rid):
+        """Free until 2 h before, -10 until 15 min before, then refused (T11)."""
+        with self.lock:
+            row = self._own(email, rid)
+            if row["state"] == "cancelled":
+                raise Error("already cancelled")
+            if row["state"] == "waiting":
+                self.db.execute(
+                    "UPDATE requests SET state='cancelled' WHERE id=?", (rid,))
+                self.db.commit()
+                return "cancelled"
+            cab_id = row["cab_id"]
+            left = self._cab(cab_id)["departure"] - self.clock()
+            if left <= REVEAL_BEFORE:
+                raise Error("too close to departure to cancel in the app")
+            self.db.execute("UPDATE requests SET state='cancelled', "
+                            "cab_id=NULL, accepted=0 WHERE id=?", (rid,))
+            if left <= FREE_CANCEL_BEFORE:
+                self.db.execute(
+                    "UPDATE users SET score=? WHERE email=?",
+                    (credibility.after_late_cancel(self.score(email)), email))
+            self._refill(cab_id)
+            self.db.commit()
         return "cancelled"
 
-    def check_in(self, email, slot_id, lat, lon, accuracy_m):
-        """GPS check-in at the pickup point (SPEC S19)."""
-        me = self.db.one("SELECT * FROM members WHERE slot_id=? AND email=?",
-                         (slot_id, email))
-        if me is None:
-            raise Error("not your slot")
-        minutes = self.minutes_to(slot_id)
-        if not (CHECKIN_CLOSE <= minutes <= CHECKIN_OPEN):
-            raise Error("outside the check-in window")
-        if accuracy_m > PICKUP_RADIUS_M:
-            raise Error("GPS accuracy too poor to confirm the pickup point")
-        if metres_between((lat, lon), PICKUP) > PICKUP_RADIUS_M:
-            raise Error("not at the pickup point")
-        with self.lock:
-            self.db.execute(
-                "UPDATE members SET state='attended' WHERE slot_id=? AND email=?",
-                (slot_id, email))
-            self.db.commit()
-        self.adjust(email, "ride_completed")
-        return "attended"
+    def view(self, email, rid):
+        """A student's view of their own request. Co-riders' names and
+        contacts appear only once everyone accepted and the slot is within
+        15 minutes (T9); never a phone (T10), never money (T13)."""
+        row = self._own(email, rid)
+        out = {"request": row["id"], "state": row["state"],
+               "destination": row["destination"],
+               "direction": row["direction"], "slots": self._offered(rid),
+               "handbags": row["handbags"], "suitcases": row["suitcases"],
+               "accepted": bool(row["accepted"]), "group": None}
+        if row["state"] != "grouped":
+            return out
+        cab = self._cab(row["cab_id"])
+        rows = self.db.query(
+            "SELECT * FROM requests WHERE cab_id=? AND state='grouped'",
+            (row["cab_id"],))
+        everyone = all(r["accepted"] for r in rows)
+        soon = self._fixed(cab["departure"])
+        group = {"departure": cab["departure"], "riders": len(rows),
+                 "handbags": sum(r["handbags"] for r in rows),
+                 "suitcases": sum(r["suitcases"] for r in rows),
+                 "everyone_accepted": everyone, "fixed": soon,
+                 "revealed": everyone and soon, "partners": []}
+        if group["revealed"]:
+            for r in rows:
+                if r["id"] != rid:
+                    u = self._user(r["email"])
+                    group["partners"].append(
+                        {"name": u["name"], "contact": mask_contact(r["email"])})
+        out["group"] = group
+        return out
 
-    def close_attendance(self, slot_id):
-        """After T+10: anyone still only 'joined' never checked in."""
-        if self.minutes_to(slot_id) > CHECKIN_CLOSE:
-            raise Error("the check-in window is still open")
-        for m in self.members(slot_id):
-            with self.lock:
-                self.db.execute(
-                    "UPDATE members SET state='no_show' WHERE slot_id=? AND email=?",
-                    (slot_id, m["email"]))
-                self.db.commit()
-            self.adjust(m["email"], "no_show")
+    def my_requests(self, email):
+        self._user(email)
+        return [self.view(email, r["id"]) for r in self.db.query(
+            "SELECT id FROM requests WHERE email=? ORDER BY id DESC", (email,))]

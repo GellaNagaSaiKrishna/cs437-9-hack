@@ -1,4 +1,4 @@
-"""Google OAuth sign-in, restricted to verified IITGN accounts (SPEC S24).
+"""Google sign-in, restricted to verified IITGN accounts (SPEC T1).
 
 The network call that exchanges a Google token is deliberately separated from
 the rule that decides who is allowed. `identity_allowed` is pure and is what
@@ -57,10 +57,16 @@ def _google_verifier(token):  # pragma: no cover - needs real credentials
     if not client_id:
         raise AuthError("GOOGLE_CLIENT_ID is not configured")
     import json
+    import urllib.parse
     import urllib.request
-    url = "https://oauth2.googleapis.com/tokeninfo?id_token=" + token
-    with urllib.request.urlopen(url, timeout=5) as resp:
-        claims = json.load(resp)
+    url = ("https://oauth2.googleapis.com/tokeninfo?id_token="
+           + urllib.parse.quote(str(token), safe=""))
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            claims = json.load(resp)
+    except (OSError, ValueError):
+        # Google answers 400 for an expired, forged or malformed token
+        raise AuthError("Google could not verify this sign-in")
     if claims.get("aud") != client_id:
         raise AuthError("token was not issued for this app")
     # Google returns these as strings

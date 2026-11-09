@@ -12,10 +12,10 @@ Print a status table for the cab-sharing spec: for each statement in
 
 ## How this repo is wired
 
-- Statements live in `SPEC.md`, each as a heading `### S<N> — <title>`
-  (S1, S2, …).
+- Statements live in `SPEC.md`, each as a heading `### T<N> — <title>`
+  (T1, T2, …).
 - Tests live in `tests/test_spec.py`, one class per statement, named
-  `class S<N>_<Something>` (e.g. `S1_PostAndSeeWaiting`, `S12_NeverRawPhone`).
+  `class T<N>_<Something>` (e.g. `T2_PostWithSeveralSlots`, `T10_NeverRawPhone`).
 - The suite runs with: `python3 -m unittest discover -s tests`
 
 ## Steps
@@ -27,26 +27,26 @@ Print a status table for the cab-sharing spec: for each statement in
    `python3 -m unittest discover -s tests -v 2>&1`
    Each test prints a line ending in `... ok`, `... FAIL`, or `... ERROR`
    with its class somewhere on the line. The exact shape depends on the
-   Python version — on 3.9 it is `test (test_spec.S1_PostAndSeeWaiting) ... ok`
+   Python version — on 3.9 it is `test (test_spec.T2_PostWithSeveralSlots) ... ok`
    (no method after the class); on 3.11+ it is
-   `test (tests.test_spec.S1_PostAndSeeWaiting.test) ... ok`. Do not assume one
-   form — match the `S<N>_` class token wherever it appears on a result line,
+   `test (tests.test_spec.T2_PostWithSeveralSlots.test) ... ok`. Do not assume one
+   form — match the `T<N>_` class token wherever it appears on a result line,
    ignoring the module prefix and whether a method name follows.
 
-3. **Decide each statement's status** by the class name `S<N>_…`:
+3. **Decide each statement's status** by the class name `T<N>_…`:
    - **green** — the statement has at least one test and every test on its
-     `S<N>_` class ended in `ok`.
-   - **red** — the statement has a `S<N>_` class but any of its tests ended
+     `T<N>_` class ended in `ok`.
+   - **red** — the statement has a `T<N>_` class but any of its tests ended
      in `FAIL` or `ERROR`.
-   - **no-test** — no `S<N>_` class exists for that statement number.
-   Also note any `S<N>_` test class whose number has **no matching statement**
+   - **no-test** — no `T<N>_` class exists for that statement number.
+   Also note any `T<N>_` test class whose number has **no matching statement**
    in `SPEC.md` (a test for a dropped or renumbered statement).
 
 4. **Print a table**, in statement order:
 
    | Statement | Status |
    | --- | --- |
-   | S1 — Posting a request | 🟢 green |
+   | T2 — Post a request with one or more slots | 🟢 green |
    | … | … |
 
    Follow it with a one-line summary: `N green, N red, N no-test` out of the

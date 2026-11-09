@@ -374,7 +374,7 @@ function pick(id){
   $('#q-clear').hidden = false;
   $('#prefs').hidden = false;
   renderPlaces();
-  findRides();
+  findRides(true);
 }
 
 function clearPick(){
@@ -384,8 +384,11 @@ function clearPick(){
 }
 
 /* ---- search ------------------------------------------------------------ */
-async function findRides(){
-  if(!chosen) return;
+async function findRides(quiet){
+  if(!chosen){
+    if(!quiet) say('Pick a destination from the list first','bad');
+    return;
+  }
   const p = prefs();
   const qs = new URLSearchParams({destination:chosen, direction:p.direction,
     vehicle_pref:p.vehicle_pref, handbags:p.handbags, suitcases:p.suitcases});
@@ -553,7 +556,7 @@ async function refresh(){
       $('#trip-card').hidden = false; $('#where-card').hidden = true; renderTrip(t);
     }else{
       $('#trip-card').hidden = true; $('#where-card').hidden = false;
-      if(chosen) await findRides();
+      if(chosen) await findRides(true);
     }
   }catch(_){ }
 }
@@ -564,13 +567,13 @@ $('#email').addEventListener('keydown', e => { if(e.key==='Enter') signIn(); });
 $('#q').addEventListener('input', e => { chosen=null; $('#q-clear').hidden=!e.target.value;
                                          $('#prefs').hidden=true; renderPlaces(e.target.value); });
 $('#q-clear').addEventListener('click', clearPick);
-$('#find-btn').addEventListener('click', findRides);
+$('#find-btn').addEventListener('click', () => findRides(false));
 $('#post-btn').addEventListener('click', postTrip);
 $$('.chip.toggle').forEach(b => b.addEventListener('click', () => {
   $$('.chip.toggle').forEach(o => o.setAttribute('aria-pressed','false'));
-  b.setAttribute('aria-pressed','true'); findRides();
+  b.setAttribute('aria-pressed','true'); findRides(true);
 }));
-['#bags','#cases','#dir'].forEach(sel => $(sel).addEventListener('change', findRides));
+['#bags','#cases','#dir'].forEach(sel => $(sel).addEventListener('change', () => findRides(true)));
 $('#theme').addEventListener('click', () => {
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
   const now = document.documentElement.getAttribute('data-theme') || (dark?'dark':'light');

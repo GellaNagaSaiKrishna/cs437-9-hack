@@ -146,9 +146,11 @@ class T15_SessionsAreStoredAndExpire(unittest.TestCase):
         path = tempfile.mktemp(suffix=".db")
         self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
         first = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(first.db.close)
         first.sign_in("t", lambda t: claims(A))
         token = first.start_session(A)
         again = Store("sqlite://" + path, clock=lambda: NOW)   # a restart
+        self.addCleanup(again.db.close)
         self.assertEqual(again.session_email(token), A)
 
     def test_a_session_expires(self):
@@ -555,6 +557,7 @@ class T4_MultiSlotEdgeCases(unittest.TestCase):
                     "DEFAULT 0, created REAL NOT NULL)")
         old.commit(); old.close()
         s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(s.db.close)
         s.sign_in("t", lambda t: claims(A))
         a = post(s, A)
         self.assertIsNone(s.view(A, a)["notice"])
@@ -767,6 +770,7 @@ class T10_NeverRawPhone(unittest.TestCase):
         old.execute("INSERT INTO users VALUES (?, 'asha', '0', 100)", (A,))
         old.commit(); old.close()
         s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(s.db.close)
         self.assertTrue(s._handle(A).startswith("relay-"))
 
     def test_handle_cannot_be_derived_from_the_address(self):
@@ -1035,6 +1039,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         old.commit(); old.close()
         box = {"t": NOW}
         s = Store("sqlite://" + path, clock=lambda: box["t"])
+        self.addCleanup(s.db.close)
         s.box = box
         for e in (A, B):
             s.sign_in("t", lambda t, e=e: claims(e))

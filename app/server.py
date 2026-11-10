@@ -136,6 +136,13 @@ def make_handler(store, verifier=None):
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
                         return 200, store.view(who, rid)
+                    if method == "POST" and tail == "rode":
+                        store.confirm_ride(who, rid)
+                        return 200, store.view(who, rid)
+                    if method == "POST" and tail == "no-show":
+                        store.report_no_show(who, rid,
+                                             self._body().get("handle"))
+                        return 200, store.view(who, rid)
 
                 return 404, {"error": "no such route"}
             except AuthError as e:

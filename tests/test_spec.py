@@ -600,6 +600,109 @@ class T14_NameFromInstitute(unittest.TestCase):
         self.assertEqual(s.profile(A)["name"], "Asha R.")
 
 
+class T17_NoShowCostsCredibility(unittest.TestCase):
+    def grouped(self):
+        s = fresh(A, B)
+        return s, post(s, A), post(s, B)
+
+    def after_departure(self, s):
+        s.box["t"] = SLOT + 60
+
+    def settled(self, s, rid):
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        return s.settle(s._row(rid)["cab_id"])
+
+    def test_nothing_before_the_cab_leaves(self):
+        s, a, _ = self.grouped()
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, s._handle(B))
+        with self.assertRaises(Error):
+            s.settle(s._row(a)["cab_id"])
+
+    def test_reporting_is_restricted_to_your_own_cab(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, s._handle(A))              # yourself
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, "relay-deadbeef00@share.iitgn")
+
+    def test_reported_and_never_confirmed_loses_twentyfive(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START - 25)
+
+    def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
+        """A report alone must not cost anyone anything - otherwise one rider
+        could take 25 points off another on their word."""
+        s, a, b = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(B, b)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START)
+
+    def test_forgetting_to_confirm_is_not_punished_on_its_own(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)                 # B simply never confirms
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START)
+
+    def test_riding_earns_credibility_back(self):
+        s, a, b = self.grouped()
+        set_score(s, A, 60)
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        self.settled(s, a)
+        self.assertEqual(s.score(A), 62)
+
+    def test_settling_is_once_only(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        after = s.score(B)
+        self.assertEqual(s.settle(s._row(a)["cab_id"]), "already settled")
+        self.assertEqual(s.score(B), after)
+
+    def test_settles_on_an_ordinary_read_without_a_scheduler(self):
+        """Issue #19 was that close_attendance and decay_all existed but were
+        never called, so the penalty never applied in a running app. The rule
+        has to fire without anyone invoking settle() by hand."""
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        self.assertEqual(s.score(B), credibility.START)   # not yet read
+        s.my_requests(A)                                  # a normal page load
+        self.assertEqual(s.score(B), credibility.START - 25)
+
+    def test_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        ra = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sa)[1])["request"]
+        app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sb)
+        self.assertEqual(app.call("POST", f"/requests/{ra}/rode", {}, sa)[0], 400)
+        s.box["t"] = SLOT + 60
+        self.assertEqual(app.call("POST", f"/requests/{ra}/rode", {}, sa)[0], 200)
+        code, text = app.call("POST", f"/requests/{ra}/no-show",
+                              {"handle": s._handle(B)}, sa)
+        self.assertEqual(code, 200, text)
+
+
 class T15_NeverAfterSignOut(unittest.TestCase):
     def test(self):
         s = fresh()

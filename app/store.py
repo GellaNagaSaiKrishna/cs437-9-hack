@@ -161,6 +161,16 @@ class Store:
                             slots, row["handbags"], row["suitcases"],
                             self.score(row["email"]), row["created"])
 
+    def _member_rows(self, cab_id):
+        """(request id, email) for each member. `Req` carries no email, so the
+        rules that need to credit or penalise a person read it here."""
+        return [(r["id"], r["email"]) for r in self.db.query(
+            "SELECT id,email FROM requests WHERE cab_id=? AND state='grouped' "
+            "ORDER BY id", (cab_id,))]
+
+    def _member_emails(self, cab_id):
+        return [e for _, e in self._member_rows(cab_id)]
+
     def _members(self, cab_id):
         return [self._as_req(r) for r in self.db.query(
             "SELECT * FROM requests WHERE cab_id=? AND state='grouped' "
@@ -247,6 +257,100 @@ class Store:
                 self._seat(cand.id, cab_id)
                 members.append(cand)
 
+    # --- after the ride: who turned up (T17) ---------------------------
+    SETTLE_AFTER = 2 * 60 * 60        # seconds after departure
+
+    def _after_departure(self, cab_id):
+        return self.clock() >= self._cab(cab_id)["departure"]
+
+    def confirm_ride(self, email, rid):
+        """Say you took the ride. Only once the cab has left."""
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group")
+        if not self._after_departure(row["cab_id"]):
+            raise Error("the cab has not left yet")
+        with self.lock:
+            self.db.execute("UPDATE requests SET rode=1 WHERE id=?", (rid,))
+            self.db.commit()
+        return "confirmed"
+
+    def report_no_show(self, email, rid, handle):
+        """Report a co-rider, named by their relay handle, as not turning up.
+
+        Reporting is by handle so a reporter never needs to know, or reveal, an
+        address. A report alone does nothing: it only counts against someone who
+        also never confirmed the ride themselves (see `settle`). That is
+        deliberate - one rider should not be able to cost another 25 points on
+        their word alone.
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group")
+        if not self._after_departure(row["cab_id"]):
+            raise Error("the cab has not left yet")
+        members = {self._handle(e): e for e in self._member_emails(row["cab_id"])}
+        if handle == self._handle(email):
+            raise Error("you cannot report yourself")
+        if handle not in members:
+            raise Error("that handle is not in your cab")
+        with self.lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused) "
+                "VALUES(?,?,?)" if self.db.engine == "sqlite" else
+                "INSERT INTO reports(cab_id,reporter,accused) VALUES(?,?,?) "
+                "ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email), handle))
+            self.db.commit()
+        return "reported"
+
+    def settle(self, cab_id):
+        """Apply the outcome of one ride, once, two hours after departure.
+
+        A member loses points only when both are true: they never confirmed the
+        ride, and at least one other member reported them. Requiring both means
+        a lone accusation cannot cost anyone anything, and someone who simply
+        forgot to confirm is not punished for forgetfulness alone.
+
+        Everyone who did confirm, and was not reported, earns a little back.
+        """
+        cab = self._cab(cab_id)
+        if cab["settled"]:
+            return "already settled"
+        if self.clock() < cab["departure"] + self.SETTLE_AFTER:
+            raise Error("too early to settle this ride")
+        accused = {r["accused"] for r in self.db.query(
+            "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
+        for rid_, email in self._member_rows(cab_id):
+            row = self._row(rid_)
+            handle = self._handle(email)
+            score = self.score(email)
+            if not row["rode"] and handle in accused:
+                new = credibility.after_no_show(score)
+            elif row["rode"] and handle not in accused:
+                new = credibility.after_rode(score)
+            else:
+                continue
+            with self.lock:
+                self.db.execute("UPDATE users SET score=? WHERE email=?",
+                                (new, email))
+                self.db.commit()
+        with self.lock:
+            self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
+            self.db.commit()
+        return "settled"
+
+    def settle_due(self):
+        """Settle every ride whose two-hour window has passed."""
+        done = 0
+        for row in self.db.query("SELECT id FROM cabs WHERE settled=0"):
+            try:
+                if self.settle(row["id"]) == "settled":
+                    done += 1
+            except Error:
+                pass          # not due yet
+        return done
+
     def group_of(self, rid):
         """Request ids sharing this request's cab, or None while waiting."""
         row = self._row(rid)
@@ -326,6 +430,12 @@ class Store:
         return out
 
     def my_requests(self, email):
+        # Settle any ride whose window has passed. Issue #19 was exactly this
+        # gap: close_attendance and decay_all existed but nothing ever called
+        # them, so the penalty never actually applied in a running app. Doing
+        # it on the read keeps the app free of a scheduler while still making
+        # the rule real.
+        self.settle_due()
         self._user(email)
         return [self.view(email, r["id"]) for r in self.db.query(
             "SELECT id FROM requests WHERE email=? ORDER BY id DESC", (email,))]

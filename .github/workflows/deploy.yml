@@ -22,11 +22,35 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run the spec tests
+      - name: Run the spec tests (SQLite)
+        run: python -m unittest discover -s tests -v
+
+  test-postgres:
+    # the app is meant to run on PostgreSQL too; without this job a dialect
+    # mistake (like #21's SQLite-only INSERT OR IGNORE) cannot be caught
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pg
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "psycopg[binary]>=3.1"
+      - name: Run the spec tests (PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:pg@localhost:5432/postgres
         run: python -m unittest discover -s tests -v
 
   deploy:
-    needs: test
+    needs: [test, test-postgres]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

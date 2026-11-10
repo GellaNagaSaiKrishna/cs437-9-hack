@@ -63,8 +63,47 @@ app on a free local port. The spec is in [`SPEC.md`](SPEC.md); the cab limits
 and credibility order are `app/matching.py`, storage and the rule enforcement
 are `app/store.py`, and the web app is `app/server.py` with `index.html`.
 
-The live app is deployed to Azure App Service; every merge to `main` runs the
-tests and deploys (`.github/workflows/deploy.yml`).
+The live app is deployed to Azure App Service at
+**https://www.cabshare-iitgn.live/**; every merge to `main` runs the tests and
+deploys (`.github/workflows/deploy.yml`).
+
+### Deployment configuration
+
+Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
+`cabsharing_group`) needs:
+
+| Setting | Value |
+| :--- | :--- |
+| Startup command | `python -m app.server` |
+| `HOST` | `0.0.0.0` |
+| `PORT` | set by Azure |
+| `DATABASE_URL` | `sqlite:///home/cabshare.db` (Azure keeps `/home` across restarts), or a `postgresql://` URL |
+| `GOOGLE_CLIENT_ID` | the OAuth client ID; add the site's origin to its *Authorized JavaScript origins* |
+
+GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
+secrets — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — and
+no password or publish profile.
+
+Sessions are stored in the database and last two weeks, so a redeploy does not
+sign anyone out.
+
+### Running the tests against PostgreSQL
+
+CI runs the suite twice, once on SQLite and once on a real PostgreSQL. To do
+the same locally (needs Docker and `pip install "psycopg[binary]"`):
+
+```bash
+docker run -d --name cabshare-pg -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16-alpine
+DATABASE_URL=postgresql://postgres:pg@127.0.0.1:55432/postgres \
+  python3 -m unittest discover -s tests
+```
+
+### The bare domain
+
+`cabshare-iitgn.live` (without `www.`) has no DNS record yet, so only
+`www.cabshare-iitgn.live` loads. Fixing it is a DNS change, not code: at the
+domain registrar, add the apex record Azure shows under the web app's
+*Custom domains*, or set a redirect from the apex to `www`.
 
 ---
 

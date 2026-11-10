@@ -54,6 +54,16 @@ def fresh(*emails):
     box = {"t": NOW}
     s = Store(clock=lambda: box["t"])
     s.box = box
+    if s.db.engine == "postgres":
+        # In-memory SQLite gives every store a blank database; one shared
+        # Postgres database does not, so earlier tests' riders would join
+        # later tests' groups. Start each store empty, as SQLite does.
+        tables = [r["table_name"] for r in s.db.query(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public'")]
+        if tables:
+            s.db.execute("TRUNCATE " + ", ".join(tables)
+                         + " RESTART IDENTITY CASCADE")
     for e in emails:
         s.sign_in("token", lambda t, e=e: claims(e))
     return s
@@ -124,6 +134,65 @@ def live(test, store, names=None, **kw):
     server = Live(store, names, **kw)
     test.addCleanup(server.close)
     return server
+
+
+class T15_SessionsAreStoredAndExpire(unittest.TestCase):
+    """Issue #33: sessions lived in a Python dict - lost on every restart or
+    redeploy, never expiring, and not shared between server instances."""
+
+    def test_a_session_survives_a_restart(self):
+        import tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        first = Store("sqlite://" + path, clock=lambda: NOW)
+        first.sign_in("t", lambda t: claims(A))
+        token = first.start_session(A)
+        again = Store("sqlite://" + path, clock=lambda: NOW)   # a restart
+        self.assertEqual(again.session_email(token), A)
+
+    def test_a_session_expires(self):
+        s = fresh(A)
+        token = s.start_session(A)
+        s.box["t"] = NOW + 14 * 24 * HOUR - 1
+        self.assertEqual(s.session_email(token), A)
+        s.box["t"] = NOW + 14 * 24 * HOUR
+        self.assertIsNone(s.session_email(token))
+
+    def test_unknown_and_ended_sessions_are_refused(self):
+        s = fresh(A)
+        self.assertIsNone(s.session_email("nope"))
+        self.assertIsNone(s.session_email(""))
+        token = s.start_session(A)
+        s.end_session(token)
+        self.assertIsNone(s.session_email(token))
+
+
+class T1_SlowSignInBlocksNobody(unittest.TestCase):
+    """Issue #33: the server handled one request at a time, so one slow call
+    to Google (up to 5 s) froze the app for every other student."""
+
+    def test_other_requests_are_answered_during_a_slow_sign_in(self):
+        import time
+        from app.server import serve
+        def slow_google(token):
+            time.sleep(1.5)
+            return claims(token)
+        httpd = serve(fresh(), verifier=slow_google)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        signin = urllib.request.Request(
+            base + "/signin", method="POST",
+            data=json.dumps({"token": A}).encode(),
+            headers={"Content-Type": "application/json"})
+        threading.Thread(target=lambda: urllib.request.urlopen(signin, timeout=5),
+                         daemon=True).start()
+        time.sleep(0.2)                        # the slow sign-in is now running
+        started = time.monotonic()
+        with urllib.request.urlopen(base + "/config", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self.assertLess(time.monotonic() - started, 0.5)
 
 
 class T1_NeverNonIitgnMembers(unittest.TestCase):
@@ -254,6 +323,26 @@ class T2_PostWithSeveralSlots(unittest.TestCase):
         body = json.loads(app.call("GET", "/requests", session=a)[1])
         self.assertEqual(body["requests"][0]["slots"], [SLOT, LATER])
         self.assertEqual(body["requests"][0]["state"], "waiting")
+
+
+class T2_PostIsAllOrNothing(unittest.TestCase):
+    """Issue #33: a write that fails halfway must leave nothing behind.
+
+    On Postgres every statement committed on its own (autocommit); on SQLite a
+    half-finished insert stayed in the open transaction and was committed by
+    whatever wrote next. Either way a request could exist with no slots."""
+
+    def test_failure_after_the_first_insert_leaves_no_request(self):
+        s = fresh(A)
+        def boom(rid):
+            raise RuntimeError("simulated failure while grouping")
+        real, s._place = s._place, boom
+        with self.assertRaises(RuntimeError):
+            post(s, A)
+        s._place = real
+        post(s, A, slots=(LATER,))               # an ordinary later write
+        self.assertEqual(count(s, "requests"), 1)
+        self.assertEqual(count(s, "request_slots"), 1)
 
 
 class T3_DeclareLuggage(unittest.TestCase):

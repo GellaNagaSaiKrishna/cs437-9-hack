@@ -918,9 +918,14 @@ class Store:
                "handbags": row["handbags"], "suitcases": row["suitcases"],
                "accepted": bool(row["accepted"]), "group": None,
                "notice": row["notice"]}
+        # history rather than an upcoming trip: cancelled, or every offered
+        # time has passed (the page must not call it "your trip" any more)
+        out["over"] = (row["state"] == "cancelled" or
+                       all(s <= self.clock() for s in out["slots"]))
         if row["state"] != "grouped":
             return out
         cab = self._cab(row["cab_id"])
+        out["over"] = self.clock() >= cab["departure"]
         rows = self.db.query(
             "SELECT * FROM requests WHERE cab_id=? AND state='grouped'",
             (row["cab_id"],))
@@ -1009,12 +1014,14 @@ class Store:
         trips, waiting, past = [], [], []
         for req in self.requests_of(email):
             if req.is_waiting:
-                waiting.append(self._request_card(req))
+                card = self._request_card(req)
+                # every offered time has passed: history, not a trip (#65)
+                (past if card["over"] else waiting).append(card)
             elif req.is_grouped:
                 card = self._trip_card(email, req)
                 (past if card["departed"] else trips).append(card)
         trips.sort(key=lambda t: t["departure"])
-        past.sort(key=lambda t: -t["departure"])
+        past.sort(key=lambda t: -t.get("departure", max(t.get("slots") or [0])))
         return {"trips": trips, "requests": waiting, "past": past}
 
     def _request_card(self, req):
@@ -1023,6 +1030,7 @@ class Store:
                 "fare": {**alone, "full_cab_share": fares.split(
                     alone["total"], matching.MAX_SEATS)[-1]},
                 "direction": req.direction, "slots": list(req.slots),
+                "over": all(s <= self.clock() for s in req.slots),
                 "handbags": req.handbags, "suitcases": req.suitcases,
                 "notice": req.notice}
 

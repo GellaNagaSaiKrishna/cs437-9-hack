@@ -83,6 +83,7 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `CHECKIN_RADIUS_M` | how close to the pickup point a check-in must be, in metres; default 150 |
 | `FARE_BASE`, `FARE_PER_KM` | the fare estimate (T19), in rupees; defaults 50 and 15 |
 | `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |
+| `CANONICAL_HOST` | `www.cabshare-iitgn.live`; requests for the bare domain are redirected there |
 
 GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
 secrets — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — and
@@ -104,10 +105,24 @@ DATABASE_URL=postgresql://postgres:pg@127.0.0.1:55432/postgres \
 
 ### The bare domain
 
-`cabshare-iitgn.live` (without `www.`) has no DNS record yet, so only
-`www.cabshare-iitgn.live` loads. Fixing it is a DNS change, not code: at the
-domain registrar, add the apex record Azure shows under the web app's
-*Custom domains*, or set a redirect from the apex to `www`.
+`cabshare-iitgn.live` (without `www.`) redirects to `www.cabshare-iitgn.live`,
+the one address Google sign-in is set up for. The app does the redirect when
+`CANONICAL_HOST` is set; for requests to reach the app at all, the bare domain
+needs DNS records (one-time setup):
+
+1. **name.com → DNS records** for `cabshare-iitgn.live` (the domain's DNS is
+   hosted there), add:
+
+   | Type | Host | Answer |
+   | :--- | :--- | :--- |
+   | `A` | *(blank, i.e. the bare domain)* | the IP shown in Azure, step 2 (currently `172.198.93.0`) |
+   | `TXT` | `asuid` | the same verification ID already on `asuid.www` |
+
+2. **Azure portal → cabsharing → Custom domains → Add custom domain**: choose
+   *App Service Managed Certificate*, enter `cabshare-iitgn.live`, and
+   validate. Azure shows the IP and ID for step 1 here.
+3. **Azure portal → cabsharing → Environment variables**: add
+   `CANONICAL_HOST` = `www.cabshare-iitgn.live`, then restart.
 
 ---
 

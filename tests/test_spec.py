@@ -137,6 +137,61 @@ def live(test, store, names=None, **kw):
     return server
 
 
+class Deploy_BareDomainRedirectsToWww(unittest.TestCase):
+    """Issue #33: cabshare-iitgn.live (no www.) did not load. Once its DNS
+    points at the app, it must send people to the www address rather than
+    serve a second copy: Google sign-in only works from the origins listed
+    for our client ID, so a page on the bare domain would show a sign-in
+    button that fails. CANONICAL_HOST names the one address to use."""
+
+    def raw(self, server, method, path, host):
+        import http.client
+        port = int(server.base.rsplit(":", 1)[1])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request(method, path, body=b"{}" if method == "POST" else None,
+                     headers={"Host": host,
+                              "Content-Type": "application/json"})
+        r = conn.getresponse()
+        r.read()
+        return r.status, r.getheader("Location")
+
+    def setUp(self):
+        env = mock.patch.dict("os.environ",
+                              {"CANONICAL_HOST": "www.cabshare-iitgn.live"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.server = live(self, fresh())
+
+    def test_the_bare_domain_redirects_keeping_the_path(self):
+        code, where = self.raw(self.server, "GET", "/places?x=1",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 301)
+        self.assertEqual(where, "https://www.cabshare-iitgn.live/places?x=1")
+        code, where = self.raw(self.server, "HEAD", "/", "CabShare-IITGN.live:443")
+        self.assertEqual((code, where), (301, "https://www.cabshare-iitgn.live/"))
+
+    def test_a_post_keeps_its_method_and_body(self):
+        code, where = self.raw(self.server, "POST", "/signout",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 308)
+        self.assertEqual(where, "https://www.cabshare-iitgn.live/signout")
+
+    def test_other_hosts_are_served_as_before(self):
+        for host in ("www.cabshare-iitgn.live",
+                     "cabsharing.azurewebsites.net", "localhost:8000",
+                     "evil.example"):
+            with self.subTest(host=host):
+                code, where = self.raw(self.server, "GET", "/places", host)
+                self.assertEqual((code, where), (200, None))
+
+    def test_without_the_setting_nothing_redirects(self):
+        with mock.patch.dict("os.environ", {"CANONICAL_HOST": ""}):
+            code, _ = self.raw(self.server, "GET", "/places",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 200)
+
+
 class T15_SessionsAreStoredAndExpire(unittest.TestCase):
     """Issue #33: sessions lived in a Python dict - lost on every restart or
     redeploy, never expiring, and not shared between server instances."""
@@ -1174,6 +1229,43 @@ class T15_NeverAfterSignOut(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 0)
 
 
+class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
+    """After the cab leaves, or once every time a waiting trip offered has
+    passed, the trip is history. The page kept showing "You have a trip"
+    and counting it in the My trips badge, because it treated every trip
+    that was not cancelled as live. The server owns time, so it says when a
+    trip is over."""
+
+    def test_a_grouped_trip_is_over_once_the_cab_has_left(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 1)
+        self.assertFalse(s.view(A, a)["over"])
+        s.box["t"] = SLOT
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_a_waiting_trip_is_over_when_its_last_time_has_passed(self):
+        s = fresh(A)
+        a = post(s, A, slots=(SLOT, SLOT + HOUR))
+        s.box["t"] = SLOT + MIN
+        self.assertFalse(s.view(A, a)["over"])     # 18:30 still to come
+        s.box["t"] = SLOT + HOUR
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_a_cancelled_trip_is_over(self):
+        s = fresh(A)
+        a = post(s, A)
+        s.cancel(A, a)
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_the_page_counts_only_trips_that_are_not_over(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        # since #64 the server leaves finished waits out of `trips` and
+        # `requests` (they go to `past`), so the badge counts just those two
+        self.assertIn("mine.trips.length + mine.requests.length", page)
+
+
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
     """T17 had an API but the page never called it, so in the running app
     nobody could confirm a ride or report a no-show and no score ever moved
@@ -1346,6 +1438,167 @@ class Run_DocumentedStartCommandListens(unittest.TestCase):
         self.addCleanup(proc.kill)
         line = proc.stdout.readline()
         self.assertIn("listening", line)
+
+
+PAGE = pathlib.Path(__file__).resolve().parent.parent / "index.html"
+EVIL = '<img src=x onerror="document.title=1">'
+
+
+def interpolations(text):
+    """Every ${...} in the page's template literals, with its line."""
+    out, i = [], 0
+    while True:
+        i = text.find("${", i)
+        if i < 0:
+            return out
+        depth, j = 0, i + 1
+        while True:
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append((text.count("\n", 0, i) + 1, text[i + 2:j]))
+        i = j
+
+
+def strip_safe(expr):
+    """Drop what cannot inject markup: esc(...) calls and nested template
+    literals (their own ${...} are checked separately)."""
+    import re
+    while "esc(" in expr:
+        k = expr.index("esc(") + 3
+        depth, j = 0, k
+        while True:
+            depth += {"(": 1, ")": -1}.get(expr[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        expr = expr[:k - 3] + expr[j + 1:]
+    return re.sub(r"`[^`]*`", "", expr)
+
+
+class T9_ANameNeverRunsAsCode(unittest.TestCase):
+    """Issues #16 and #61: a rider's name comes from their Google account and
+    is shown to co-riders at the reveal (T9). A name like
+    <img src=x onerror=...> must reach other riders' pages as text, never as
+    markup. Two layers: the page escapes every server string it puts into
+    HTML, and the CSP forbids inline script, so an injected handler would not
+    run even if one place forgot to escape."""
+
+    SERVER_TEXT = (r"\.(name|contact|body|from|email|destination|error|"
+                   r"message|handle|notice|direction)\b|placeName\(")
+
+    def test_the_name_reaches_the_page_only_as_json_data(self):
+        server = live(self, fresh(), names={B: EVIL})
+        a, b = server.sign_in(A), server.sign_in(B)
+        body = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        ra = json.loads(server.call("POST", "/requests", body, a)[1])["request"]
+        rb = json.loads(server.call("POST", "/requests", body, b)[1])["request"]
+        server.call("POST", f"/requests/{ra}/accept", {}, a)
+        server.call("POST", f"/requests/{rb}/accept", {}, b)
+        at(server.store, SLOT, 10)
+        req = urllib.request.Request(server.base + f"/requests/{ra}",
+                                     headers={"Authorization": "Bearer " + a})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            kind = r.headers["Content-Type"]
+            sniff = r.headers["X-Content-Type-Options"]
+            view = json.loads(r.read())
+        self.assertEqual(view["group"]["partners"][0]["name"], EVIL)
+        self.assertEqual(kind, "application/json")   # data, never a page
+        self.assertEqual(sniff, "nosniff")
+
+    def test_the_page_escapes_every_server_string_it_renders(self):
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        unsafe = []
+        for line, expr in interpolations(page):
+            rest = strip_safe(expr)
+            if "===" in rest:              # a comparison renders true/false
+                continue
+            if re.search(self.SERVER_TEXT, rest):
+                unsafe.append((line, expr.strip()[:80]))
+        self.assertEqual(unsafe, [], "server text put into HTML unescaped")
+
+    def test_esc_replaces_all_five_html_characters(self):
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        m = re.search(r"const esc = .*?replace\(/\[([^\]]+)\]/g", page)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(m.group(1)), set("&<>\"'"))
+
+    def test_the_policy_forbids_inline_script_except_the_page_itself(self):
+        import base64, hashlib, re
+        server = live(self, fresh())
+        with urllib.request.urlopen(server.base + "/", timeout=5) as r:
+            csp = r.headers["Content-Security-Policy"]
+            # a browser turns CRLF into LF before hashing a script
+            html = r.read().decode("utf-8").replace("\r\n", "\n")
+        script_src = re.search(r"script-src ([^;]+)", csp).group(1)
+        self.assertNotIn("'unsafe-inline'", script_src)
+        inline = re.findall(r"<script>(.*?)</script>", html, re.S)
+        self.assertEqual(len(inline), 1)
+        digest = base64.b64encode(
+            hashlib.sha256(inline[0].encode("utf-8")).digest()).decode()
+        self.assertIn(f"'sha256-{digest}'", script_src)
+        self.assertNotRegex(html, r"<[^>]+\son[a-z]+\s*=")   # no onclick= etc.
+
+
+class T15_ReloadingKeepsYourTrip(unittest.TestCase):
+    """Issues #20 and #61: reloading the page, reopening the phone browser,
+    or a redeploy must not lose the rider's trip."""
+
+    def setUp(self):
+        import tempfile
+        self.path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(self.path).unlink(missing_ok=True))
+        self.server = self.start()
+        self.session = self.server.sign_in(A)
+        code, text = self.server.call(
+            "POST", "/requests", {"destination": "kudasan", "slots": [SLOT],
+                                  "handbags": 0, "suitcases": 0}, self.session)
+        self.rid = json.loads(text)["request"]
+
+    def start(self):
+        store = Store("sqlite://" + self.path, clock=lambda: NOW)
+        self.addCleanup(store.db.close)
+        return live(self, store)
+
+    def trips(self, server, session):
+        code, text = server.call("GET", "/requests", session=session)
+        self.assertEqual(code, 200, text)
+        return [r["request"] for r in json.loads(text)["requests"]]
+
+    def test_a_reload_with_the_stored_session_finds_the_trip(self):
+        self.assertEqual(self.trips(self.server, self.session), [self.rid])
+
+    def test_signing_in_again_on_another_device_finds_the_trip(self):
+        other = self.server.sign_in(A)
+        self.assertNotEqual(other, self.session)
+        self.assertEqual(self.trips(self.server, other), [self.rid])
+
+    def test_a_restart_or_redeploy_keeps_the_session_and_the_trip(self):
+        self.server.close()
+        again = self.start()
+        self.assertEqual(self.trips(again, self.session), [self.rid])
+
+    def test_the_page_restores_the_session_and_keeps_it_on_a_server_hiccup(self):
+        """Azure answers 502/503 while it restarts the app on every deploy.
+        The page used to treat any failure on load as a lost session: it
+        cleared the stored session and showed the sign-in screen, so a reload
+        at the wrong moment signed the rider out. Only a 401 may do that."""
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        start = page[page.index("async function restore"):]
+        start = start[:start.index("\n}\n")]
+        # the page loads trips from /trips since #64 (it was /requests)
+        self.assertIn("GET', '/trips'", page)
+        self.assertIn("store.get()", page)
+        self.assertNotIn("signedOut(", start)          # 401 is handled in call()
+        self.assertRegex(start, r"setTimeout\(restore")
 
 
 class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
@@ -1543,6 +1796,15 @@ class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
         self.assertNotIn("name", other)           # not accepted: never revealed
         self.s.report_no_show(A, self.a, other["contact"])
         self.assertTrue(self.s.my_trips(A)["past"][0]["riders"][1]["reported"])
+
+    def test_a_wait_whose_times_have_passed_is_past_not_upcoming(self):
+        # #65 on the object view: nothing left to wait for or cancel
+        self.assertEqual(len(self.s.my_trips(C)["requests"]), 1)
+        at(self.s, LATER, -1)
+        mine = self.s.my_trips(C)
+        self.assertEqual(mine["requests"], [])
+        self.assertEqual([r["request"] for r in mine["past"]], [self.c])
+        self.assertTrue(mine["past"][0]["over"])
 
     def test_over_http_needs_a_session_and_returns_only_your_own(self):
         server = live(self, self.s)

@@ -24,12 +24,36 @@ from app.store import Error, NotYours, Store   # noqa: E402
 
 # Google Identity Services is loaded from accounts.google.com and renders its
 # button and prompt in an iframe, so the policy must allow that origin for
-# scripts, frames and connections, or sign-in breaks. The page carries one
-# inline <style> and one inline <script>, hence 'unsafe-inline'; tightening
-# that would mean moving both out to files and is a separate change.
+# scripts, frames and connections, or sign-in breaks.
+#
+# Scripts: the page's one inline <script> is allowed by its SHA-256 hash, not
+# by 'unsafe-inline'. 'unsafe-inline' would also let an injected
+# <img onerror=...> run, so a rider's name that slipped past escaping could
+# act as a co-rider (#16, #61). With a hash, only the page's own script runs.
+# The hash is taken from the index.html this server actually serves, so it
+# cannot drift from the file. Styles keep 'unsafe-inline': CSS cannot run
+# script.
 GOOGLE = "https://accounts.google.com"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def inline_script_hashes(html):
+    """CSP source expressions for each inline <script> in `html`."""
+    import base64
+    import hashlib
+    import re
+    return " ".join(
+        "'sha256-" + base64.b64encode(
+            hashlib.sha256(body.encode("utf-8")).digest()).decode() + "'"
+        for body in re.findall(r"<script>(.*?)</script>", html, re.S))
+
+
+# read_text turns CRLF into LF, as a browser's HTML parser does before it
+# hashes a script, so a Windows checkout still gets the right hash
+PAGE_SCRIPTS = inline_script_hashes(
+    (ROOT / "index.html").read_text(encoding="utf-8"))
 CSP = ("default-src 'self'; "
-       f"script-src 'self' 'unsafe-inline' {GOOGLE} https://apis.google.com; "
+       f"script-src 'self' {PAGE_SCRIPTS} {GOOGLE} https://apis.google.com; "
        "style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: https://*.googleusercontent.com; "
        f"connect-src 'self' {GOOGLE}; "
@@ -47,8 +71,6 @@ SECURITY_HEADERS = (
     # the page itself may ask for location, only for check-in (T18)
     ("Permissions-Policy", "geolocation=(self), camera=(), microphone=()"),
 )
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def make_handler(store, verifier=None):
@@ -230,9 +252,31 @@ def make_handler(store, verifier=None):
                 traceback.print_exc()
                 return 500, {"error": "something went wrong on our side"}
 
+        def _redirected(self):
+            """Send the bare domain to the www address (issue #33).
+
+            Google sign-in only works from the origins listed for our client
+            ID, so the app has one address, CANONICAL_HOST. A request for the
+            same name without "www." is redirected there, path and query kept;
+            301 for reads, 308 for a POST so the method and body survive.
+            Every other host (Azure's own name, localhost) is served as before.
+            """
+            canonical = os.environ.get("CANONICAL_HOST", "").strip().lower()
+            host = self.headers.get("Host", "").split(":")[0].strip().lower()
+            if not canonical.startswith("www.") or host != canonical[4:]:
+                return False
+            self.send_response(308 if self.command == "POST" else 301)
+            self._secure()
+            self.send_header("Location", f"https://{canonical}{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def do_HEAD(self):
             """Same as GET without a body. BaseHTTPRequestHandler answers 501
             otherwise, which uptime checks and link checkers trip over."""
+            if self._redirected():
+                return
             out = self._route("GET")
             if out is not None:
                 code, payload = out
@@ -254,12 +298,16 @@ def make_handler(store, verifier=None):
 
         def do_GET(self):
             self._drain()
+            if self._redirected():
+                return
             out = self._route("GET")
             if out is not None:
                 self._send(*out)
 
         def do_POST(self):
             self._drain()
+            if self._redirected():
+                return
             self._send(*self._route("POST"))
 
     return Handler

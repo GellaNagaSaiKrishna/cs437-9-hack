@@ -1803,6 +1803,16 @@ class T18_GpsCheckInAtThePickup(unittest.TestCase):
             s.check_in(A, a, *self.here)                 # campus is not it
         self.assertEqual(s.check_in(A, a, *places.coords("kudasan")), "checked in")
 
+    def test_the_page_is_allowed_to_ask_for_location(self):
+        # the security headers once blocked geolocation for every page,
+        # which made check-in impossible in a real browser
+        app = live(self, fresh())
+        req = urllib.request.Request(app.base + "/")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            policy = r.headers["Permissions-Policy"]
+        self.assertIn("geolocation=(self)", policy)
+        self.assertIn("camera=()", policy)
+
     def test_the_pickup_point_and_radius_come_from_settings(self):
         with mock.patch.dict("os.environ", {"CHECKIN_LAT": "23.0",
                                             "CHECKIN_LNG": "72.0",

@@ -44,7 +44,8 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Opener-Policy", "same-origin-allow-popups"),
     # Azure terminates TLS in front of this, so the app is reached over HTTPS.
     ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
-    ("Permissions-Policy", "geolocation=(), camera=(), microphone=()"),
+    # the page itself may ask for location, only for check-in (T18)
+    ("Permissions-Policy", "geolocation=(self), camera=(), microphone=()"),
 )
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent

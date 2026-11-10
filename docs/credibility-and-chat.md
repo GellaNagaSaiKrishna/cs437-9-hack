@@ -22,8 +22,8 @@ signed up for. There is no money involved anywhere.
 | You cancel **more than 2 hours** before departure | no change |
 | You cancel **between 2 hours and 15 minutes** before departure | **−10** |
 | You try to cancel **less than 15 minutes** before departure | not allowed in the app |
-| You **took the ride** (pressed *I took this ride*) and nobody reported you | **+2** |
-| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−25** |
+| You **took the ride** (pressed *I took this ride*) and nobody reported you | **+10** |
+| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−20** |
 | Anything else (for example you forgot to confirm, but nobody reported you) | no change |
 
 The score never goes below 0 or above 100.
@@ -41,7 +41,7 @@ rules in the code.
    **Didn't turn up**.
 2. **Two hours after departure**, the ride is settled **once**, using the
    table above.
-3. Both conditions are needed for the −25: you didn't confirm **and** someone
+3. Both conditions are needed for the −20: you didn't confirm **and** someone
    else reported you. So one person cannot cost you points on their word
    alone, and simply forgetting to press the button does not cost you
    anything.
@@ -65,9 +65,9 @@ other students.
 
 - Asha is at 100 and cancels 3 hours before → still **100**.
 - Bhav is at 100 and cancels 1 hour before → **90**.
-- Chit is at 90, rides, and confirms → **92**. After five such rides she is
+- Chit is at 70, rides, and confirms → **80**. After three such rides she is
   back at **100**.
-- Dev is at 100, never confirms, and Asha reports him → **75**.
+- Dev is at 100, never confirms, and Asha reports him → **80**.
 - Esha forgets to confirm, but nobody reports her → stays the same.
 
 ---

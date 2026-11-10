@@ -1104,7 +1104,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.report_no_show(A, a, s._handle(B))
         s.box["t"] = SLOT + s.SETTLE_AFTER + 60
         self.assertEqual(s.settle(s._row(a)["cab_id"]), "settled")
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_nothing_before_the_cab_leaves(self):
         s, a, _ = self.grouped()
@@ -1129,7 +1129,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.confirm_ride(A, a)
         s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
         """A report alone must not cost anyone anything - otherwise one rider
@@ -1154,7 +1154,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         self.after_departure(s)
         s.confirm_ride(A, a)
         self.settled(s, a)
-        self.assertEqual(s.score(A), 62)
+        self.assertEqual(s.score(A), 60 + credibility.RODE_REWARD)
 
     def test_settling_is_once_only(self):
         s, a, _ = self.grouped()
@@ -1177,7 +1177,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.box["t"] = SLOT + s.SETTLE_AFTER + 60
         self.assertEqual(s.score(B), credibility.START)   # not yet read
         s.my_requests(A)                                  # a normal page load
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_over_http(self):
         s = fresh()
@@ -1259,6 +1259,52 @@ class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
         page = (pathlib.Path(__file__).resolve().parent.parent
                 / "index.html").read_text(encoding="utf-8")
         self.assertIn("trips.filter(t => !t.over)", page)
+
+
+class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
+    """T17 as amended: riding earns 10 back and a reported no-show costs 20.
+    +2 was too small to notice and made recovering from a late cancel take
+    five rides; with +10 one good ride undoes one late cancel."""
+
+    def settle(self, s, a_rode, report_b):
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        if a_rode:
+            s.confirm_ride(A, a)
+        if report_b:
+            s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + 3 * HOUR
+        s.my_requests(A)
+
+    def test_the_numbers(self):
+        self.assertEqual(credibility.RODE_REWARD, 10)
+        self.assertEqual(credibility.NO_SHOW_PENALTY, -20)
+
+    def test_a_confirmed_ride_earns_10(self):
+        s = fresh(A, B)
+        set_score(s, A, 60)
+        self.settle(s, a_rode=True, report_b=False)
+        self.assertEqual(s.score(A), 70)
+
+    def test_a_reported_no_show_costs_20(self):
+        s = fresh(A, B)
+        self.settle(s, a_rode=True, report_b=True)
+        self.assertEqual(s.score(B), 80)
+
+    def test_one_ride_undoes_one_late_cancel(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                                  # 100 -> 90
+        s.cancel(B, b)
+        s.box["t"] = NOW + 24 * HOUR
+        slot = SLOT + 24 * HOUR
+        a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+        s.box["t"] = slot + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = slot + 3 * HOUR
+        s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.START)  # 90 -> 100
 
 
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
@@ -1411,8 +1457,9 @@ class T17_SettledOnceEvenWhenTwoReadsRace(unittest.TestCase):
         for t in threads:
             t.join()
         s.score = real
-        self.assertEqual(s.score(B), 75)      # -25 once, not -50
-        self.assertEqual(s.score(A), 52)      # +2 once, not +4
+        # the penalty and the reward applied once each, not twice
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
+        self.assertEqual(s.score(A), 50 + credibility.RODE_REWARD)
 
 
 class Run_DocumentedStartCommandListens(unittest.TestCase):
@@ -1679,8 +1726,8 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.report_no_show(A, a, s._handle(B))
         s.box["t"] = SLOT + 3 * HOUR
         s.my_requests(A)
-        self.assertEqual(self.history(s, A), [("rode", 2)])
-        self.assertEqual(self.history(s, B), [("no_show", -25)])
+        self.assertEqual(self.history(s, A), [("rode", credibility.RODE_REWARD)])
+        self.assertEqual(self.history(s, B), [("no_show", credibility.NO_SHOW_PENALTY)])
         self.assertEqual(s.profile(A)["credibility"]["rides"], 1)
         self.assertEqual(s.profile(B)["credibility"]["no_shows"], 1)
 
@@ -1711,7 +1758,7 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.confirm_ride(A, a)
         s.box["t"] = slot + 3 * HOUR
         s.my_requests(A)
-        self.assertEqual(s.score(A), credibility.START - 30 + 2)
+        self.assertEqual(s.score(A), credibility.START - 30 + credibility.RODE_REWARD)
         cred = s.profile(A)["credibility"]
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))

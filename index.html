@@ -767,7 +767,9 @@ function afterRide(t){
         ? '<span class="end">Reported</span>'
         : `<button type="button" class="cap" data-noshow="${rid}" data-handle="${esc(c.contact)}">Didn’t turn up</button>`}
     </div></li>`).join('');
-  const note = g.settled ? '' : `<li><div class="row"><span class="grow s">Settled 2 hours after departure. Confirming earns +2. You lose 25 only if you didn’t confirm and someone reported you.</span></div></li>`;
+  // the numbers come from the server's rule (app/credibility.py), never typed here
+  const rule = (me && me.credibility && me.credibility.rule) || null;
+  const note = g.settled || !rule ? '' : `<li><div class="row"><span class="grow s">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</span></div></li>`;
   return me + others + note;
 }
 const drafts = {};

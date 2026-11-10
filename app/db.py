@@ -184,11 +184,15 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS cabs (
             id {db.serial_pk},
             destination TEXT NOT NULL, direction TEXT NOT NULL,
-            departure {real} NOT NULL)""",
+            departure {real} NOT NULL, settled INTEGER NOT NULL DEFAULT 0)""",
         f"""CREATE TABLE IF NOT EXISTS messages (
             id {db.serial_pk},
             cab_id INTEGER NOT NULL, sender TEXT NOT NULL,
             body TEXT NOT NULL, created {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS reports (
+            cab_id INTEGER NOT NULL, reporter TEXT NOT NULL,
+            accused TEXT NOT NULL,
+            PRIMARY KEY (cab_id, reporter, accused))""",
         f"""CREATE TABLE IF NOT EXISTS requests (
             id {db.serial_pk},
             email TEXT NOT NULL, destination TEXT NOT NULL,
@@ -196,6 +200,7 @@ def schema(db):
             handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting',
             cab_id INTEGER, accepted INTEGER NOT NULL DEFAULT 0,
+            rode INTEGER NOT NULL DEFAULT 0,
             created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS request_slots (
             request_id INTEGER NOT NULL, departure {real} NOT NULL,

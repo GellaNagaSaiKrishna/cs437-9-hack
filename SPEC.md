@@ -231,6 +231,19 @@ read or post, and a rider still waiting has no thread.
   is refused on both reading and posting; a waiting rider has no thread; empty,
   whitespace-only, non-string and over-long bodies are refused.
 
+### T17 — Not turning up costs credibility, and riding earns it back
+After the cab has left, each member may confirm they took the ride, and may
+report a co-rider, by relay handle, as not having turned up. Two hours after
+departure the ride is settled once. A member loses 25 points only if they both
+never confirmed and were reported by at least one other member; a member who
+confirmed and was reported by nobody gains 2 back. A ride is never settled
+twice, and nothing can be confirmed or reported before the cab leaves.
+- *Test:* confirming or reporting before departure is refused; reporting
+  yourself or a handle outside your cab is refused; settling before the two
+  hours is refused; after it, a member who neither confirmed nor was reported
+  is unchanged, one who was reported but never confirmed drops 25, one who
+  confirmed and was not reported gains 2, and settling again changes nothing.
+
 ### T15 — Never: a signed-out session keeps working
 A signed-in student can sign out. From then on, that session is refused by
 every endpoint, and the student must sign in with Google again.

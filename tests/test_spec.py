@@ -1553,5 +1553,112 @@ class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
         self.assertNotIn("bhav", text)
 
 
+class T17_TheScoreExplainsItself(unittest.TestCase):
+    """Issue #54 and riders' questions ("I cancelled and my score did not
+    drop"): the score must say how it is worked out. Every change is
+    recorded with its reason, including the free cancels that change
+    nothing, and the account shows the rule, the counts and the history.
+    The rules themselves are unchanged (T11, T17)."""
+
+    def history(self, s, email):
+        return [(h["reason"], h["change"])
+                for h in s.profile(email)["credibility"]["history"]]
+
+    def test_a_cancel_before_anyone_joined_is_free_and_says_why(self):
+        s = fresh(A)
+        s.cancel(A, post(s, A))
+        self.assertEqual(s.score(A), credibility.START)
+        self.assertEqual(self.history(s, A), [("cancel_waiting", 0)])
+
+    def test_cancelling_a_group_early_is_free_late_costs_10(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 3 * 60)
+        s.cancel(A, a)
+        c = post(s, C)
+        at(s, SLOT, 60)
+        s.cancel(B, b)
+        self.assertEqual(self.history(s, A), [("cancel_early", 0)])
+        self.assertEqual(self.history(s, B), [("late_cancel", -10)])
+        cred = s.profile(B)["credibility"]
+        self.assertEqual((cred["late_cancels"], cred["rides"],
+                          cred["no_shows"]), (1, 0, 0))
+
+    def test_rides_and_no_shows_are_recorded_after_settling(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        set_score(s, A, 50)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + 3 * HOUR
+        s.my_requests(A)
+        self.assertEqual(self.history(s, A), [("rode", 2)])
+        self.assertEqual(self.history(s, B), [("no_show", -25)])
+        self.assertEqual(s.profile(A)["credibility"]["rides"], 1)
+        self.assertEqual(s.profile(B)["credibility"]["no_shows"], 1)
+
+    def test_a_reward_at_the_maximum_shows_as_zero(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = SLOT + 3 * HOUR
+        s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.HIGH)
+        self.assertEqual(self.history(s, A), [("rode", 0)])
+        self.assertEqual(s.profile(A)["credibility"]["rides"], 1)
+
+    def test_start_plus_every_recorded_change_is_the_score(self):
+        s = fresh(A, B)
+        for day in range(3):                   # three late cancels: -30
+            s.box["t"] = NOW + day * 24 * HOUR
+            slot = SLOT + day * 24 * HOUR
+            a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+            at(s, slot, 60)
+            s.cancel(A, a)
+            s.cancel(B, b)                     # B is waiting again: free
+        s.box["t"] = NOW + 5 * 24 * HOUR       # then a ride: +2
+        slot = SLOT + 5 * 24 * HOUR
+        a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+        s.box["t"] = slot + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = slot + 3 * HOUR
+        s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.START - 30 + 2)
+        cred = s.profile(A)["credibility"]
+        self.assertEqual(credibility.START + sum(
+            h["change"] for h in cred["history"]), s.score(A))
+        self.assertEqual(cred["score"], s.score(A))
+
+    def test_the_rule_comes_from_the_code_and_no_other_rider_is_named(self):
+        server = live(self, fresh())
+        a, b = server.sign_in(A), server.sign_in(B)
+        body = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        ra = json.loads(server.call("POST", "/requests", body, a)[1])["request"]
+        server.call("POST", "/requests", body, b)
+        at(server.store, SLOT, 60)
+        server.call("POST", f"/requests/{ra}/cancel", {}, a)
+        code, text = server.call("GET", "/me", session=a)
+        rule = json.loads(text)["credibility"]["rule"]
+        self.assertEqual(rule, {
+            "start": credibility.START, "min": credibility.LOW,
+            "max": credibility.HIGH,
+            "late_cancel": credibility.LATE_CANCEL_PENALTY,
+            "no_show": credibility.NO_SHOW_PENALTY,
+            "rode": credibility.RODE_REWARD})
+        self.assertNotIn(B, text)
+        self.assertNotIn("bhav", text)
+
+    def test_the_account_sheet_shows_the_rule_and_history(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="sheet-rule"', page)
+        self.assertIn('id="sheet-history"', page)
+        self.assertIn("renderCredibility(m.credibility)", page)
+        self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
+
+
 if __name__ == "__main__":
     unittest.main()

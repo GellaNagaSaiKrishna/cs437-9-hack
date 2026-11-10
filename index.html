@@ -410,9 +410,13 @@ dialog::backdrop{background:var(--scrim)}
     <p class="hdr">Credibility</p>
     <ul class="list"><li><div class="row">
       <span class="grow"><span class="t" id="sheet-word"></span>
-        <span class="s">Cancelling late costs 10. The most reliable riders are grouped first.</span></span>
+        <span class="s">The most reliable riders are grouped together first.</span></span>
       <span class="end" id="sheet-score"></span>
     </div></li></ul>
+    <p class="hdr">How it’s worked out</p>
+    <ul class="list" id="sheet-rule"></ul>
+    <p class="hdr">Your history</p>
+    <ul class="list" id="sheet-history"></ul>
     <p class="hdr">Appearance</p>
     <div class="seg" role="group" aria-label="Appearance" id="theme-seg">
       <button type="button" data-theme-set="auto" aria-pressed="true">Automatic</button>
@@ -898,6 +902,37 @@ async function act(id, what, done){
 
 /* ---- account ---------------------------------------------------------------- */
 function band(n){ return n >= 90 ? 'Very reliable' : n >= 70 ? 'Reliable' : n >= 50 ? 'Fair' : 'Unreliable'; }
+/* The score explains itself (#54): the rule comes from the server, so it can
+   never drift from the code, followed by this rider's own changes. */
+const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n));
+const WHY = {
+  rode:           ['You took a ride',                     'Confirmed with “I took this ride”'],
+  late_cancel:    ['Cancelled late',                      'Between 2 hours and 15 minutes before'],
+  no_show:        ['Reported as not turning up',          'You didn’t confirm, and a co-rider reported you'],
+  cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
+  cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free']
+};
+function renderCredibility(c){
+  const r = c.rule;
+  const row = (label, sub, end) => `<li><div class="row"><span class="grow"><span class="t">${esc(label)}</span>
+      ${sub ? `<span class="s">${esc(sub)}</span>` : ''}</span><span class="end">${esc(end)}</span></div></li>`;
+  $('#sheet-rule').innerHTML =
+    row('Everyone starts at', '', String(r.start)) +
+    row(`Each ride you confirm: ${signed(r.rode)}`, `${plural(c.rides, 'ride')} so far`, signed(r.rode * c.rides)) +
+    row(`Each late cancel: ${signed(r.late_cancel)}`, `${plural(c.late_cancels, 'late cancel')} so far`, signed(r.late_cancel * c.late_cancels)) +
+    row(`Each no-show: ${signed(r.no_show)}`, `${plural(c.no_shows, 'no-show')} so far`, signed(r.no_show * c.no_shows)) +
+    row('Free', 'Cancelling before anyone joins you, or more than 2 hours ahead', '0') +
+    `<li><div class="row"><span class="grow s">Kept between ${esc(r.min)} and ${esc(r.max)}, so a ride at ${esc(r.max)} adds nothing until you’ve lost points.</span></div></li>`;
+  $('#sheet-history').innerHTML = c.history.length
+    ? c.history.map(h => {
+        const [what, why] = WHY[h.reason] || [h.reason, ''];
+        const end = h.change ? signed(h.change)
+          : (h.reason === 'rode' ? `+0 (at ${r.max})` : 'Free');
+        // plain strings: row() escapes them
+        return row(what + ' · ' + placeName(h.destination), fmt(h.at) + ' · ' + why, end);
+      }).join('')
+    : `<li><div class="row"><span class="grow s">Nothing yet. Your score changes after a ride, a late cancel, or a no-show.</span></div></li>`;
+}
 function showSignedIn(m){
   me = m;
   const name = m.name || m.email, initial = (name || '?').trim()[0].toUpperCase();
@@ -910,6 +945,7 @@ function showSignedIn(m){
   $('#sheet-email').textContent = m.email;
   $('#sheet-word').textContent = band(Math.round(m.score));
   $('#sheet-score').textContent = Math.round(m.score);
+  if (m.credibility) renderCredibility(m.credibility);
   if ($('#find').hidden && $('#trips').hidden) showTab('find');
 }
 function signedOut(text){

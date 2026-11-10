@@ -79,6 +79,10 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `PORT` | set by Azure |
 | `DATABASE_URL` | `sqlite:///home/cabshare.db` (Azure keeps `/home` across restarts), or a `postgresql://` URL |
 | `GOOGLE_CLIENT_ID` | the OAuth client ID; add the site's origin to its *Authorized JavaScript origins* |
+| `CHECKIN_LAT`, `CHECKIN_LNG` | the campus pickup point for GPS check-in (T18); default: the IITGN point in `app/places.py` |
+| `CHECKIN_RADIUS_M` | how close to the pickup point a check-in must be, in metres; default 150 |
+| `FARE_BASE`, `FARE_PER_KM` | the fare estimate (T19), in rupees; defaults 50 and 15 |
+| `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |
 | `CANONICAL_HOST` | `www.cabshare-iitgn.live`; requests for the bare domain are redirected there |
 
 GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
@@ -129,6 +133,9 @@ needs DNS records (one-time setup):
 | **Travel Posting** | Users publish intended destination, departure date, and flexible time window. |
 | **Ride Matching** | The system groups riders itself. You may join a *time* someone is already going, shown only as counts; nobody ever picks a person — see `SPEC.md` T4. |
 | **Group Chat** | Members of one cab can message each other, shown only by a random relay handle — see `SPEC.md` T16 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
-| **Credibility** | Starts at 100. A late cancel costs 10, not turning up costs 25, a completed ride earns 2 back; it decides who rides together — see `SPEC.md` T7, T8, T11, T17 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
+| **Credibility** | Starts at 70. A late cancel costs 10, not turning up costs 25, a completed ride earns 2 back, and old mistakes fade (half the gap below 70 back every 30 days); it decides who rides together — see `SPEC.md` T7, T8, T11, T17, T21 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
+| **Final regroup** | 15 minutes before departure, everyone leaving for the same place at that time is regrouped once: as many seated as possible, similar scores together, then fixed — see `SPEC.md` T20. |
+| **GPS check-in** | From 10 minutes before to 10 minutes after departure, riders check in within a radius of the pickup point; that proves they turned up — see `SPEC.md` T18. |
+| **Fare estimate** | Road distance from OSRM, base + per-km fare, split among the riders with your saving shown; the app never takes payment — see `SPEC.md` T13, T19. |
 | **Coordination Hub** | Names and masked contacts appear only when everyone in the group has accepted and departure is 15 minutes away — see `SPEC.md` T9, T10. |
 | **Verification** | "Continue with Google" for verified `@iitgn.ac.in` accounts only — see `SPEC.md` T1, T14. |

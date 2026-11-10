@@ -21,6 +21,34 @@ SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 DIRECTIONS = ("from_campus", "to_campus")
 
 
+def luggage_counts(handbags, suitcases):
+    """Both counts as whole numbers a single cab could carry (T3, #22, #23).
+
+    Accepts 2, 2.0 and "2" (query strings arrive as text). Refuses anything
+    else - booleans, 2.7, NaN, infinity, and numbers too big for one cab,
+    which used to overflow `int()` or the database column and crash the
+    request instead of being refused.
+    """
+    out = []
+    for value, limit, what in ((handbags, matching.MAX_HANDBAGS, "handbags"),
+                               (suitcases, matching.MAX_SUITCASES, "suitcases")):
+        if isinstance(value, bool):
+            raise Error("luggage counts must be whole numbers")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise Error("luggage counts must be whole numbers")
+        if not math.isfinite(number) or number != int(number):
+            raise Error("luggage counts must be whole numbers")
+        number = int(number)
+        if number < 0:
+            raise Error("luggage counts cannot be negative")
+        if number > limit:
+            raise Error(f"one cab carries at most {limit} {what}")
+        out.append(number)
+    return tuple(out)
+
+
 class Error(Exception):
     pass
 
@@ -141,12 +169,7 @@ class Store:
             raise Error(f"unknown direction: {direction}")
         if handbags is None or suitcases is None:
             raise Error("say how many suitcases and handbags you are carrying")
-        try:
-            handbags, suitcases = int(handbags), int(suitcases)
-        except (TypeError, ValueError):
-            raise Error("luggage counts must be whole numbers")
-        if handbags < 0 or suitcases < 0:
-            raise Error("luggage counts cannot be negative")
+        handbags, suitcases = luggage_counts(handbags, suitcases)
         try:
             slots = sorted({float(s) for s in (slots or [])})
         except (TypeError, ValueError):
@@ -280,12 +303,7 @@ class Store:
             raise Error(f"unknown destination: {destination}")
         if direction not in DIRECTIONS:
             raise Error(f"unknown direction: {direction}")
-        try:
-            handbags, suitcases = int(handbags), int(suitcases)
-        except (TypeError, ValueError):
-            raise Error("luggage counts must be whole numbers")
-        if handbags < 0 or suitcases < 0:
-            raise Error("luggage counts cannot be negative")
+        handbags, suitcases = luggage_counts(handbags, suitcases)
         me = matching.Req(0, destination, direction, (), handbags, suitcases)
         found = {}
         # cabs with a seat left
@@ -335,14 +353,14 @@ class Store:
             departure = float(departure)
         except (TypeError, ValueError):
             raise Error("that is not a time")
+        handbags, suitcases = luggage_counts(handbags, suitcases)
         with self.lock:
             still_open = {o["departure"] for o in self.open_slots(
                 email, destination, direction, handbags, suitcases)}
             if departure not in still_open:
                 raise Error("That ride just filled. Pick another time.")
             return self._insert_and_place(email, destination, direction,
-                                          [departure], int(handbags),
-                                          int(suitcases))
+                                          [departure], handbags, suitcases)
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
@@ -509,31 +527,32 @@ class Store:
 
         Everyone who did confirm, and was not reported, earns a little back.
         """
-        cab = self._cab(cab_id)
-        if cab["settled"]:
-            return "already settled"
-        if self.clock() < cab["departure"] + self.SETTLE_AFTER:
-            raise Error("too early to settle this ride")
-        accused = {r["accused"] for r in self.db.query(
-            "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
-        for rid_, email in self._member_rows(cab_id):
-            row = self._row(rid_)
-            handle = self._handle(email)
-            score = self.score(email)
-            if not row["rode"] and handle in accused:
-                new = credibility.after_no_show(score)
-            elif row["rode"] and handle not in accused:
-                new = credibility.after_rode(score)
-            else:
-                continue
-            with self.lock:
+        # One transaction for the check and every write. The server is
+        # threaded and every read of /requests settles due rides, so two
+        # reads at once both found the ride unsettled and both applied it.
+        with self.lock:
+            cab = self._cab(cab_id)
+            if cab["settled"]:
+                return "already settled"
+            if self.clock() < cab["departure"] + self.SETTLE_AFTER:
+                raise Error("too early to settle this ride")
+            accused = {r["accused"] for r in self.db.query(
+                "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
+            for rid_, email in self._member_rows(cab_id):
+                row = self._row(rid_)
+                handle = self._handle(email)
+                score = self.score(email)
+                if not row["rode"] and handle in accused:
+                    new = credibility.after_no_show(score)
+                elif row["rode"] and handle not in accused:
+                    new = credibility.after_rode(score)
+                else:
+                    continue
                 self.db.execute("UPDATE users SET score=? WHERE email=?",
                                 (new, email))
-                self.db.commit()
-        with self.lock:
             self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
             self.db.commit()
-        return "settled"
+            return "settled"
 
     def settle_due(self):
         """Settle every ride whose two-hour window has passed."""

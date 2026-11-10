@@ -11,6 +11,7 @@ import mimetypes
 import os
 import pathlib
 import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__ in (None, ""):         # `python app/server.py` from the repo root
@@ -212,6 +213,11 @@ def make_handler(store, verifier=None):
                 return 400, {"error": str(e)}
             except (KeyError, TypeError, ValueError) as e:
                 return 400, {"error": f"bad request: {e}"}
+            except Exception:
+                # Anything else is our bug. Log it, but still answer: before
+                # this, the client just saw the connection drop (#23, #24).
+                traceback.print_exc()
+                return 500, {"error": "something went wrong on our side"}
 
         def do_HEAD(self):
             """Same as GET without a body. BaseHTTPRequestHandler answers 501

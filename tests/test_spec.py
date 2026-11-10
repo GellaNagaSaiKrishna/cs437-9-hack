@@ -1215,5 +1215,135 @@ class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
         self.assertIn("/no-show", page)
 
 
+class T3_LuggageCountsAreRealWholeNumbers(unittest.TestCase):
+    """Issues #22/#23 again: #38 made departure times refuse NaN and infinity,
+    but luggage counts still crashed. `int(inf)` raises OverflowError and a
+    huge whole number overflows the database column; neither was caught, so
+    the server dropped the connection instead of answering."""
+
+    BAD = [float("inf"), float("-inf"), float("nan"), 1e308, 10 ** 30,
+           2.7, True, "two", None, [1], 4, 5]
+
+    def test_bad_counts_are_refused_and_nothing_is_written(self):
+        s = fresh(A)
+        for bad in self.BAD:
+            for field in ("handbags", "suitcases"):
+                if field == "handbags" and bad == 4:
+                    continue          # four handbags fit one cab
+                with self.subTest(field=field, value=bad):
+                    kw = {"handbags": 0, "suitcases": 0, field: bad}
+                    with self.assertRaises(Error):
+                        post(s, A, **kw)
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_more_than_one_cab_can_carry_is_refused(self):
+        s = fresh(A)
+        with self.assertRaises(Error):
+            post(s, A, suitcases=matching.MAX_SUITCASES + 1)
+        with self.assertRaises(Error):
+            post(s, A, handbags=matching.MAX_HANDBAGS + 1)
+        post(s, A, suitcases=matching.MAX_SUITCASES,
+             handbags=matching.MAX_HANDBAGS)
+
+    def test_whole_numbers_in_any_form_are_accepted(self):
+        s = fresh(A)
+        rid = post(s, A, handbags="2", suitcases=1.0)
+        v = s.view(A, rid)
+        self.assertEqual((v["handbags"], v["suitcases"]), (2, 1))
+
+    def test_open_slots_and_join_refuse_bad_counts(self):
+        s = fresh(A, B)
+        post(s, A)
+        for bad in (float("inf"), 1e308, "nan", 2.7):
+            with self.subTest(value=bad):
+                with self.assertRaises(Error):
+                    s.open_slots(B, "kudasan", "from_campus", bad, 0)
+                with self.assertRaises(Error):
+                    s.join_time(B, "kudasan", "from_campus", SLOT, 0, bad)
+
+    def test_http_answers_400_instead_of_dropping_the_connection(self):
+        server = live(self, fresh())
+        session = server.sign_in(A)
+        for bad in (float("inf"), 1e30):
+            with self.subTest(value=bad):
+                code, text = server.call(
+                    "POST", "/requests",
+                    {"destination": "kudasan", "slots": [SLOT],
+                     "handbags": bad, "suitcases": 0}, session)
+                self.assertEqual(code, 400, text)
+
+
+class Server_UnexpectedErrorsAnswer500(unittest.TestCase):
+    """A bug anywhere below the router must still produce a reply. Before,
+    any exception the router did not list (a database error, an overflow)
+    escaped the handler and the client saw the connection drop (#23, #24)."""
+
+    def test_an_unexpected_error_is_a_500_with_a_json_body(self):
+        s = fresh()
+        server = live(self, s)
+        session = server.sign_in(A)
+        with mock.patch.object(Store, "my_requests",
+                               side_effect=RuntimeError("boom")):
+            code, text = server.call("GET", "/requests", session=session)
+        self.assertEqual(code, 500)
+        self.assertNotIn("boom", text)        # internals stay in the log
+        self.assertIn("error", json.loads(text))
+
+
+class T17_SettledOnceEvenWhenTwoReadsRace(unittest.TestCase):
+    """The server is threaded and every read of /requests settles due rides.
+    `settle` checked `settled` outside the lock and wrote each score in its
+    own transaction, so two reads at the same moment both saw an unsettled
+    ride and both applied it: one no-show cost 50 instead of 25."""
+
+    def test_two_concurrent_settles_apply_the_outcome_once(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        set_score(s, A, 50)
+        s.box["t"] = SLOT + 3 * HOUR
+        # hold each settling thread just before it reads a score, so both
+        # are inside `settle` together if nothing stops the second one
+        gate, real = threading.Barrier(2, timeout=1), s.score
+
+        def score(email):
+            try:
+                gate.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return real(email)
+        s.score = score
+        threads = [threading.Thread(target=s.settle_due) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        s.score = real
+        self.assertEqual(s.score(B), 75)      # -25 once, not -50
+        self.assertEqual(s.score(A), 52)      # +2 once, not +4
+
+
+class Run_DocumentedStartCommandListens(unittest.TestCase):
+    """Issue #31 asked for this test: the README's start command really
+    starts the server, from the repo root."""
+
+    def test_python_dash_m_app_server_prints_listening(self):
+        import os, subprocess, tempfile
+        root = pathlib.Path(__file__).resolve().parent.parent
+        db = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(db).unlink(missing_ok=True))
+        env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+        env.update(PORT="0", HOST="127.0.0.1", DATABASE_URL="sqlite://" + db)
+        proc = subprocess.Popen([sys.executable, "-m", "app.server"],
+                                cwd=root, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.kill)
+        line = proc.stdout.readline()
+        self.assertIn("listening", line)
+
+
 if __name__ == "__main__":
     unittest.main()

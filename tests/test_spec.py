@@ -458,6 +458,20 @@ class T10_NeverRawPhone(unittest.TestCase):
         self.assertEqual(s._handle(A), s._handle(A))     # stable per account
         self.assertNotEqual(s._handle(A), s._handle(B))
 
+    def test_an_existing_database_gains_the_handle_column(self):
+        """The live database was created before `handle` existed. Without a
+        migration, merging this would break every reveal on deploy."""
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE users (email TEXT PRIMARY KEY, name TEXT "
+                    "NOT NULL, phone TEXT NOT NULL, score REAL NOT NULL)")
+        old.execute("INSERT INTO users VALUES (?, 'asha', '0', 100)", (A,))
+        old.commit(); old.close()
+        s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.assertTrue(s._handle(A).startswith("relay-"))
+
     def test_handle_cannot_be_derived_from_the_address(self):
         """A hash of the email looked masked but was not: IITGN addresses have
         a predictable shape, so hashing guesses until one matched named the

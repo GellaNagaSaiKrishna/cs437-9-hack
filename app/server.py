@@ -103,6 +103,14 @@ def make_handler(store, verifier=None):
                     SESSIONS[session] = email
                     return 200, {"session": session, **store.profile(email)}
 
+                if method == "POST" and parts == ["join"]:
+                    b = self._body()
+                    rid = store.join_time(
+                        self._who(), b.get("destination"),
+                        b.get("direction", "from_campus"), b.get("departure"),
+                        b.get("handbags", 0), b.get("suitcases", 0))
+                    return 201, store.view(self._who(), rid)
+
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
                     qs = parse_qs(urlparse(self.path).query)
@@ -144,6 +152,9 @@ def make_handler(store, verifier=None):
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
+                        return 200, store.view(who, rid)
+                    if method == "POST" and tail == "seen":
+                        store.dismiss_notice(who, rid)
                         return 200, store.view(who, rid)
 
                 return 404, {"error": "no such route"}

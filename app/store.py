@@ -40,6 +40,8 @@ class Store:
         self.lock = self.db.lock
         self.clock = clock
         self.db.script(schema(self.db))
+        # columns added after the live database was created (see db.py)
+        self.db.add_column_if_missing("requests", "notice", "TEXT")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -98,17 +100,23 @@ class Store:
         if any(s <= self.clock() for s in slots):
             raise Error("every slot must be in the future")
         with self.lock:
-            rid = self.db.insert_returning_id(
-                "INSERT INTO requests(email,destination,direction,handbags,"
-                "suitcases,created) VALUES(?,?,?,?,?,?)",
-                (email, destination, direction, handbags, suitcases,
-                 self.clock()))
-            for s in slots:
-                self.db.execute(
-                    "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
-                    (rid, s))
-            self._place(rid)
-            self.db.commit()
+            return self._insert_and_place(email, destination, direction,
+                                          slots, handbags, suitcases)
+
+    def _insert_and_place(self, email, destination, direction, slots,
+                          handbags, suitcases):
+        """Write a validated request and place it. Caller holds the lock."""
+        rid = self.db.insert_returning_id(
+            "INSERT INTO requests(email,destination,direction,handbags,"
+            "suitcases,created) VALUES(?,?,?,?,?,?)",
+            (email, destination, direction, handbags, suitcases,
+             self.clock()))
+        for s in slots:
+            self.db.execute(
+                "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
+                (rid, s))
+        self._place(rid)
+        self.db.commit()
         return rid
 
     # --- reading the database as matcher objects ---------------------
@@ -162,6 +170,22 @@ class Store:
     def _unseat(self, rid):
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
+
+    def _tell(self, rid, why):
+        """Leave a notice on a rider whose group changed under them.
+
+        `why` is what happened; if they were placed again straight away the
+        notice says their group moved instead, since that is what they need
+        to know. Shown on their trip until they dismiss it."""
+        if self._row(rid)["state"] == "grouped":
+            why = "moved"
+        self.db.execute("UPDATE requests SET notice=? WHERE id=?", (why, rid))
+
+    def dismiss_notice(self, email, rid):
+        with self.lock:
+            self._own(email, rid)
+            self.db.execute("UPDATE requests SET notice=NULL WHERE id=?", (rid,))
+            self.db.commit()
 
     def open_slots(self, email, destination, direction,
                    handbags=0, suitcases=0):
@@ -222,6 +246,29 @@ class Store:
                     - sum(m.handbags for m in members) - handbags})
         return out
 
+    def join_time(self, email, destination, direction, departure,
+                  handbags=0, suitcases=0):
+        """Join a time from `open_slots`, but only if it is still open.
+
+        The list a student sees can be stale: between loading it and pressing
+        Join, the person they would have joined may be grouped at another of
+        their times. Posting anyway would leave them alone at that time while
+        the page said they had joined someone. Checking and writing under one
+        lock means the answer is either "you're in" or "that ride just filled".
+        """
+        try:
+            departure = float(departure)
+        except (TypeError, ValueError):
+            raise Error("that is not a time")
+        with self.lock:
+            still_open = {o["departure"] for o in self.open_slots(
+                email, destination, direction, handbags, suitcases)}
+            if departure not in still_open:
+                raise Error("That ride just filled. Pick another time.")
+            return self._insert_and_place(email, destination, direction,
+                                          [departure], int(handbags),
+                                          int(suitcases))
+
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
 
@@ -254,6 +301,7 @@ class Store:
                     self._unseat(out.id)
                     self._seat(rid, cab_id)
                     self._place(out.id)
+                    self._tell(out.id, "displaced")
                     return True
             others = [r for r in self._waiting(me.destination, me.direction)
                       if r.id != rid and slot in r.slots]
@@ -277,6 +325,7 @@ class Store:
             self.db.execute("DELETE FROM cabs WHERE id=?", (cab_id,))
             for m in members:
                 self._place(m.id)
+                self._tell(m.id, "partner_left")
             return
         cab = self._cab(cab_id)
         for cand in matching.by_credibility(
@@ -340,7 +389,8 @@ class Store:
                "destination": row["destination"],
                "direction": row["direction"], "slots": self._offered(rid),
                "handbags": row["handbags"], "suitcases": row["suitcases"],
-               "accepted": bool(row["accepted"]), "group": None}
+               "accepted": bool(row["accepted"]), "group": None,
+               "notice": row["notice"]}
         if row["state"] != "grouped":
             return out
         cab = self._cab(row["cab_id"])

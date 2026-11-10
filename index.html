@@ -238,6 +238,8 @@ dialog::backdrop{background:var(--scrim)}
 .trip-top .t{font-size:20px;font-weight:700;display:block;overflow-wrap:anywhere}
 .trip-top .s{font-size:15px;color:var(--secondary)}
 .locked{color:var(--secondary);font-size:15px}
+.notice{background:var(--warn-weak)}
+.warnglyph{background:var(--cell);color:var(--warn)}
 .empty{text-align:center;color:var(--secondary);padding:40px 16px}
 .empty .icon{width:44px;height:44px;margin-bottom:10px;stroke-width:1.5}
 .empty b{display:block;color:var(--label);font-size:20px;margin-bottom:4px}
@@ -584,11 +586,18 @@ function renderOpen(){
 async function joinTime(departure, btn){
   btn.disabled = true;
   try{
-    const out = await call('POST', '/requests', {destination: draft.destination,
-      direction: draft.direction, slots: [departure], suitcases: draft.cases, handbags: draft.bags});
+    // /join checks the time is still open and joins in one step, so a stale
+    // list can't leave you alone at a time while saying you joined someone
+    const out = await call('POST', '/join', {destination: draft.destination,
+      direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags});
     say(out.state === 'grouped' ? `You’re in the ${timeOf(departure)} ride` : 'Posted for that time', 'good');
     resetDraft(); await refresh(); showTab('trips');
-  }catch (e){ btn.disabled = false; if (e.message !== 'signed out') say(e.message, 'bad'); }
+  }catch (e){
+    btn.disabled = false;
+    if (e.message === 'signed out') return;
+    say(e.message, 'bad');
+    loadOpen();                       // the list was stale; show what's open now
+  }
 }
 
 /* ---- step 4: your own times ----------------------------------------------- */
@@ -667,14 +676,23 @@ function renderTrip(t){
   const head = `<li><div class="trip-top">
       <span class="grow"><span class="t">${esc(placeName(t.destination))}</span>
         <span class="s">${dirName(t.direction)}</span></span>${status}</div></li>`;
-  let rows = '';
+  const NOTICE = {
+    partner_left: 'The person you were riding with cancelled. You’re back to waiting — anyone who joins one of your times will be grouped with you.',
+    displaced: 'A more reliable rider took your seat. You’re back to waiting for your times.',
+    moved: 'Your group changed. Check your new departure time below.'
+  };
+  let rows = t.notice && NOTICE[t.notice] ? `<li><div class="row notice ico" role="status">
+      <span class="glyph warnglyph">${svg('alert')}</span>
+      <span class="grow"><span class="t">${t.notice === 'moved' ? 'Your group changed' : 'You’re back to waiting'}</span>
+        <span class="s">${NOTICE[t.notice]}</span></span>
+      <button type="button" class="cap" data-seen="${t.request}">OK</button></div></li>` : '';
   if (t.state === 'waiting'){
-    rows = t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
+    rows += t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
       <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('') +
       `<li><div class="row"><span class="grow s">We’ll group you with students going there at one of these times.</span></div></li>`;
   } else if (t.state === 'grouped'){
     const g = t.group;
-    rows = `
+    rows += `
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(g.departure))}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(g.riders, 'rider')}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">in the cab altogether</span></span></div></li>` +
@@ -698,6 +716,7 @@ function renderTrips(){
   $('#trip-list').innerHTML = trips.length
     ? trips.map(renderTrip).join('')
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
+  $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
   $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;

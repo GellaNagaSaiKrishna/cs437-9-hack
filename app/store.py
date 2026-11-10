@@ -738,6 +738,74 @@ class Store:
         out["group"] = group
         return out
 
+    # --- my trips, as objects -----------------------------------------
+    def my_trips(self, email):
+        """Everything one student has going on, shaped like the domain:
+
+        - `trips`: upcoming cabs they hold a seat in, each with its riders
+        - `requests`: requests still waiting to be grouped
+        - `past`: cabs that have left, with what T17 needs after the ride
+
+        Each rider is an object. Who they are follows the same rules as
+        `view`: a name only after the reveal (T9), a relay handle only after
+        the reveal or once the cab has left (T10), never a phone, never money
+        (T13). Before that a co-rider is "Rider 2", with their luggage.
+        """
+        self.settle_due()
+        self._user(email)
+        trips, waiting, past = [], [], []
+        for req in self.requests_of(email):
+            if req.is_waiting:
+                waiting.append(self._request_card(req))
+            elif req.is_grouped:
+                card = self._trip_card(email, req)
+                (past if card["departed"] else trips).append(card)
+        trips.sort(key=lambda t: t["departure"])
+        past.sort(key=lambda t: -t["departure"])
+        return {"trips": trips, "requests": waiting, "past": past}
+
+    @staticmethod
+    def _request_card(req):
+        return {"request": req.id, "destination": req.destination,
+                "direction": req.direction, "slots": list(req.slots),
+                "handbags": req.handbags, "suitcases": req.suitcases,
+                "notice": req.notice}
+
+    def _trip_card(self, email, mine):
+        trip = self.trip(mine.trip_id)
+        departed = self.clock() >= trip.departure
+        fixed = self._fixed(trip.departure)
+        revealed = trip.everyone_accepted and fixed
+        reported = set()
+        if departed:
+            reported = {r["accused"] for r in self.db.query(
+                "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
+                (trip.id, self._handle(email)))}
+        riders, n = [], 1
+        for m in sorted(trip.members, key=lambda m: (m.email != email, m.id)):
+            you = m.email == email
+            if not you:
+                n += 1
+            rider = {"you": you, "label": "You" if you else f"Rider {n}",
+                     "handbags": m.handbags, "suitcases": m.suitcases,
+                     "accepted": m.accepted}
+            if not you and (revealed or departed):
+                rider["contact"] = self._handle(m.email)
+            if not you and revealed:
+                rider["name"] = self.student(m.email).name
+            if not you and departed:
+                rider["reported"] = rider["contact"] in reported
+            riders.append(rider)
+        return {"trip": trip.id, "request": mine.id,
+                "destination": trip.destination, "direction": trip.direction,
+                "departure": trip.departure, "riders": riders,
+                "seats_left": trip.seats_left, "handbags": trip.handbags,
+                "suitcases": trip.suitcases, "accepted": mine.accepted,
+                "everyone_accepted": trip.everyone_accepted, "fixed": fixed,
+                "revealed": revealed, "departed": departed,
+                "rode": mine.rode, "settled": trip.settled,
+                "notice": mine.notice}
+
     def my_requests(self, email):
         # Settle any ride whose window has passed. Issue #19 was exactly this
         # gap: close_attendance and decay_all existed but nothing ever called

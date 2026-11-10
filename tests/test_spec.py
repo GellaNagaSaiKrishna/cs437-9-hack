@@ -1482,5 +1482,76 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
         self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
 
 
+
+class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
+    """GET /trips: each trip an object with one object per rider, waiting
+    requests apart, rides that have left under `past`. Who a co-rider is
+    follows T9/T10 exactly as `view` does."""
+
+    def setUp(self):
+        self.s = fresh(A, B, C)
+        self.a = post(self.s, A, handbags=1)
+        self.b = post(self.s, B, suitcases=2)
+        self.c = post(self.s, C, slots=(LATER,), destination="gift_city")
+
+    def test_trip_waiting_request_and_riders_as_objects(self):
+        mine = self.s.my_trips(A)
+        self.assertEqual(len(mine["trips"]), 1)
+        self.assertEqual(mine["requests"], [])
+        self.assertEqual(mine["past"], [])
+        trip = mine["trips"][0]
+        self.assertEqual(trip["request"], self.a)
+        self.assertEqual(trip["departure"], SLOT)
+        self.assertEqual([r["label"] for r in trip["riders"]], ["You", "Rider 2"])
+        self.assertEqual(trip["riders"][1]["suitcases"], 2)
+        self.assertEqual((trip["handbags"], trip["suitcases"]), (1, 2))
+        self.assertEqual(trip["seats_left"], matching.MAX_SEATS - 2)
+        theirs = self.s.my_trips(C)
+        self.assertEqual(theirs["trips"], [])
+        self.assertEqual([r["request"] for r in theirs["requests"]], [self.c])
+        self.assertEqual(theirs["requests"][0]["slots"], [LATER])
+
+    def test_no_name_or_handle_before_the_reveal(self):
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        at(self.s, SLOT, 60)
+        text = repr(self.s.my_trips(A))
+        self.assertNotIn("bhav", text)
+        self.assertNotIn(self.s._handle(B), text)
+
+    def test_name_and_handle_after_the_reveal(self):
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        at(self.s, SLOT, 15)
+        other = self.s.my_trips(A)["trips"][0]["riders"][1]
+        self.assertEqual(other["name"], "bhav")
+        self.assertEqual(other["contact"], self.s._handle(B))
+        self.assertNotIn("phone", repr(self.s.my_trips(A)))
+
+    def test_after_departure_it_is_past_with_handles_to_report(self):
+        at(self.s, SLOT, -1)
+        mine = self.s.my_trips(A)
+        self.assertEqual(mine["trips"], [])
+        ride = mine["past"][0]
+        self.assertTrue(ride["departed"])
+        other = ride["riders"][1]
+        self.assertEqual(other["contact"], self.s._handle(B))
+        self.assertFalse(other["reported"])
+        self.assertNotIn("name", other)           # not accepted: never revealed
+        self.s.report_no_show(A, self.a, other["contact"])
+        self.assertTrue(self.s.my_trips(A)["past"][0]["riders"][1]["reported"])
+
+    def test_over_http_needs_a_session_and_returns_only_your_own(self):
+        server = live(self, self.s)
+        code, _ = server.call("GET", "/trips")
+        self.assertEqual(code, 401)
+        code, text = server.call("GET", "/trips", session=server.sign_in(C))
+        self.assertEqual(code, 200)
+        body = json.loads(text)
+        self.assertEqual(body["trips"], [])
+        self.assertEqual(len(body["requests"]), 1)
+        self.assertNotIn("bhav", text)
+
+
 if __name__ == "__main__":
     unittest.main()

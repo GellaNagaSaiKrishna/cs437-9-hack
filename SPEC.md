@@ -220,6 +220,14 @@ student cannot change the name other riders see at the reveal.
   account; sending a different `name` when posting is ignored, and there is no
   endpoint that sets a display name.
 
+### T15 — Never: a signed-out session keeps working
+A signed-in student can sign out. From then on, that session is refused by
+every endpoint, and the student must sign in with Google again.
+- *Test:* sign in, sign out, then call the requests endpoints with the old
+  session → 401 each time.
+
+---
+
 ### T16 — Members of one cab can message each other
 Once a group forms, its members can send short messages to each other and read
 the group's messages, so they can agree where and when to meet. A sender is
@@ -243,14 +251,6 @@ twice, and nothing can be confirmed or reported before the cab leaves.
   hours is refused; after it, a member who neither confirmed nor was reported
   is unchanged, one who was reported but never confirmed drops 25, one who
   confirmed and was not reported gains 2, and settling again changes nothing.
-
-### T15 — Never: a signed-out session keeps working
-A signed-in student can sign out. From then on, that session is refused by
-every endpoint, and the student must sign in with Google again.
-- *Test:* sign in, sign out, then call the requests endpoints with the old
-  session → 401 each time.
-
----
 
 ## Future scope (not in this version)
 

@@ -254,6 +254,20 @@ twice, and nothing can be confirmed or reported before the cab leaves.
   is unchanged, one who was reported but never confirmed drops 25, one who
   confirmed and was not reported gains 2, and settling again changes nothing.
 
+### T18 — A rider checks in by GPS at the pickup point
+From 10 minutes before departure until 10 minutes after, a grouped rider can
+check in from their phone. It is accepted only within `CHECKIN_RADIUS_M` of the
+pickup point: the campus pickup (`CHECKIN_LAT`, `CHECKIN_LNG`) when leaving
+campus, the stop when coming back. A check-in counts as confirming the ride
+(T17), and a rider who checked in can never be reported as a no-show nor lose
+points for one, even if a report came first.
+- *Test:* checking in 11 minutes before, or 11 minutes after, is refused; from
+  outside the radius it is refused and says how far away you are; a position
+  that is not a real one is refused; inside the window and radius it is
+  accepted and counts as riding; reporting a checked-in rider is refused; a
+  rider reported before checking in still gains 2 at settlement; a waiting
+  rider and another student cannot check in.
+
 ### T19 — Each trip shows an estimated fare and each rider's share
 Every stop has map coordinates. The road distance from campus comes from a
 maps service (OSRM); until it answers, or if it cannot be reached, a
@@ -274,8 +288,7 @@ full cab.
   app once the reveal happens.
 - **Blinkit integration** — the same "group nearby people, split the
   delivery" idea applied to orders.
-- Multi-stop routes with shared distance, a GPS check-in at the pickup point,
-  booking as a fixed group of friends, preference filters, a
+- Multi-stop routes with shared distance, booking as a fixed group of friends, preference filters, a
   natural-language assistant for flexible timing, scooter rental.
 
 ---

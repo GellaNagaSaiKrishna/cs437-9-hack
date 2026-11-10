@@ -1725,5 +1725,103 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
+
+class T18_GpsCheckInAtThePickup(unittest.TestCase):
+    def setUp(self):
+        from app import checkin
+        self.checkin = checkin
+        self.s = fresh(A, B, C)
+        self.a, self.b = post(self.s, A), post(self.s, B)
+        self.here = checkin.campus_point()
+        # about 1 km north of the pickup point
+        self.far = (self.here[0] + 0.009, self.here[1])
+
+    def test_window_is_ten_minutes_either_side(self):
+        at(self.s, SLOT, 11)
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, -11)
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, 10)
+        self.assertEqual(self.s.check_in(A, self.a, *self.here), "checked in")
+
+    def test_outside_the_radius_says_how_far(self):
+        at(self.s, SLOT, 5)
+        with self.assertRaises(Error) as e:
+            self.s.check_in(A, self.a, *self.far)
+        self.assertIn(" m from the pickup point", str(e.exception))
+        self.assertFalse(self.s._row(self.a)["checked_in"])
+
+    def test_not_a_real_position(self):
+        at(self.s, SLOT, 5)
+        for lat, lng in ((None, 1), ("x", 2), (91, 0), (0, 181),
+                         (float("nan"), 0), (True, False)):
+            with self.assertRaises(Error):
+                self.s.check_in(A, self.a, lat, lng)
+
+    def test_counts_as_riding_and_cannot_be_reported(self):
+        at(self.s, SLOT, 5)
+        self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, -1)
+        with self.assertRaises(Error):
+            self.s.report_no_show(B, self.b, self.s._handle(A))
+        before = self.s.score(A)
+        at(self.s, SLOT, -3 * 60)
+        self.s.settle_due()
+        self.assertEqual(self.s.score(A), credibility.after_rode(before))
+
+    def test_a_report_made_before_the_check_in_does_not_count(self):
+        at(self.s, SLOT, -1)
+        self.s.report_no_show(B, self.b, self.s._handle(A))
+        self.s.check_in(A, self.a, *self.here)
+        before = self.s.score(A)
+        at(self.s, SLOT, -3 * 60)
+        self.s.settle_due()
+        self.assertEqual(self.s.score(A), credibility.after_rode(before))
+
+    def test_waiting_rider_and_other_student_cannot(self):
+        c = post(self.s, C, slots=(LATER,))
+        at(self.s, LATER, 5)
+        with self.assertRaises(Error):
+            self.s.check_in(C, c, *self.here)
+        at(self.s, SLOT, 5)
+        with self.assertRaises(NotYours):
+            self.s.check_in(C, self.a, *self.here)
+
+    def test_coming_back_the_pickup_is_the_stop(self):
+        from app import places
+        s = fresh(A, B)
+        a = post(s, A, direction="to_campus")
+        post(s, B, direction="to_campus")
+        at(s, SLOT, 5)
+        with self.assertRaises(Error):
+            s.check_in(A, a, *self.here)                 # campus is not it
+        self.assertEqual(s.check_in(A, a, *places.coords("kudasan")), "checked in")
+
+    def test_the_pickup_point_and_radius_come_from_settings(self):
+        with mock.patch.dict("os.environ", {"CHECKIN_LAT": "23.0",
+                                            "CHECKIN_LNG": "72.0",
+                                            "CHECKIN_RADIUS_M": "40"}):
+            self.assertEqual(self.checkin.campus_point(), (23.0, 72.0))
+            self.assertEqual(self.checkin.radius_m(), 40.0)
+
+    def test_over_http_and_in_my_trips(self):
+        app = live(self, self.s)
+        sa = app.sign_in(A)
+        at(self.s, SLOT, 5)
+        card = self.s.my_trips(A)["trips"][0]["checkin"]
+        self.assertTrue(card["open"])
+        self.assertFalse(card["done"])
+        code, _ = app.call("POST", f"/requests/{self.a}/checkin",
+                           {"lat": self.far[0], "lng": self.far[1]}, sa)
+        self.assertEqual(code, 400)
+        code, _ = app.call("POST", f"/requests/{self.a}/checkin",
+                           {"lat": self.here[0], "lng": self.here[1]}, sa)
+        self.assertEqual(code, 200)
+        self.assertTrue(self.s.my_trips(A)["trips"][0]["checkin"]["done"])
+        self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
+
+
 if __name__ == "__main__":
     unittest.main()

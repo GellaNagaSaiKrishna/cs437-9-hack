@@ -11,7 +11,7 @@ import math
 import secrets
 import time
 
-from app import fares, geo, auth, credibility, matching, models, places
+from app import checkin, fares, geo, auth, credibility, matching, models, places
 from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
@@ -70,6 +70,10 @@ def new_handle():
     return f"relay-{secrets.token_hex(5)}@share.iitgn"
 
 
+def real_type(db):
+    return "REAL" if db.engine == "sqlite" else "DOUBLE PRECISION"
+
+
 class Store:
     def __init__(self, url=None, clock=time.time):
         """`url` picks the engine: a postgres:// URL in deployment, SQLite
@@ -85,6 +89,7 @@ class Store:
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
+        self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
         # T5 in the database itself: one seat per student per cab, whatever
         # the code above does (Trip.refusal is the rule; this is the backstop)
         self.db.add_index("one_seat_per_student", "requests",
@@ -608,6 +613,46 @@ class Store:
             self.db.commit()
         return "confirmed"
 
+    def check_in(self, email, rid, lat, lng):
+        """GPS check-in at the pickup point (T18).
+
+        Inside the window and within the radius, the rider is recorded as
+        having turned up: it counts as confirming the ride (T17), and nobody
+        can report them as a no-show afterwards.
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group")
+        where = checkin.position(lat, lng)
+        if where is None:
+            raise Error("we could not read your location")
+        cab = self._cab(row["cab_id"])
+        now = self.clock()
+        if now < cab["departure"] - checkin.OPENS_BEFORE:
+            raise Error("check-in opens 10 minutes before departure")
+        if now > cab["departure"] + checkin.CLOSES_AFTER:
+            raise Error("check-in has closed for this ride")
+        point = checkin.pickup(row["destination"], row["direction"])
+        away = checkin.metres_from(point, *where)
+        if away > checkin.radius_m():
+            raise Error(f"you are {round(away)} m from the pickup point; "
+                        f"check in within {round(checkin.radius_m())} m")
+        with self.lock:
+            if not self._row(rid)["checked_in"]:
+                self.db.execute("UPDATE requests SET checked_in=?, rode=1 "
+                                "WHERE id=?", (now, rid))
+        return "checked in"
+
+    def _checkin_card(self, row, cab):
+        point = checkin.pickup(row["destination"], row["direction"])
+        now = self.clock()
+        return {"done": bool(row["checked_in"]),
+                "opens": cab["departure"] - checkin.OPENS_BEFORE,
+                "closes": cab["departure"] + checkin.CLOSES_AFTER,
+                "open": (cab["departure"] - checkin.OPENS_BEFORE <= now
+                         <= cab["departure"] + checkin.CLOSES_AFTER),
+                "point": list(point), "radius_m": checkin.radius_m()}
+
     def report_no_show(self, email, rid, handle):
         """Report a co-rider, named by their relay handle, as not turning up.
 
@@ -627,6 +672,11 @@ class Store:
             raise Error("you cannot report yourself")
         if handle not in members:
             raise Error("that handle is not in your cab")
+        theirs = self.db.one(
+            "SELECT checked_in FROM requests WHERE cab_id=? AND email=? "
+            "AND state='grouped'", (row["cab_id"], members[handle]))
+        if theirs and theirs["checked_in"]:
+            raise Error("they checked in at the pickup point")
         with self.lock:
             self.db.execute(
                 "INSERT OR IGNORE INTO reports(cab_id,reporter,accused) "
@@ -662,6 +712,8 @@ class Store:
                 row = self._row(rid_)
                 handle = self._handle(email)
                 score = self.score(email)
+                if row["checked_in"]:
+                    accused.discard(handle)    # GPS beats a report (T18)
                 if not row["rode"] and handle in accused:
                     new, why = credibility.after_no_show(score), "no_show"
                 elif row["rode"] and handle not in accused:
@@ -876,10 +928,13 @@ class Store:
                 rider["name"] = self.student(m.email).name
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
+            rider["checked_in"] = bool(self._row(m.id)["checked_in"])
             riders.append(rider)
         seat = [m.id for m in sorted(trip.members, key=lambda m: m.id)].index(mine.id)
         return {"trip": trip.id, "request": mine.id,
                 "fare": self.fare(trip.destination, trip.riders, seat),
+                "checkin": self._checkin_card(self._row(mine.id),
+                                              self._cab(trip.id)),
                 "destination": trip.destination, "direction": trip.direction,
                 "departure": trip.departure, "riders": riders,
                 "seats_left": trip.seats_left, "handbags": trip.handbags,

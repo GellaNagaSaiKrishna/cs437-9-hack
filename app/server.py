@@ -205,6 +205,10 @@ def make_handler(store, verifier=None):
                     if method == "POST" and tail == "rode":
                         store.confirm_ride(who, rid)
                         return 200, store.view(who, rid)
+                    if method == "POST" and tail == "checkin":
+                        b = self._body()
+                        store.check_in(who, rid, b.get("lat"), b.get("lng"))
+                        return 200, store.view(who, rid)
                     if method == "POST" and tail == "no-show":
                         store.report_no_show(who, rid,
                                              self._body().get("handle"))

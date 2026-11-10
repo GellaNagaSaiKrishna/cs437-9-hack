@@ -126,7 +126,49 @@ class Store:
 
     def profile(self, email):
         u = self._user(email)
-        return {"email": u["email"], "name": u["name"], "score": u["score"]}
+        return {"email": u["email"], "name": u["name"], "score": u["score"],
+                "credibility": self.credibility(email)}
+
+    # --- how a score was worked out (#54) -------------------------------
+    HISTORY_SHOWN = 20
+
+    def _note(self, email, reason, change, destination):
+        self.db.execute(
+            "INSERT INTO score_log(email,reason,change,destination,created) "
+            "VALUES(?,?,?,?,?)", (email, reason, change, destination,
+                                  self.clock()))
+
+    def _set_score(self, email, new, reason, destination):
+        """The one way a score changes: write it and record why. The change
+        recorded is what was applied, so a reward at the maximum shows as 0
+        and the start plus every recorded change is always the score."""
+        old = self.score(email)
+        self.db.execute("UPDATE users SET score=? WHERE email=?", (new, email))
+        self._note(email, reason, new - old, destination)
+
+    def credibility(self, email):
+        """The rule, the counts and the recent history behind a score.
+
+        Only this student's own events, each with a reason, the change and
+        the destination - never anyone else's name, handle or address."""
+        rows = self.db.query(
+            "SELECT reason, change, destination, created FROM score_log "
+            "WHERE email=? ORDER BY created DESC, id DESC", (email,))
+        count = lambda reason: sum(r["reason"] == reason for r in rows)
+        return {
+            "score": self.score(email),
+            "rides": count("rode"),
+            "late_cancels": count("late_cancel"),
+            "no_shows": count("no_show"),
+            "rule": {"start": credibility.START, "min": credibility.LOW,
+                     "max": credibility.HIGH,
+                     "late_cancel": credibility.LATE_CANCEL_PENALTY,
+                     "no_show": credibility.NO_SHOW_PENALTY,
+                     "rode": credibility.RODE_REWARD},
+            "history": [{"reason": r["reason"], "change": r["change"],
+                         "destination": r["destination"], "at": r["created"]}
+                        for r in rows[:self.HISTORY_SHOWN]],
+        }
 
     # --- sessions (#33): in the database, so they survive a restart or a
     # redeploy and work across more than one server instance, and they expire
@@ -583,13 +625,12 @@ class Store:
                 handle = self._handle(email)
                 score = self.score(email)
                 if not row["rode"] and handle in accused:
-                    new = credibility.after_no_show(score)
+                    new, why = credibility.after_no_show(score), "no_show"
                 elif row["rode"] and handle not in accused:
-                    new = credibility.after_rode(score)
+                    new, why = credibility.after_rode(score), "rode"
                 else:
                     continue
-                self.db.execute("UPDATE users SET score=? WHERE email=?",
-                                (new, email))
+                self._set_score(email, new, why, row["destination"])
             self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
             self.db.commit()
             return "settled"
@@ -635,6 +676,8 @@ class Store:
             if row["state"] == "waiting":
                 self.db.execute(
                     "UPDATE requests SET state='cancelled' WHERE id=?", (rid,))
+                # free: nobody was depending on this trip yet (T11)
+                self._note(email, "cancel_waiting", 0, row["destination"])
                 self.db.commit()
                 return "cancelled"
             cab_id = row["cab_id"]
@@ -644,9 +687,11 @@ class Store:
             self.db.execute("UPDATE requests SET state='cancelled', "
                             "cab_id=NULL, accepted=0 WHERE id=?", (rid,))
             if left <= FREE_CANCEL_BEFORE:
-                self.db.execute(
-                    "UPDATE users SET score=? WHERE email=?",
-                    (credibility.after_late_cancel(self.score(email)), email))
+                self._set_score(
+                    email, credibility.after_late_cancel(self.score(email)),
+                    "late_cancel", row["destination"])
+            else:
+                self._note(email, "cancel_early", 0, row["destination"])
             self._refill(cab_id)
             self.db.commit()
         return "cancelled"

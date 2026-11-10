@@ -662,9 +662,14 @@ class Store:
                "handbags": row["handbags"], "suitcases": row["suitcases"],
                "accepted": bool(row["accepted"]), "group": None,
                "notice": row["notice"]}
+        # history rather than an upcoming trip: cancelled, or every offered
+        # time has passed (the page must not call it "your trip" any more)
+        out["over"] = (row["state"] == "cancelled" or
+                       all(s <= self.clock() for s in out["slots"]))
         if row["state"] != "grouped":
             return out
         cab = self._cab(row["cab_id"])
+        out["over"] = self.clock() >= cab["departure"]
         rows = self.db.query(
             "SELECT * FROM requests WHERE cab_id=? AND state='grouped'",
             (row["cab_id"],))

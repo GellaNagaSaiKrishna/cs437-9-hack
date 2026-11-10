@@ -42,6 +42,8 @@ class Store:
         self.lock = self.db.lock
         self.clock = clock
         self.db.script(schema(self.db))
+        # columns added after the live database was created (see db.py)
+        self.db.add_column_if_missing("requests", "notice", "TEXT")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -109,17 +111,23 @@ class Store:
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
         with self.lock:
-            rid = self.db.insert_returning_id(
-                "INSERT INTO requests(email,destination,direction,handbags,"
-                "suitcases,created) VALUES(?,?,?,?,?,?)",
-                (email, destination, direction, handbags, suitcases,
-                 self.clock()))
-            for s in slots:
-                self.db.execute(
-                    "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
-                    (rid, s))
-            self._place(rid)
-            self.db.commit()
+            return self._insert_and_place(email, destination, direction,
+                                          slots, handbags, suitcases)
+
+    def _insert_and_place(self, email, destination, direction, slots,
+                          handbags, suitcases):
+        """Write a validated request and place it. Caller holds the lock."""
+        rid = self.db.insert_returning_id(
+            "INSERT INTO requests(email,destination,direction,handbags,"
+            "suitcases,created) VALUES(?,?,?,?,?,?)",
+            (email, destination, direction, handbags, suitcases,
+             self.clock()))
+        for s in slots:
+            self.db.execute(
+                "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
+                (rid, s))
+        self._place(rid)
+        self.db.commit()
         return rid
 
     # --- reading the database as matcher objects ---------------------
@@ -174,6 +182,104 @@ class Store:
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
 
+    def _tell(self, rid, why):
+        """Leave a notice on a rider whose group changed under them.
+
+        `why` is what happened; if they were placed again straight away the
+        notice says their group moved instead, since that is what they need
+        to know. Shown on their trip until they dismiss it."""
+        if self._row(rid)["state"] == "grouped":
+            why = "moved"
+        self.db.execute("UPDATE requests SET notice=? WHERE id=?", (why, rid))
+
+    def dismiss_notice(self, email, rid):
+        with self.lock:
+            self._own(email, rid)
+            self.db.execute("UPDATE requests SET notice=NULL WHERE id=?", (rid,))
+            self.db.commit()
+
+    def open_slots(self, email, destination, direction,
+                   handbags=0, suitcases=0):
+        """Departure times this student could join right now (T4).
+
+        A time is open when someone else is already going there at that time -
+        either a cab with room, or a student still waiting for company - it is
+        more than 15 minutes away, and this student's luggage would still fit.
+
+        Only counts are returned. Never a name, handle or address, so browsing
+        tells nobody who they would ride with (T9). Joining is just posting a
+        request with that one time; the usual placing rules then seat them, so
+        credibility ordering still applies (T7, T8).
+        """
+        self._user(email)
+        if destination not in places.PLACES or destination == places.CAMPUS:
+            raise Error(f"unknown destination: {destination}")
+        if direction not in DIRECTIONS:
+            raise Error(f"unknown direction: {direction}")
+        try:
+            handbags, suitcases = int(handbags), int(suitcases)
+        except (TypeError, ValueError):
+            raise Error("luggage counts must be whole numbers")
+        if handbags < 0 or suitcases < 0:
+            raise Error("luggage counts cannot be negative")
+        me = matching.Req(0, destination, direction, (), handbags, suitcases)
+        found = {}
+        # cabs with a seat left
+        for c in self.db.query(
+                "SELECT id, departure FROM cabs WHERE destination=? "
+                "AND direction=?", (destination, direction)):
+            d = c["departure"]
+            if self._fixed(d) or d <= self.clock():
+                continue
+            members = self._members(c["id"])
+            if any(self._row(m.id)["email"] == email for m in members):
+                continue
+            if members and matching.fits(members + [me]):
+                found[d] = max(found.get(d, []), members, key=len)
+        # students waiting alone who offered this time
+        for r in self._waiting(destination, direction):
+            if self._row(r.id)["email"] == email:
+                continue
+            for d in r.slots:
+                if self._fixed(d) or d <= self.clock() or d in found:
+                    continue
+                if matching.fits([r, me]):
+                    found[d] = [r]
+        out = []
+        for d, members in sorted(found.items()):
+            out.append({
+                "departure": d,
+                "riders": len(members),
+                "seats_left": matching.MAX_SEATS - len(members) - 1,
+                "suitcases_left": matching.MAX_SUITCASES
+                    - sum(m.suitcases for m in members) - suitcases,
+                "handbags_left": matching.MAX_HANDBAGS
+                    - sum(m.handbags for m in members) - handbags})
+        return out
+
+    def join_time(self, email, destination, direction, departure,
+                  handbags=0, suitcases=0):
+        """Join a time from `open_slots`, but only if it is still open.
+
+        The list a student sees can be stale: between loading it and pressing
+        Join, the person they would have joined may be grouped at another of
+        their times. Posting anyway would leave them alone at that time while
+        the page said they had joined someone. Checking and writing under one
+        lock means the answer is either "you're in" or "that ride just filled".
+        """
+        try:
+            departure = float(departure)
+        except (TypeError, ValueError):
+            raise Error("that is not a time")
+        with self.lock:
+            still_open = {o["departure"] for o in self.open_slots(
+                email, destination, direction, handbags, suitcases)}
+            if departure not in still_open:
+                raise Error("That ride just filled. Pick another time.")
+            return self._insert_and_place(email, destination, direction,
+                                          [departure], int(handbags),
+                                          int(suitcases))
+
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
 
@@ -206,6 +312,7 @@ class Store:
                     self._unseat(out.id)
                     self._seat(rid, cab_id)
                     self._place(out.id)
+                    self._tell(out.id, "displaced")
                     return True
             others = [r for r in self._waiting(me.destination, me.direction)
                       if r.id != rid and slot in r.slots]
@@ -229,6 +336,7 @@ class Store:
             self.db.execute("DELETE FROM cabs WHERE id=?", (cab_id,))
             for m in members:
                 self._place(m.id)
+                self._tell(m.id, "partner_left")
             return
         cab = self._cab(cab_id)
         for cand in matching.by_credibility(
@@ -292,7 +400,8 @@ class Store:
                "destination": row["destination"],
                "direction": row["direction"], "slots": self._offered(rid),
                "handbags": row["handbags"], "suitcases": row["suitcases"],
-               "accepted": bool(row["accepted"]), "group": None}
+               "accepted": bool(row["accepted"]), "group": None,
+               "notice": row["notice"]}
         if row["state"] != "grouped":
             return out
         cab = self._cab(row["cab_id"])

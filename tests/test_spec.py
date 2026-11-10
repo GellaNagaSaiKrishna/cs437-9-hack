@@ -322,6 +322,169 @@ class T4_SystemFormsTheGroup(unittest.TestCase):
             self.assertEqual(app.call("GET", path, session=b)[0], 404, path)
 
 
+class T4_PickATimeNeverAPerson(unittest.TestCase):
+    """The amended half of T4: choosing a departure time, not a person."""
+
+    def test_lists_counts_only_and_hides_your_own(self):
+        s = fresh(A, B, C, D)
+        post(s, B)                                    # waiting alone at SLOT
+        post(s, C, slots=(LATER,)); post(s, D, slots=(LATER,))
+        mine = post(s, A, slots=(NOW + 9 * HOUR,))    # A's own, must not show
+        slots = s.open_slots(A, "kudasan", "from_campus")
+        self.assertEqual([o["departure"] for o in slots], [SLOT, LATER])
+        self.assertEqual([o["riders"] for o in slots], [1, 2])
+        text = repr(slots)
+        for leak in ("@", "relay-", "bhav", "chit", "dev"):
+            self.assertNotIn(leak, text)
+        self.assertIsNotNone(mine)
+
+    def test_joining_a_listed_time_lands_in_that_group(self):
+        s = fresh(A, B, C)
+        b, c = post(s, B, slots=(LATER,)), post(s, C, slots=(LATER,))
+        a = post(s, A, slots=(LATER,))
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b, c]))
+
+    def test_full_cab_is_not_listed(self):
+        s = fresh(A, B, C, D, E)
+        for e in (B, C, D, E):
+            post(s, e)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_luggage_that_would_not_fit_is_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, suitcases=2); post(s, C)
+        self.assertEqual(
+            s.open_slots(A, "kudasan", "from_campus", suitcases=2), [])
+        self.assertEqual(
+            len(s.open_slots(A, "kudasan", "from_campus", suitcases=1)), 1)
+
+    def test_times_inside_fifteen_minutes_are_not_listed(self):
+        s = fresh(A, B)
+        post(s, B)
+        at(s, SLOT, 10)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_other_destination_and_direction_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, destination="airport")
+        post(s, C, direction="to_campus")
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_bad_input_refused(self):
+        s = fresh(A)
+        for kw in (dict(destination="mumbai"), dict(direction="sideways"),
+                   dict(suitcases=-1)):
+            args = dict(destination="kudasan", direction="from_campus")
+            args.update(kw)
+            with self.assertRaises(Error):
+                s.open_slots(A, **args)
+
+    def test_over_http_needs_a_session(self):
+        s = fresh()
+        app = live(self, s)
+        self.assertEqual(app.call(
+            "GET", "/open-slots?destination=kudasan")[0], 401)
+        a = app.sign_in(A)
+        code, text = app.call(
+            "GET", "/open-slots?destination=kudasan&direction=from_campus",
+            session=a)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(json.loads(text)["slots"], [])
+
+
+class T4_MultiSlotEdgeCases(unittest.TestCase):
+    """A request offers several times but rides at one. What happens to the
+    people who joined one of those times when the plan changes."""
+
+    NOON = SLOT + 3 * HOUR
+
+    def test_grouping_at_one_time_withdraws_the_others(self):
+        s = fresh(A, B, C)
+        post(s, B, slots=(SLOT, self.NOON))
+        post(s, A, slots=(self.NOON,))
+        times = [o["departure"] for o in s.open_slots(C, "kudasan", "from_campus")]
+        self.assertNotIn(SLOT, times)          # B's other time is gone
+
+    def test_partner_leaves_and_you_are_told(self):
+        s = fresh(A, B)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        a = post(s, A, slots=(SLOT,))
+        s.cancel(B, b)
+        view = s.view(A, a)
+        self.assertEqual(view["state"], "waiting")
+        self.assertEqual(view["notice"], "partner_left")
+        s.dismiss_notice(A, a)
+        self.assertIsNone(s.view(A, a)["notice"])
+
+    def test_displaced_and_told(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, B, 60)
+        b = post(s, B)
+        for e in (C, D, E):
+            post(s, e)
+        post(s, A)                             # a 100 takes the 60's seat
+        self.assertEqual(s.view(B, b)["notice"], "displaced")
+
+    def test_displaced_but_placed_again_is_told_it_moved(self):
+        s = fresh(A, B, C, D, E, F)
+        set_score(s, B, 60)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        for e in (C, D, E):
+            post(s, e)
+        post(s, F, slots=(self.NOON,))         # someone B can ride with at noon
+        post(s, A)
+        view = s.view(B, b)
+        self.assertEqual(view["state"], "grouped")
+        self.assertEqual(view["notice"], "moved")
+
+    def test_join_refuses_a_time_that_just_filled(self):
+        s = fresh(A, B, C)
+        post(s, B, slots=(SLOT, self.NOON))
+        seen = [o["departure"] for o in s.open_slots(A, "kudasan", "from_campus")]
+        self.assertIn(self.NOON, seen)          # A's list shows B at noon
+        post(s, C, slots=(SLOT,))               # meanwhile C takes B at nine
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", self.NOON)
+        self.assertEqual(count(s, "requests"), 2)   # nothing left behind for A
+
+    def test_join_an_open_time_lands_you_in_it(self):
+        s = fresh(A, B)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        a = s.join_time(A, "kudasan", "from_campus", self.NOON)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+
+    def test_an_existing_database_gains_the_notice_column(self):
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "email TEXT NOT NULL, destination TEXT NOT NULL, "
+                    "direction TEXT NOT NULL, handbags INTEGER NOT NULL, "
+                    "suitcases INTEGER NOT NULL, state TEXT NOT NULL DEFAULT "
+                    "'waiting', cab_id INTEGER, accepted INTEGER NOT NULL "
+                    "DEFAULT 0, created REAL NOT NULL)")
+        old.commit(); old.close()
+        s = Store("sqlite://" + path, clock=lambda: NOW)
+        s.sign_in("t", lambda t: claims(A))
+        a = post(s, A)
+        self.assertIsNone(s.view(A, a)["notice"])
+
+    def test_join_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        app.call("POST", "/requests", {"destination": "kudasan",
+                 "slots": [SLOT], "handbags": 0, "suitcases": 0}, sb)
+        code, text = app.call("POST", "/join", {"destination": "kudasan",
+                              "departure": SLOT}, sa)
+        self.assertEqual(code, 201, text)
+        self.assertEqual(json.loads(text)["state"], "grouped")
+        code, _ = app.call("POST", "/join", {"destination": "kudasan",
+                           "departure": SLOT + 9 * HOUR}, sa)
+        self.assertEqual(code, 400)
+
+
 class T5_NeverInTwoGroups(unittest.TestCase):
     def test_other_slots_released(self):
         s = fresh(A, B, C)

@@ -121,13 +121,19 @@ count, is refused.
 - *Test:* post without luggage counts → refused; post with `1 suitcase,
   2 handbags` → stored with those counts.
 
-### T4 — The system forms the group; nobody chooses
+### T4 — A student may pick a time; never a person
 Requests are grouped only when they share the same destination, the same
-direction, and at least one common slot. Students never see a list of other
-people's requests and never pick their co-passengers.
+direction, and at least one common slot. A student may see which departure
+times to their destination already have someone going and still have room
+for their luggage, and choose one of those times; they never see who is going,
+never see another student's request, and never pick their co-passengers. The
+system still decides who sits in which cab.
 - *Test:* two compatible requests → grouped together. Different destination,
   opposite direction, or no common slot → never grouped. There is no endpoint
-  that lists other students' requests.
+  that lists other students' requests. The open-times list carries counts only
+  — no name, handle or address — omits the student's own requests, omits full
+  cabs, times within 15 minutes and times their luggage would not fit; posting
+  for a listed time places the student in that group.
 
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several

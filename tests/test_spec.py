@@ -1389,5 +1389,98 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         self.assertEqual(sorted(emails), [A, B])
 
 
+
+class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
+    """T4-T6 asked of one object. `Trip.refusal` is the single answer to
+    "can this request take a seat here?", used by placing, joining and
+    refilling alike, so the rule cannot drift between copies again."""
+
+    def trip(self, *members):
+        from app import models
+        return models.Trip(id=1, destination="kudasan", direction="from_campus",
+                           departure=SLOT, members=list(members))
+
+    def req(self, rid, email, **over):
+        from app import models
+        f = dict(id=rid, email=email, destination="kudasan",
+                 direction="from_campus", slots=(SLOT,), handbags=0,
+                 suitcases=0, state="waiting")
+        f.update(over)
+        return models.Request(**f)
+
+    def test_a_student_already_aboard_is_refused(self):
+        t = self.trip(self.req(1, A, state="grouped"))
+        self.assertIn("already", t.refusal(self.req(2, A)))
+        self.assertIsNone(t.refusal(self.req(3, B)))
+
+    def test_place_direction_time_and_room(self):
+        t = self.trip(self.req(1, A, state="grouped"))
+        self.assertIsNotNone(t.refusal(self.req(2, B, destination="gift_city")))
+        self.assertIsNotNone(t.refusal(self.req(2, B, direction="to_campus")))
+        self.assertIsNotNone(t.refusal(self.req(2, B, slots=(LATER,))))
+        full = self.trip(*[self.req(i, e, state="grouped")
+                           for i, e in enumerate((A, B, C, D), 1)])
+        self.assertEqual(full.seats_left, 0)
+        self.assertIsNotNone(full.refusal(self.req(9, E)))
+
+    def test_the_store_loads_trips_people_and_requests_as_objects(self):
+        s = fresh(A, B)
+        a, b = post(s, A, handbags=1), post(s, B, suitcases=1)
+        req = s.request(a)
+        self.assertTrue(req.is_grouped)
+        trip = s.trip(req.trip_id)
+        self.assertEqual(sorted(m.id for m in trip.members), sorted([a, b]))
+        self.assertEqual((trip.handbags, trip.suitcases, trip.riders), (1, 1, 2))
+        self.assertTrue(trip.has_student(B))
+        self.assertEqual(s.student(A).email, A)
+        self.assertEqual([r.id for r in s.requests_of(A)], [a])
+        with self.assertRaises(Error):
+            s.trip(999)
+
+
+
+class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
+    """T5 backed by the database: even a write that skips the code's checks
+    cannot give one student two seats in one cab."""
+
+    def test_a_direct_second_seat_is_rejected(self):
+        s = fresh(A, B)
+        a = post(s, A)
+        post(s, B)
+        cab = s._row(a)["cab_id"]
+        with self.assertRaises(Exception):
+            with s.lock:
+                s.db.execute(
+                    "INSERT INTO requests (email, destination, direction, "
+                    "handbags, suitcases, state, cab_id, created) "
+                    "VALUES (?, 'kudasan', 'from_campus', 0, 0, 'grouped', ?, ?)",
+                    (A, cab, NOW))
+        self.assertEqual(count(s, "requests"), 2)
+
+    def test_an_old_database_with_a_duplicate_still_starts(self):
+        import os
+        import tempfile
+        from app.db import Database
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        old = Database("sqlite://" + path)
+        old.execute("""CREATE TABLE requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL,
+            destination TEXT NOT NULL, direction TEXT NOT NULL,
+            handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'waiting', cab_id INTEGER,
+            accepted INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL)""")
+        for _ in range(2):
+            old.execute("INSERT INTO requests (email, destination, direction,"
+                        " handbags, suitcases, state, cab_id, created) VALUES"
+                        " (?, 'kudasan', 'from_campus', 0, 0, 'grouped', 1, 0)",
+                        (A,))
+        old.commit()
+        old.close()
+        with mock.patch("sys.stderr"):
+            s = Store("sqlite://" + path)           # warns, does not crash
+        self.assertEqual(count(s, "requests"), 2)
+        self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
+
+
 if __name__ == "__main__":
     unittest.main()

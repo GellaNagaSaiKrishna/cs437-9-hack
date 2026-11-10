@@ -143,6 +143,33 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 #msg{margin:0 0 12px;min-height:0}
 #msg:empty{display:none}
 
+
+/* ---- one question at a time -------------------------------------------- */
+.steps{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.dots{display:flex;gap:6px;list-style:none;margin:0;padding:0}
+.dots li{width:26px;height:4px;border-radius:2px;background:var(--border)}
+.dots li[aria-current="step"]{background:var(--accent)}
+.dots li.done{background:var(--accent);opacity:.45}
+.stepcount{margin:0;font-size:.8rem}
+.ask{font-size:1.45rem;line-height:1.25;letter-spacing:-.02em;margin:0 0 12px}
+
+/* a stepper beats a number field on a phone: no keyboard, big targets */
+.counter{display:flex;align-items:center;gap:12px;padding:12px 0;
+         border-top:1px solid var(--border)}
+.counter .what{flex:1;min-width:0;display:flex;flex-direction:column}
+.counter .what .muted{font-size:.8rem}
+.pm{display:flex;align-items:center;gap:4px;flex:none}
+.pm button{min-width:44px;min-height:44px;padding:0;font-size:1.3rem;
+           line-height:1;border-radius:50%}
+.pm output{min-width:2.2ch;text-align:center;font-weight:700;font-size:1.1rem}
+
+.review{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 14px}
+.review dt{color:var(--text-muted);font-size:.85rem}
+.review dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+
+.nav{display:flex;gap:10px;margin-top:18px}
+.nav button{flex:1}
+
 @media (prefers-reduced-motion: no-preference){
   .card{transition:border-color .15s ease}
 }
@@ -191,37 +218,80 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 
   <!-- post a trip -->
   <section class="card" id="post-card" hidden>
-    <h2>Post a trip</h2>
-    <label for="dest">Where to</label>
-    <select id="dest"></select>
-    <label for="dir">Direction</label>
-    <select id="dir">
-      <option value="from_campus">Leaving campus</option>
-      <option value="to_campus">Back to campus</option>
-    </select>
-    <label>Times you could leave</label>
-    <div id="slot-list"></div>
-    <button class="small" id="add-slot" type="button">
-      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-      Add another time
-    </button>
-    <div class="row">
-      <div>
-        <label for="cases">Suitcases</label>
-        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric" required>
-      </div>
-      <div>
-        <label for="bags">Handbags</label>
-        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric" required>
-      </div>
+    <div class="steps" role="group" aria-label="Posting a trip">
+      <ol class="dots" id="dots">
+        <li aria-current="step"></li><li></li><li></li><li></li>
+      </ol>
+      <p class="muted stepcount" id="stepcount">Step 1 of 4</p>
     </div>
-    <p class="muted" style="margin:10px 0 0">
-      A cab takes up to 4 riders, 3 suitcases and 4 handbags. We group you
-      automatically with students going to the same place at one of your times.
-    </p>
-    <p style="margin:12px 0 0">
-      <button class="primary full" id="post-btn">Post trip</button>
-    </p>
+
+    <!-- 1. where -->
+    <div class="step" data-step="1">
+      <h2 class="ask">Where are you going?</h2>
+      <label for="dest">Destination</label>
+      <select id="dest"></select>
+      <label for="dir">Direction</label>
+      <select id="dir">
+        <option value="from_campus">Leaving campus</option>
+        <option value="to_campus">Coming back to campus</option>
+      </select>
+    </div>
+
+    <!-- 2. when -->
+    <div class="step" data-step="2" hidden>
+      <h2 class="ask">When could you leave?</h2>
+      <p class="muted" style="margin:0 0 10px">
+        Give every time that works for you. More times means a better chance of
+        being grouped.
+      </p>
+      <div id="slot-list"></div>
+      <button class="small" id="add-slot" type="button">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        Add another time
+      </button>
+    </div>
+
+    <!-- 3. luggage -->
+    <div class="step" data-step="3" hidden>
+      <h2 class="ask">What are you carrying?</h2>
+      <p class="muted" style="margin:0 0 10px">
+        One cab holds 3 suitcases and 4 handbags between everyone.
+      </p>
+      <div class="counter">
+        <span class="what"><strong>Suitcases</strong><span class="muted">Large, go in the boot</span></span>
+        <span class="pm">
+          <button type="button" class="step-down" data-less="cases" aria-label="One suitcase fewer">&minus;</button>
+          <output id="cases-out" aria-live="polite">0</output>
+          <button type="button" class="step-up" data-more="cases" aria-label="One suitcase more">+</button>
+        </span>
+      </div>
+      <div class="counter">
+        <span class="what"><strong>Handbags</strong><span class="muted">Small, on your lap</span></span>
+        <span class="pm">
+          <button type="button" class="step-down" data-less="bags" aria-label="One handbag fewer">&minus;</button>
+          <output id="bags-out" aria-live="polite">0</output>
+          <button type="button" class="step-up" data-more="bags" aria-label="One handbag more">+</button>
+        </span>
+      </div>
+      <input id="cases" type="hidden" value="0">
+      <input id="bags" type="hidden" value="0">
+    </div>
+
+    <!-- 4. review -->
+    <div class="step" data-step="4" hidden>
+      <h2 class="ask">Ready to post?</h2>
+      <dl class="review" id="review"></dl>
+      <p class="muted" style="margin:10px 0 0">
+        We group you automatically with students going to the same place at one
+        of your times. Nobody picks their co-riders.
+      </p>
+    </div>
+
+    <div class="nav">
+      <button id="back-btn" type="button" hidden>Back</button>
+      <button class="primary" id="next-btn" type="button">Next</button>
+      <button class="primary" id="post-btn" hidden>Post trip</button>
+    </div>
   </section>
 
   <!-- my trips -->
@@ -385,9 +455,71 @@ async function loadPlaces(){
   if (!$('#slot-list').children.length) addSlot(localInput(new Date(Date.now() + 3*3600*1000)));
 }
 
+/* ---- the four steps ----------------------------------------------------- */
+let step = 1;
+const LAST = 4;
+
+function showStep(n){
+  step = Math.min(LAST, Math.max(1, n));
+  document.querySelectorAll('.step').forEach(el =>
+    el.hidden = +el.dataset.step !== step);
+  [...$('#dots').children].forEach((d, i) => {
+    d.classList.toggle('done', i + 1 < step);
+    if (i + 1 === step) d.setAttribute('aria-current', 'step');
+    else d.removeAttribute('aria-current');
+  });
+  $('#stepcount').textContent = `Step ${step} of ${LAST}`;
+  $('#back-btn').hidden = step === 1;
+  $('#next-btn').hidden = step === LAST;
+  $('#post-btn').hidden = step !== LAST;
+  if (step === LAST) fillReview();
+  // move focus to the new question so a screen reader announces it
+  const heading = document.querySelector(`.step[data-step="${step}"] .ask`);
+  if (heading){ heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+}
+
+function slotTimes(){
+  return [...document.querySelectorAll('#slot-list input')]
+    .map(i => i.value ? new Date(i.value).getTime()/1000 : null)
+    .filter(Boolean);
+}
+
+function stepComplete(n){
+  if (n === 1) return !!$('#dest').value;
+  if (n === 2){
+    const times = slotTimes();
+    if (!times.length) return 'Add at least one time you could leave';
+    if (times.every(t => t <= Date.now()/1000))
+      return 'Those times have already passed';
+    return true;
+  }
+  return true;                 // luggage defaults to none, which is valid
+}
+
+function fillReview(){
+  const place = places.find(p => p.id === $('#dest').value);
+  const times = slotTimes();
+  $('#review').innerHTML = `
+    <dt>Going to</dt><dd>${esc(place ? place.name : $('#dest').value)}</dd>
+    <dt>Direction</dt><dd>${$('#dir').value === 'to_campus' ? 'Back to campus' : 'Leaving campus'}</dd>
+    <dt>${times.length === 1 ? 'Time' : 'Times'}</dt>
+      <dd>${times.map(t => esc(fmt(t))).join('<br>')}</dd>
+    <dt>Luggage</dt><dd>${+$('#cases').value} suitcase${+$('#cases').value === 1 ? '' : 's'},
+      ${+$('#bags').value} handbag${+$('#bags').value === 1 ? '' : 's'}</dd>`;
+}
+
+const LIMIT = {cases: 3, bags: 4};
+function bump(which, by){
+  const field = $('#' + which);
+  const next = Math.min(LIMIT[which], Math.max(0, +field.value + by));
+  field.value = next;
+  $('#' + which + '-out').textContent = next;
+  document.querySelector(`[data-less="${which}"]`).disabled = next === 0;
+  document.querySelector(`[data-more="${which}"]`).disabled = next === LIMIT[which];
+}
+
 async function postTrip(){
-  const slots = [...document.querySelectorAll('#slot-list input')]
-    .map(i => i.value ? new Date(i.value).getTime()/1000 : null).filter(Boolean);
+  const slots = slotTimes();
   if (!slots.length){ say('Add at least one time you could leave','bad'); return; }
   const cases = $('#cases').value, bags = $('#bags').value;
   if (cases === '' || bags === ''){ say('Say how many suitcases and handbags you carry','bad'); return; }
@@ -396,6 +528,7 @@ async function postTrip(){
       destination:$('#dest').value, direction:$('#dir').value, slots,
       suitcases:+cases, handbags:+bags});
     say(out.state === 'grouped' ? 'Trip posted — you are in a group already' : 'Trip posted — waiting for a group', 'good');
+    showStep(1);
     await refresh();
   }catch(e){ if (e.message !== 'signed out') say(e.message,'bad'); }
 }
@@ -477,6 +610,19 @@ async function act(id, what, done){
 /* ---- wiring ------------------------------------------------------------- */
 $('#signout').addEventListener('click', signOut);
 $('#post-btn').addEventListener('click', postTrip);
+$('#next-btn').addEventListener('click', () => {
+  const ok = stepComplete(step);
+  if (ok !== true){ say(ok, 'bad'); return; }
+  say('');
+  showStep(step + 1);
+});
+$('#back-btn').addEventListener('click', () => { say(''); showStep(step - 1); });
+document.querySelectorAll('[data-more]').forEach(b =>
+  b.addEventListener('click', () => bump(b.dataset.more, +1)));
+document.querySelectorAll('[data-less]').forEach(b =>
+  b.addEventListener('click', () => bump(b.dataset.less, -1)));
+bump('cases', 0); bump('bags', 0);          // set the disabled states
+showStep(1);
 $('#add-slot').addEventListener('click', () => {
   const inputs = document.querySelectorAll('#slot-list input');
   const last = inputs.length ? new Date(inputs[inputs.length-1].value) : new Date();

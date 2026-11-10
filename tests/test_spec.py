@@ -673,6 +673,143 @@ class T6_GroupFitsOneCab(unittest.TestCase):
             [Req(1, "kudasan", "from_campus", [SLOT], handbags=4, suitcases=3)]))
 
 
+class T18_VehicleAndPeopleTravelling(unittest.TestCase):
+    """T18 (#57): a rider says which vehicle - cab or auto - and how many
+    people travel on the request (a friend already coming takes a seat).
+    Requests share only the same vehicle, and a group's people, not its
+    requests, never exceed that vehicle's seats."""
+
+    def post(self, s, email, party=1, vehicle="cab", suitcases=0, handbags=0,
+             slots=(SLOT,)):
+        return s.post_request(email, "kudasan", "from_campus", list(slots),
+                              handbags, suitcases, party=party,
+                              vehicle=vehicle)
+
+    def test_the_defaults_are_one_person_in_a_cab(self):
+        s = fresh(A)
+        v = s.view(A, post(s, A))
+        self.assertEqual((v["party"], v["vehicle"]), (1, "cab"))
+
+    def test_a_cab_and_an_auto_are_never_grouped(self):
+        s = fresh(A, B)
+        a = self.post(s, A, vehicle="cab")
+        b = self.post(s, B, vehicle="auto")
+        self.assertEqual(s.view(A, a)["state"], "waiting")
+        self.assertEqual(s.view(B, b)["state"], "waiting")
+
+    def test_two_autos_share(self):
+        s = fresh(A, B)
+        a = self.post(s, A, vehicle="auto")
+        self.post(s, B, vehicle="auto")
+        self.assertEqual(s.view(A, a)["state"], "grouped")
+
+    def test_seats_count_people_not_requests(self):
+        s = fresh(A, B, C)
+        a = self.post(s, A, party=2)
+        self.post(s, B, party=2)            # 2 + 2 = 4 people: one full cab
+        g = s.view(A, a)["group"]
+        self.assertEqual(g["riders"], 4)
+        c = self.post(s, C)                 # a fifth person does not fit
+        self.assertEqual(s.view(C, c)["state"], "waiting")
+
+    def test_a_party_too_big_to_share_with_is_never_grouped_over(self):
+        s = fresh(A, B)
+        a = self.post(s, A, party=3)        # 3 of 4 cab seats
+        b = self.post(s, B, party=2)        # 3 + 2 > 4
+        self.assertEqual(s.view(A, a)["state"], "waiting")
+        self.assertEqual(s.view(B, b)["state"], "waiting")
+
+    def test_an_auto_takes_three_people_and_one_suitcase(self):
+        s = fresh(A, B, C)
+        a = self.post(s, A, vehicle="auto", party=2)
+        self.post(s, B, vehicle="auto")     # 3 people: full
+        c = self.post(s, C, vehicle="auto")
+        self.assertEqual(s.view(A, a)["group"]["riders"], 3)
+        self.assertEqual(s.view(C, c)["state"], "waiting")
+        s2 = fresh(A, B)
+        x = self.post(s2, A, vehicle="auto", suitcases=1)
+        self.post(s2, B, vehicle="auto", suitcases=1)   # 2 > 1 suitcase
+        self.assertEqual(s2.view(A, x)["state"], "waiting")
+
+    def test_bad_values_are_refused(self):
+        s = fresh(A)
+        for kw in (dict(party=0), dict(party=4), dict(party=2.5),
+                   dict(party=True), dict(party="two"),
+                   dict(vehicle="auto", party=3), dict(vehicle="bike"),
+                   dict(vehicle="auto", suitcases=2),
+                   dict(vehicle="auto", handbags=4)):
+            with self.subTest(**kw):
+                with self.assertRaises(Error):
+                    self.post(s, A, **kw)
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_open_times_count_people_and_match_the_vehicle(self):
+        s = fresh(A, B, C)
+        self.post(s, A, party=2)
+        self.assertEqual(
+            [o["seats_left"] for o in s.open_slots(B, "kudasan", "from_campus",
+                                                   0, 0, party=1)], [1])
+        self.assertEqual(s.open_slots(B, "kudasan", "from_campus", 0, 0,
+                                      party=3), [])       # 2 + 3 > 4 seats
+        self.assertEqual(s.open_slots(B, "kudasan", "from_campus", 0, 0,
+                                      vehicle="auto"), [])
+
+    def test_joining_carries_party_and_vehicle(self):
+        s = fresh(A, B)
+        self.post(s, A, vehicle="auto")
+        b = s.join_time(B, "kudasan", "from_campus", SLOT, 0, 0,
+                        party=2, vehicle="auto")
+        v = s.view(B, b)
+        self.assertEqual((v["state"], v["party"], v["vehicle"]),
+                         ("grouped", 2, "auto"))
+        self.assertEqual(v["group"]["riders"], 3)
+
+    def test_http_and_the_vehicles_endpoint(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        code, text = server.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0, "party": 2, "vehicle": "auto"}, a)
+        self.assertEqual(code, 201, text)
+        v = json.loads(text)
+        self.assertEqual((v["party"], v["vehicle"]), (2, "auto"))
+        cfg = json.loads(server.call("GET", "/vehicles")[1])
+        self.assertEqual(cfg["vehicles"]["cab"],
+                         {"seats": 4, "suitcases": 3, "handbags": 4})
+        self.assertEqual(cfg["vehicles"]["auto"],
+                         {"seats": 3, "suitcases": 1, "handbags": 3})
+
+    def test_an_existing_database_gains_party_and_vehicle(self):
+        """The live database already has trips. They must keep working and
+        read as one person in a cab, with no manual migration."""
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "email TEXT NOT NULL, destination TEXT NOT NULL, "
+                    "direction TEXT NOT NULL, handbags INTEGER NOT NULL, "
+                    "suitcases INTEGER NOT NULL, state TEXT NOT NULL DEFAULT "
+                    "'waiting', cab_id INTEGER, accepted INTEGER NOT NULL "
+                    "DEFAULT 0, created REAL NOT NULL)")
+        old.execute("INSERT INTO requests(email,destination,direction,handbags,"
+                    "suitcases,created) VALUES(?,'kudasan','from_campus',0,0,?)",
+                    (A, NOW))
+        old.commit(); old.close()
+        s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(s.db.close)
+        s.sign_in("t", lambda t: claims(A))
+        v = s.view(A, 1)
+        self.assertEqual((v["party"], v["vehicle"]), (1, "cab"))
+
+    def test_the_page_asks_for_vehicle_and_people(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-vehicle="auto"', page)
+        self.assertIn('data-more="party"', page)
+        self.assertIn("party: draft.party", page)
+
+
 class T7_HighCredibilityTogether(unittest.TestCase):
     def check(self, order):
         s = fresh(A, B, C, D, E)

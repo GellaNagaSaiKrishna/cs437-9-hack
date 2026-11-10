@@ -128,6 +128,7 @@ needs DNS records (one-time setup):
 | :--- | :--- |
 | **Travel Posting** | Users publish intended destination, departure date, and flexible time window. |
 | **Ride Matching** | The system groups riders itself. You may join a *time* someone is already going, shown only as counts; nobody ever picks a person — see `SPEC.md` T4. |
+| **Vehicle & People** | Choose cab or auto and say how many are travelling with you; seats count people, and cabs and autos are never mixed — see `SPEC.md` T18. |
 | **Group Chat** | Members of one cab can message each other, shown only by a random relay handle — see `SPEC.md` T16 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
 | **Credibility** | Starts at 100. A late cancel costs 10, not turning up costs 25, a completed ride earns 2 back; it decides who rides together — see `SPEC.md` T7, T8, T11, T17 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
 | **Coordination Hub** | Names and masked contacts appear only when everyone in the group has accepted and departure is 15 minutes away — see `SPEC.md` T9, T10. |

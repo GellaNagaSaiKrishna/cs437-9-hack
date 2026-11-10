@@ -315,8 +315,21 @@ dialog::backdrop{background:var(--scrim)}
 
     <!-- 2 -->
     <div class="step" data-step="2" hidden>
-      <h2 class="q" tabindex="-1">What are you carrying?</h2>
+      <h2 class="q" tabindex="-1">How are you travelling?</h2>
+      <div class="seg" role="group" aria-label="Vehicle">
+        <button type="button" data-vehicle="cab" aria-pressed="true">Cab</button>
+        <button type="button" data-vehicle="auto" aria-pressed="false">Auto</button>
+      </div>
       <ul class="list">
+        <li><div class="row ico">
+          <span class="glyph"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.5A5 5 0 0 1 21 20"/></svg></span>
+          <span class="grow"><span class="t">People travelling</span><span class="s">You, plus anyone already coming with you</span></span>
+          <span class="count" id="party-out" aria-live="polite">1</span>
+          <span class="stepper">
+            <button type="button" data-less="party" aria-label="One person fewer">&minus;</button>
+            <button type="button" data-more="party" aria-label="One person more">+</button>
+          </span>
+        </div></li>
         <li><div class="row ico">
           <span class="glyph"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 8h12v12H6z"/><path d="M9 8V5h6v3M9 20v1M15 20v1"/></svg></span>
           <span class="grow"><span class="t">Suitcases</span><span class="s">Go in the boot</span></span>
@@ -336,7 +349,7 @@ dialog::backdrop{background:var(--scrim)}
           </span>
         </div></li>
       </ul>
-      <p class="ftr">A cab holds 4 riders, 3 suitcases and 4 handbags between everyone.</p>
+      <p class="ftr" id="cap-note">A cab holds 4 people, 3 suitcases and 4 handbags between everyone.</p>
     </div>
 
     <!-- 3 -->
@@ -420,7 +433,11 @@ const KEY = 'cabshare.session', THEME = 'cabshare.theme';
 let session = null, config = {}, places = [], trips = [], me = null;
 let step = 1, tab = 'find';
 const LAST = 4;
-const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0};
+const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0,
+               party: 1, vehicle: 'cab'};
+// what each vehicle holds; replaced by GET /vehicles, the matcher's own rule
+let VEHICLES = {cab: {seats: 4, suitcases: 3, handbags: 4},
+                auto: {seats: 3, suitcases: 1, handbags: 3}};
 
 /* storage that never breaks the page */
 const store = {
@@ -557,12 +574,27 @@ function renderPlaces(){
 }
 
 /* ---- step 2: luggage ------------------------------------------------------ */
-const LIMIT = {cases: 3, bags: 4};
+// a party leaves at least one seat to share (T18)
+function limits(){
+  const v = VEHICLES[draft.vehicle];
+  return {party: v.seats - 1, cases: v.suitcases, bags: v.handbags};
+}
+const FLOOR = {party: 1, cases: 0, bags: 0};
 function bump(which, by){
-  draft[which] = Math.min(LIMIT[which], Math.max(0, draft[which] + by));
+  const most = limits()[which];
+  draft[which] = Math.min(most, Math.max(FLOOR[which], draft[which] + by));
   $(`#${which}-out`).textContent = draft[which];
-  document.querySelector(`[data-less="${which}"]`).disabled = draft[which] === 0;
-  document.querySelector(`[data-more="${which}"]`).disabled = draft[which] === LIMIT[which];
+  document.querySelector(`[data-less="${which}"]`).disabled = draft[which] === FLOOR[which];
+  document.querySelector(`[data-more="${which}"]`).disabled = draft[which] === most;
+}
+const vehicleName = (v) => v === 'auto' ? 'Auto' : 'Cab';
+function setVehicle(v){
+  draft.vehicle = v;
+  $$('[data-vehicle]').forEach(b => b.setAttribute('aria-pressed', b.dataset.vehicle === v));
+  bump('party', 0); bump('cases', 0); bump('bags', 0);   // clamp to the new vehicle
+  const c = VEHICLES[v];
+  $('#cap-note').textContent = `${vehicleName(v)}: up to ${plural(c.seats, 'person', 'people')}, ` +
+    `${plural(c.suitcases, 'suitcase')} and ${plural(c.handbags, 'handbag')} between everyone.`;
 }
 
 /* ---- step 3: open times --------------------------------------------------- */
@@ -571,7 +603,8 @@ async function loadOpen(){
   $('#open').innerHTML = `<li><div class="row"><span class="grow s">Looking for rides…</span></div></li>`;
   $('#days').innerHTML = '';
   const qs = new URLSearchParams({destination: draft.destination, direction: draft.direction,
-                                  suitcases: draft.cases, handbags: draft.bags});
+                                  suitcases: draft.cases, handbags: draft.bags,
+                                  party: draft.party, vehicle: draft.vehicle});
   try { open = (await call('GET', '/open-slots?' + qs)).slots; }
   catch (e){ open = []; if (e.message !== 'signed out') say(e.message, 'bad'); }
   if (day && !open.some(o => dayKey(o.departure) === day)) day = '';
@@ -608,7 +641,8 @@ async function joinTime(departure, btn){
     // /join checks the time is still open and joins in one step, so a stale
     // list can't leave you alone at a time while saying you joined someone
     const out = await call('POST', '/join', {destination: draft.destination,
-      direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags});
+      direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags,
+      party: draft.party, vehicle: draft.vehicle});
     say(out.state === 'grouped' ? `You’re in the ${timeOf(departure)} ride` : 'Posted for that time', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){
@@ -651,6 +685,7 @@ function renderSummary(){
   $('#summary').innerHTML = [
     ['Going to', esc(placeName(draft.destination))],
     ['Direction', dirName(draft.direction)],
+    ['Travelling', esc(vehicleName(draft.vehicle) + ' · ' + plural(draft.party, 'person', 'people'))],
     ['Times', n ? plural(n, 'time') : 'None yet'],
     ['Luggage', `${plural(draft.cases, 'suitcase')}, ${plural(draft.bags, 'handbag')}`]
   ].map(([k, v]) => `<li><div class="row"><span class="grow">${k}</span><span class="end">${v}</span></div></li>`).join('');
@@ -662,7 +697,8 @@ async function postTrip(){
   $('#primary').disabled = true;
   try{
     const out = await call('POST', '/requests', {destination: draft.destination,
-      direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags});
+      direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags,
+      party: draft.party, vehicle: draft.vehicle});
     say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
@@ -670,8 +706,8 @@ async function postTrip(){
 }
 function resetDraft(){
   draft.destination = null; draft.direction = 'from_campus';
-  draft.cases = 0; draft.bags = 0; times = []; day = '';
-  bump('cases', 0); bump('bags', 0);
+  draft.cases = 0; draft.bags = 0; draft.party = 1; times = []; day = '';
+  setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
   renderPlaces(); showStep(1, false);
 }
@@ -697,7 +733,8 @@ function renderTrip(t){
     : `<span class="pill good">${svg('check')}Grouped</span>`;
   const head = `<li><div class="trip-top">
       <span class="grow"><span class="t">${esc(placeName(t.destination))}</span>
-        <span class="s">${esc(dirName(t.direction))}</span></span>${status}</div></li>`;
+        <span class="s">${esc(dirName(t.direction) + ' · ' + vehicleName(t.vehicle) +
+          (t.party > 1 ? ' · ' + plural(t.party, 'person', 'people') : ''))}</span></span>${status}</div></li>`;
   const NOTICE = {
     partner_left: 'The person you were riding with cancelled. You’re back to waiting — anyone who joins one of your times will be grouped with you.',
     displaced: 'A more reliable rider took your seat. You’re back to waiting for your times.',
@@ -719,7 +756,7 @@ function renderTrip(t){
     rows += `
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(g.departure))}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(g.riders, 'rider')}</span></span></div></li>
-      <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">in the cab altogether</span></span></div></li>` +
+      <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">${esc('in the ' + vehicleName(g.vehicle).toLowerCase() + ' altogether')}</span></span></div></li>` +
       (g.departed ? afterRide(t) : beforeRide(t));
   }
   const thread = t.state === 'grouped' ? `
@@ -936,6 +973,8 @@ function applyTheme(choice){
 async function loadPlaces(){
   if (places.length) return;
   places = (await call('GET', '/places')).places;
+  try { VEHICLES = (await call('GET', '/vehicles')).vehicles; setVehicle(draft.vehicle); }
+  catch (_) { /* keep the defaults above */ }
   renderPlaces();
 }
 async function refresh(){
@@ -960,6 +999,7 @@ $$('[data-dir]').forEach(b => b.addEventListener('click', () => {
   draft.direction = b.dataset.dir;
   $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
 }));
+$$('[data-vehicle]').forEach(b => b.addEventListener('click', () => setVehicle(b.dataset.vehicle)));
 $$('[data-more]').forEach(b => b.addEventListener('click', () => bump(b.dataset.more, +1)));
 $$('[data-less]').forEach(b => b.addEventListener('click', () => bump(b.dataset.less, -1)));
 $('#me-btn').addEventListener('click', () => $('#sheet').showModal());
@@ -968,7 +1008,7 @@ $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) $('
 $('#signout').addEventListener('click', signOut);
 $$('[data-theme-set]').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.themeSet)));
 addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 40), {passive: true});
-bump('cases', 0); bump('bags', 0);
+setVehicle('cab');
 applyTheme(store.get(THEME) || 'auto');
 showStep(1, false);
 

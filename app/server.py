@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if __package__ in (None, ""):         # `python app/server.py` from the repo root
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from app import places                 # noqa: E402
+from app import matching, places       # noqa: E402
 from app.auth import AuthError         # noqa: E402
 from app.store import Error, NotYours, Store   # noqa: E402
 
@@ -147,6 +147,11 @@ def make_handler(store, verifier=None):
                     return 200, {
                         "google_client_id": os.environ.get("GOOGLE_CLIENT_ID", "")}
 
+                if method == "GET" and parts == ["vehicles"]:
+                    # what each vehicle holds, so the page's limits come from
+                    # the same rule the matcher uses (T18)
+                    return 200, {"vehicles": matching.VEHICLES}
+
                 if method == "GET" and parts == ["places"]:
                     return 200, {"places": [
                         {"id": p, "name": n,
@@ -164,7 +169,8 @@ def make_handler(store, verifier=None):
                     rid = store.join_time(
                         self._who(), b.get("destination"),
                         b.get("direction", "from_campus"), b.get("departure"),
-                        b.get("handbags", 0), b.get("suitcases", 0))
+                        b.get("handbags", 0), b.get("suitcases", 0),
+                        b.get("party", 1), b.get("vehicle", "cab"))
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["open-slots"]:
@@ -174,7 +180,8 @@ def make_handler(store, verifier=None):
                     return 200, {"slots": store.open_slots(
                         self._who(), get("destination"),
                         get("direction", "from_campus"),
-                        get("handbags", 0), get("suitcases", 0))}
+                        get("handbags", 0), get("suitcases", 0),
+                        get("party", 1), get("vehicle", "cab"))}
 
                 if method == "POST" and parts == ["signout"]:
                     self._who()
@@ -193,7 +200,8 @@ def make_handler(store, verifier=None):
                         rid = store.post_request(
                             who, b.get("destination"),
                             b.get("direction", "from_campus"), b.get("slots"),
-                            b.get("handbags"), b.get("suitcases"))
+                            b.get("handbags"), b.get("suitcases"),
+                            b.get("party", 1), b.get("vehicle", "cab"))
                         return 201, store.view(who, rid)
 
                 if len(parts) in (2, 3) and parts[0] == "requests" \

@@ -626,6 +626,36 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.box["t"] = SLOT + s.SETTLE_AFTER + 60
         return s.settle(s._row(rid)["cab_id"])
 
+    def test_an_existing_database_gains_the_new_columns(self):
+        """The live database predates `rode` and `settled`; without adding
+        them, the first confirm or settle after deploy would fail."""
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE cabs (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "destination TEXT NOT NULL, direction TEXT NOT NULL, "
+                    "departure REAL NOT NULL)")
+        old.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "email TEXT NOT NULL, destination TEXT NOT NULL, "
+                    "direction TEXT NOT NULL, handbags INTEGER NOT NULL, "
+                    "suitcases INTEGER NOT NULL, state TEXT NOT NULL DEFAULT "
+                    "'waiting', cab_id INTEGER, accepted INTEGER NOT NULL "
+                    "DEFAULT 0, created REAL NOT NULL)")
+        old.commit(); old.close()
+        box = {"t": NOW}
+        s = Store("sqlite://" + path, clock=lambda: box["t"])
+        s.box = box
+        for e in (A, B):
+            s.sign_in("t", lambda t, e=e: claims(e))
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 60
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        self.assertEqual(s.settle(s._row(a)["cab_id"]), "settled")
+        self.assertEqual(s.score(B), credibility.START - 25)
+
     def test_nothing_before_the_cab_leaves(self):
         s, a, _ = self.grouped()
         with self.assertRaises(Error):

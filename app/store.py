@@ -49,6 +49,10 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        self.db.add_column_if_missing("requests", "rode",
+                                      "INTEGER NOT NULL DEFAULT 0")
+        self.db.add_column_if_missing("cabs", "settled",
+                                      "INTEGER NOT NULL DEFAULT 0")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):

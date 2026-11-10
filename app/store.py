@@ -5,9 +5,8 @@ before" is derived from the server's own clock - never from anything a client
 sends. Tests inject a fake `clock` instead, so they stay deterministic.
 
 A raw phone number is stored (we need something to mask) but never leaves this
-module un-masked - see `mask_contact` and SPEC T10.
+module un-masked - see `new_handle` and SPEC T10.
 """
-import hashlib
 import math
 import secrets
 import time
@@ -30,10 +29,17 @@ class NotYours(Error):
     """Acting on someone else's request (SPEC T12)."""
 
 
-def mask_contact(email):
-    """A per-app relay handle. Never the real number (SPEC T10)."""
-    digest = hashlib.sha256(email.encode()).hexdigest()
-    return f"relay-{digest[:8]}@share.iitgn"
+def new_handle():
+    """A fresh relay handle, drawn at random (SPEC T10).
+
+    It must not be derived from the email. A hash of the address looks masked
+    but is not: IITGN addresses follow a predictable shape, so an attacker
+    hashes guesses until one matches and the partner is named. That is a
+    guessing attack against a short, public-format input, and no amount of
+    hashing fixes it - so the handle carries no information about the account
+    at all and is stored instead of recomputed.
+    """
+    return f"relay-{secrets.token_hex(5)}@share.iitgn"
 
 
 class Store:
@@ -46,6 +52,7 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("users", "handle", "TEXT")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -60,8 +67,10 @@ class Store:
                                 (name, email))
             else:
                 self.db.execute(
-                    "INSERT INTO users(email,name,phone,score) VALUES(?,?,?,?)",
-                    (email, name, "0000000000", credibility.START))
+                    "INSERT INTO users(email,name,phone,score,handle) "
+                    "VALUES(?,?,?,?,?)",
+                    (email, name, "0000000000", credibility.START,
+                     new_handle()))
             self.db.commit()
         return email
 
@@ -70,6 +79,18 @@ class Store:
         if row is None:
             raise Error("no session: sign in with a verified IITGN account")
         return row
+
+    def _handle(self, email):
+        """This account's relay handle, minting one if the row predates it."""
+        row = self._user(email)
+        handle = row["handle"] if "handle" in row.keys() else None
+        if not handle:
+            handle = new_handle()
+            with self.lock:
+                self.db.execute("UPDATE users SET handle=? WHERE email=?",
+                                (handle, email))
+                self.db.commit()
+        return handle
 
     def profile(self, email):
         u = self._user(email)
@@ -449,7 +470,7 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": mask_contact(r["email"])})
+                        {"name": u["name"], "contact": self._handle(r["email"])})
         out["group"] = group
         return out
 

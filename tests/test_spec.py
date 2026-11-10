@@ -673,6 +673,48 @@ class T6_GroupFitsOneCab(unittest.TestCase):
             [Req(1, "kudasan", "from_campus", [SLOT], handbags=4, suitcases=3)]))
 
 
+class T7_HighCredibilityTogether(unittest.TestCase):
+    def check(self, order):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 60)
+        ids = {e: post(s, e) for e in order}
+        group = s.group_of(ids[A])
+        self.assertEqual(sorted(group), sorted(ids[e] for e in (A, B, C, D)))
+        self.assertNotIn(ids[E], group)
+
+    def test_low_score_posted_first(self):
+        self.check((E, A, B, C, D))
+
+    def test_low_score_posted_last(self):
+        self.check((A, B, C, D, E))
+
+    def test_freed_seat_goes_to_the_most_credible_waiting_rider(self):
+        """`by_credibility` is what orders candidates for a freed seat, but the
+        checks above pass even with it sorted backwards: riders are placed one
+        at a time as they post, a full cab is never re-sorted, and displacement
+        goes through `weakest()` instead.
+
+        It only decides anything when two waiting riders compete for one seat.
+        Getting two riders to *wait* takes luggage: three suitcases each means
+        they cannot share a cab with one another (6 > MAX_SUITCASES) while
+        either one still fits beside the empty-handed four (T7)."""
+        s = fresh(A, B, C, D, E, F)
+        for e in (A, B, C, D):                  # T21: the start is no longer 100
+            set_score(s, e, 100)
+        ids = {e: post(s, e) for e in (A, B, C, D)}       # four 100s, no bags
+        set_score(s, E, 50)
+        set_score(s, F, 90)
+        ids[E] = post(s, E, suitcases=matching.MAX_SUITCASES)
+        ids[F] = post(s, F, suitcases=matching.MAX_SUITCASES)
+        self.assertIsNone(s.group_of(ids[E]), "E should be waiting, not paired")
+        self.assertIsNone(s.group_of(ids[F]), "F should be waiting, not paired")
+
+        s.cancel(D, ids[D])                               # frees one seat
+        group = s.group_of(ids[A])
+        self.assertIn(ids[F], group, "the 90 should take the freed seat")
+        self.assertNotIn(ids[E], group, "the 50 should still be waiting")
+
+
 class T23_ClearPastTripsAndConfirmCancel(unittest.TestCase):
     """T23 (asked for by the SeshX testers): My trips kept every past ride and
     every unmatched request for ever, and one tap on Cancel cancelled at once.
@@ -746,48 +788,6 @@ class T23_ClearPastTripsAndConfirmCancel(unittest.TestCase):
         # a confirm on every cancel, not only behind the late-cancel check
         self.assertRegex(handler, r"if \(!confirm\(")
         self.assertNotRegex(handler, r"b\.dataset\.late && !confirm")
-
-
-class T7_HighCredibilityTogether(unittest.TestCase):
-    def check(self, order):
-        s = fresh(A, B, C, D, E)
-        set_score(s, E, 60)
-        ids = {e: post(s, e) for e in order}
-        group = s.group_of(ids[A])
-        self.assertEqual(sorted(group), sorted(ids[e] for e in (A, B, C, D)))
-        self.assertNotIn(ids[E], group)
-
-    def test_low_score_posted_first(self):
-        self.check((E, A, B, C, D))
-
-    def test_low_score_posted_last(self):
-        self.check((A, B, C, D, E))
-
-    def test_freed_seat_goes_to_the_most_credible_waiting_rider(self):
-        """`by_credibility` is what orders candidates for a freed seat, but the
-        checks above pass even with it sorted backwards: riders are placed one
-        at a time as they post, a full cab is never re-sorted, and displacement
-        goes through `weakest()` instead.
-
-        It only decides anything when two waiting riders compete for one seat.
-        Getting two riders to *wait* takes luggage: three suitcases each means
-        they cannot share a cab with one another (6 > MAX_SUITCASES) while
-        either one still fits beside the empty-handed four (T7)."""
-        s = fresh(A, B, C, D, E, F)
-        for e in (A, B, C, D):                  # T21: the start is no longer 100
-            set_score(s, e, 100)
-        ids = {e: post(s, e) for e in (A, B, C, D)}       # four 100s, no bags
-        set_score(s, E, 50)
-        set_score(s, F, 90)
-        ids[E] = post(s, E, suitcases=matching.MAX_SUITCASES)
-        ids[F] = post(s, F, suitcases=matching.MAX_SUITCASES)
-        self.assertIsNone(s.group_of(ids[E]), "E should be waiting, not paired")
-        self.assertIsNone(s.group_of(ids[F]), "F should be waiting, not paired")
-
-        s.cancel(D, ids[D])                               # frees one seat
-        group = s.group_of(ids[A])
-        self.assertIn(ids[F], group, "the 90 should take the freed seat")
-        self.assertNotIn(ids[E], group, "the 50 should still be waiting")
 
 
 class T8_RearrangeUntilReveal(unittest.TestCase):
@@ -1720,7 +1720,6 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         self.assertEqual(sorted(emails), [A, B])
 
 
-
 class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
     """T4-T6 asked of one object. `Trip.refusal` is the single answer to
     "can this request take a seat here?", used by placing, joining and
@@ -1769,7 +1768,6 @@ class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
             s.trip(999)
 
 
-
 class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
     """T5 backed by the database: even a write that skips the code's checks
     cannot give one student two seats in one cab."""
@@ -1811,7 +1809,6 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
             s = Store("sqlite://" + path)           # warns, does not crash
         self.assertEqual(count(s, "requests"), 2)
         self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
-
 
 
 class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
@@ -2002,7 +1999,6 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
 
 
-
 class T19_EstimatedFareAndShare(unittest.TestCase):
     def test_split_adds_up_and_differs_by_at_most_a_rupee(self):
         from app import fares
@@ -2130,7 +2126,6 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
-
 class T18_GpsCheckInAtThePickup(unittest.TestCase):
     def setUp(self):
         from app import checkin
@@ -2238,7 +2233,6 @@ class T18_GpsCheckInAtThePickup(unittest.TestCase):
         self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
 
 
-
 class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
     def reqs(self, *scores):
         return [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
@@ -2334,7 +2328,6 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         at(s, SLOT, 15)
         s.regroup_due()
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
-
 
 
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):

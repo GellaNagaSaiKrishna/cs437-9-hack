@@ -237,9 +237,9 @@ def schema(db):
             direction TEXT NOT NULL,
             handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting',
+            cleared INTEGER NOT NULL DEFAULT 0,
             cab_id INTEGER, accepted INTEGER NOT NULL DEFAULT 0,
             rode INTEGER NOT NULL DEFAULT 0,
-            cleared INTEGER NOT NULL DEFAULT 0,
             created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS request_slots (
             request_id INTEGER NOT NULL, departure {real} NOT NULL,

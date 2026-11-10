@@ -2,7 +2,7 @@
 
 Python standard library only for the app and tests (`psycopg` is needed only when `DATABASE_URL` is Postgres).
 
-- Run:  `python app/server.py` (http://localhost:8000; `PORT`, `HOST`, `DATABASE_URL`, `GOOGLE_CLIENT_ID`). Sign-in is Google only; there is no dev sign-in (issue #14).
+- Run:  `python -m app.server` (http://localhost:8000; `PORT`, `HOST`, `DATABASE_URL`, `GOOGLE_CLIENT_ID`). Sign-in is Google only; there is no dev sign-in (issue #14).
 - Test: `python -m unittest discover -s tests -v`. On Windows `python3` is a Store stub, so use `python`.
 - Spec: `SPEC.md`, statements T1-T15 (adopted from `spec_10.md`). Each has a test class in `tests/test_spec.py` whose name starts with its ID (`T10_NeverRawPhone`).
 - Code: `app/store.py` requests, grouping, accept/cancel/reveal; `matching.py` cab limits and credibility order; `auth.py` Google sign-in (token `aud` = our client ID, verified email, `hd` = `iitgn.ac.in`); `credibility.py`; `places.py`; `db.py` (SQLite/Postgres); `server.py` + `index.html` web app.

@@ -315,6 +315,20 @@ fades, and nothing fades past the start.
   further long wait it reaches 70 and stops; a score of 90 is unchanged
   after a year; the history still adds up to the score.
 
+### T23 — Past trips can be cleared, and every cancel asks first
+A student can clear their finished trips from My trips: requests whose every
+time passed with nobody to share, and rides whose cab has left and been
+settled. A ride that has left but is not yet settled stays, so the rider can
+still confirm it or report a no-show (T17). Clearing never touches upcoming or
+waiting trips, another student's trips, the score, or its history. Every
+cancel asks for confirmation first, saying whether it is free or costs
+credibility (T11), so a stray tap never cancels a trip.
+- *Test:* after a settled ride and an expired request, clearing hides both and
+  they stay hidden; an unsettled ride is kept and can still be confirmed;
+  upcoming and waiting trips are kept; the score and its history are
+  unchanged and another student's past is untouched; `POST /history/clear`
+  needs a session; the page has a Clear button and confirms every cancel.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

@@ -186,6 +186,10 @@ def make_handler(store, verifier=None):
                     store.end_session(self._token())
                     return 200, {"signed_out": True}
 
+                if method == "POST" and parts == ["history", "clear"]:
+                    # tidy My trips: only this student's finished trips (T23)
+                    return 200, {"cleared": store.clear_history(self._who())}
+
                 if method == "GET" and parts == ["me"]:
                     return 200, store.profile(self._who())
 

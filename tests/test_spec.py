@@ -673,6 +673,81 @@ class T6_GroupFitsOneCab(unittest.TestCase):
             [Req(1, "kudasan", "from_campus", [SLOT], handbags=4, suitcases=3)]))
 
 
+class T23_ClearPastTripsAndConfirmCancel(unittest.TestCase):
+    """T23 (asked for by the SeshX testers): My trips kept every past ride and
+    every unmatched request for ever, and one tap on Cancel cancelled at once.
+    A student can clear their finished history, and every cancel asks first."""
+
+    def setUp(self):
+        self.s = fresh(A, B, C)
+
+    def past_ids(self, email):
+        return [x["request"] for x in self.s.my_trips(email)["past"]]
+
+    def ride(self, slot):
+        a = post(self.s, A, slots=(slot,))
+        b = post(self.s, B, slots=(slot,))
+        return a, b
+
+    def test_clearing_hides_finished_rides_and_expired_requests(self):
+        s = self.s
+        a, b = self.ride(SLOT)                       # a ride that settles
+        lone = post(s, A, slots=(SLOT + 2 * HOUR,))  # nobody joins: expires
+        s.box["t"] = SLOT + 5 * HOUR                 # both over; ride settled
+        self.assertEqual(sorted(self.past_ids(A)), sorted([a, lone]))
+        self.assertEqual(s.clear_history(A), 2)
+        self.assertEqual(self.past_ids(A), [])
+        self.assertEqual(self.past_ids(A), [])       # stays cleared on reload
+
+    def test_a_ride_still_to_settle_is_kept(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        s.box["t"] = SLOT + MIN                      # left, not yet settled
+        self.assertEqual(s.clear_history(A), 0)
+        self.assertEqual(self.past_ids(A), [a])      # can still confirm/report
+        s.confirm_ride(A, a)
+
+    def test_upcoming_and_waiting_trips_are_never_cleared(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        w = post(s, C, slots=(SLOT + HOUR,))
+        s.clear_history(A)
+        s.clear_history(C)
+        self.assertEqual([t["request"] for t in s.my_trips(A)["trips"]], [a])
+        self.assertEqual([r["request"] for r in s.my_trips(C)["requests"]], [w])
+
+    def test_only_your_own_history_and_never_your_score(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                               # late cancel: -10
+        score = s.score(A)
+        log = s.profile(A)["credibility"]["history"]
+        s.box["t"] = SLOT + 5 * HOUR
+        s.clear_history(A)
+        self.assertEqual(s.score(A), score)
+        self.assertEqual(s.profile(A)["credibility"]["history"], log)
+        self.assertNotEqual(self.past_ids(B), [])    # B's no-match is still B's
+
+    def test_http_needs_a_session(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        self.assertEqual(server.call("POST", "/history/clear", {})[0], 401)
+        code, text = server.call("POST", "/history/clear", {}, a)
+        self.assertEqual((code, json.loads(text)), (200, {"cleared": 0}))
+
+    def test_the_page_offers_clear_and_confirms_every_cancel(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn("data-clear-history", page)
+        self.assertIn("'/history/clear'", page)
+        handler = page[page.index("$$('#trips [data-cancel]')"):]
+        handler = handler[:handler.index("}));")]
+        # a confirm on every cancel, not only behind the late-cancel check
+        self.assertRegex(handler, r"if \(!confirm\(")
+        self.assertNotRegex(handler, r"b\.dataset\.late && !confirm")
+
+
 class T7_HighCredibilityTogether(unittest.TestCase):
     def check(self, order):
         s = fresh(A, B, C, D, E)

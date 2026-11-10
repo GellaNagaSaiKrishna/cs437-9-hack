@@ -252,7 +252,7 @@ twice, and nothing can be confirmed or reported before the cab leaves.
   is unchanged, one who was reported but never confirmed drops 25, one who
   confirmed and was not reported gains 2, and settling again changes nothing.
 
-### T18 — A rider says the vehicle and how many people are travelling
+### T22 — A rider says the vehicle and how many people are travelling
 A request names a vehicle, **cab** (up to 4 people, 3 suitcases, 4 handbags) or
 **auto** (up to 3 people, 1 suitcase, 3 handbags), and how many people travel
 on it, the poster included (default 1, so a rider with a friend says 2).

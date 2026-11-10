@@ -673,8 +673,8 @@ class T6_GroupFitsOneCab(unittest.TestCase):
             [Req(1, "kudasan", "from_campus", [SLOT], handbags=4, suitcases=3)]))
 
 
-class T18_VehicleAndPeopleTravelling(unittest.TestCase):
-    """T18 (#57): a rider says which vehicle - cab or auto - and how many
+class T22_VehicleAndPeopleTravelling(unittest.TestCase):
+    """T22 (#57): a rider says which vehicle - cab or auto - and how many
     people travel on the request (a friend already coming takes a seat).
     Requests share only the same vehicle, and a group's people, not its
     requests, never exceed that vehicle's seats."""

@@ -149,7 +149,7 @@ def make_handler(store, verifier=None):
 
                 if method == "GET" and parts == ["vehicles"]:
                     # what each vehicle holds, so the page's limits come from
-                    # the same rule the matcher uses (T18)
+                    # the same rule the matcher uses (T22)
                     return 200, {"vehicles": matching.VEHICLES}
 
                 if method == "GET" and parts == ["places"]:

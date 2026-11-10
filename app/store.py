@@ -35,7 +35,7 @@ def whole_number(value, what):
 
 
 def trip_shape(party, vehicle):
-    """Which vehicle, and how many people travel on this request (T18).
+    """Which vehicle, and how many people travel on this request (T22).
 
     The poster counts, so a rider with one friend says 2. A party must leave
     at least one seat, or there is nobody to share with."""
@@ -249,7 +249,7 @@ class Store:
     def post_request(self, email, destination, direction, slots,
                      handbags=None, suitcases=None, party=1, vehicle="cab"):
         """A trip with one or more departure slots (T2), its luggage (T3), its
-        vehicle and how many people travel on it (T18)."""
+        vehicle and how many people travel on it (T22)."""
         self._user(email)
         if destination == places.CAMPUS or destination not in places.PLACES:
             raise Error(f"unknown destination: {destination}")
@@ -804,7 +804,7 @@ class Store:
         everyone = all(r["accepted"] for r in rows)
         soon = self._fixed(cab["departure"])
         group = {"departure": cab["departure"],
-                 "riders": sum(r["party"] for r in rows),   # people (T18)
+                 "riders": sum(r["party"] for r in rows),   # people (T22)
                  "vehicle": row["vehicle"],
                  "handbags": sum(r["handbags"] for r in rows),
                  "suitcases": sum(r["suitcases"] for r in rows),
@@ -899,7 +899,7 @@ class Store:
         return {"trip": trip.id, "request": mine.id,
                 "destination": trip.destination, "direction": trip.direction,
                 "departure": trip.departure, "riders": riders,
-                "vehicle": trip.vehicle, "people": trip.riders,   # T18
+                "vehicle": trip.vehicle, "people": trip.riders,   # T22
                 "seats_left": trip.seats_left, "handbags": trip.handbags,
                 "suitcases": trip.suitcases, "accepted": mine.accepted,
                 "everyone_accepted": trip.everyone_accepted, "fixed": fixed,

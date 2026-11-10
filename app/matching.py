@@ -10,7 +10,7 @@ MAX_SEATS = 4
 MAX_SUITCASES = 3
 MAX_HANDBAGS = 4
 
-# What each vehicle holds (T6, T18). A request names one, and shares only
+# What each vehicle holds (T6, T22). A request names one, and shares only
 # with requests for the same vehicle. "cab" keeps the limits above, so a
 # request that says nothing behaves exactly as before.
 VEHICLES = {
@@ -50,7 +50,7 @@ def people(reqs):
 
 def fits(reqs):
     """Can these requests ride in one vehicle together? All must want the
-    same vehicle, and its seats count people, not requests (T18)."""
+    same vehicle, and its seats count people, not requests (T22)."""
     kinds = {r.vehicle for r in reqs}
     if len(kinds) > 1:
         return False

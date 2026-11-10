@@ -54,8 +54,8 @@ class Request:
     notice: Optional[str] = None
     created: float = 0.0
     score: float = 100.0              # the owner's credibility, for ordering (T7)
-    party: int = 1                    # people on this request, owner included (T18)
-    vehicle: str = "cab"              # cab | auto (T18)
+    party: int = 1                    # people on this request, owner included (T22)
+    vehicle: str = "cab"              # cab | auto (T22)
 
     @property
     def is_live(self):
@@ -82,13 +82,13 @@ class Trip:
 
     @property
     def vehicle(self):
-        """Every member asked for the same vehicle (T18); an empty trip has
+        """Every member asked for the same vehicle (T22); an empty trip has
         none yet."""
         return self.members[0].vehicle if self.members else None
 
     @property
     def riders(self):
-        """People aboard, not requests: a rider with a friend is two (T18)."""
+        """People aboard, not requests: a rider with a friend is two (T22)."""
         return matching.people(self.members)
 
     @property

@@ -10,7 +10,6 @@ import json
 import mimetypes
 import os
 import pathlib
-import threading
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -140,6 +139,11 @@ def make_handler(store, verifier=None):
             return email
 
         def _route(self, method):
+            # On Azure App Service (which always sets WEBSITE_HOSTNAME) the
+            # app may be started without main(), so the first request starts
+            # the road-distance lookup instead. Once; never in tests.
+            if os.environ.get("WEBSITE_HOSTNAME"):
+                store.start_route_lookup()
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
                 if method == "GET" and parts in ([], ["index.html"]):
@@ -335,7 +339,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
-    threading.Thread(target=store.keep_routes_warm, daemon=True).start()
+    store.start_route_lookup()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

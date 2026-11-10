@@ -2162,6 +2162,21 @@ class T19_EstimatedFareAndShare(unittest.TestCase):
         self.assertEqual(status["stops"], len(places_list()))
         self.assertIn("no route out", status["last_error"])
 
+    def test_on_azure_the_first_request_starts_the_lookup_once(self):
+        # the live site never ran main(), so nothing ever fetched a road
+        # distance (/places said lookup_started: false)
+        s = fresh()
+        started = []
+        s.keep_routes_warm = lambda: started.append(1)
+        app = live(self, s)
+        app.call("GET", "/places")
+        self.assertEqual(started, [])                 # not outside Azure
+        with mock.patch.dict("os.environ", {"WEBSITE_HOSTNAME": "x.azurewebsites.net"}):
+            for _ in range(3):
+                app.call("GET", "/places")
+        s._lookup_thread.join(timeout=2)
+        self.assertEqual(started, [1])                # once, not per request
+
     def test_the_place_list_carries_the_solo_fare(self):
         s = fresh()
         app = live(self, s)

@@ -1979,6 +1979,22 @@ class T19_EstimatedFareAndShare(unittest.TestCase):
         self.assertEqual(s.route_km("airport"), (30.0, "maps"))
         self.assertEqual(count(s, "routes"), len(places_list()))
 
+    def test_missing_road_distances_are_retried_until_they_arrive(self):
+        s = fresh()
+        calls, waits = [], []
+
+        def flaky(a, b):                  # the first round answers nothing
+            calls.append(b)
+            return None if len(calls) <= len(places_list()) else 12.0
+        s.warm_routes = (lambda real: lambda **kw: real(lookup=flaky, **{
+            k: v for k, v in kw.items() if k != "pause"}))(s.warm_routes)
+        self.assertEqual(s.keep_routes_warm(tries=3, every=5,
+                                            sleep=waits.append), 0)
+        self.assertEqual(waits, [5])
+        self.assertTrue(all(s.route_km(p) == (12.0, "maps")
+                            for p in places_list()))
+        self.assertEqual(len(calls), 2 * len(places_list()))
+
     def test_the_place_list_carries_the_solo_fare(self):
         s = fresh()
         app = live(self, s)

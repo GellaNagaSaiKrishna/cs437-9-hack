@@ -547,6 +547,52 @@ class T11_CancelWindow(unittest.TestCase):
         self.assertEqual(REVEAL_BEFORE, 15 * MIN)
 
 
+class T11_CancelBoundariesExactly(unittest.TestCase):
+    """Issue #32: the edges of the T11 window. Changing `<=` to `<` at either
+    edge used to leave the whole suite passing."""
+
+    def grouped(self):
+        s = fresh(A, B, C)
+        return s, post(s, A), post(s, B), post(s, C)
+
+    def test_exactly_fifteen_minutes_before_is_refused(self):
+        s, a, _, _ = self.grouped()
+        s.box["t"] = SLOT - 15 * MIN
+        with self.assertRaises(Error):
+            s.cancel(A, a)
+        s.box["t"] = SLOT - 15 * MIN - 1          # one second earlier: allowed
+        s.cancel(A, a)
+
+    def test_exactly_two_hours_before_costs_ten(self):
+        s, a, b, _ = self.grouped()
+        s.box["t"] = SLOT - 2 * HOUR
+        s.cancel(A, a)
+        self.assertEqual(s.score(A), credibility.START - 10)
+        s.box["t"] = SLOT - 2 * HOUR - 1          # one second earlier: free
+        s.cancel(B, b)
+        self.assertEqual(s.score(B), credibility.START)
+
+
+class T4_AGroupIsNeverOnePerson(unittest.TestCase):
+    """Issue #32: a cab left with a single rider must dissolve, putting that
+    rider back to waiting - otherwise they sit "grouped" with nobody."""
+
+    def test_partner_cancels_and_the_cab_dissolves(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.cancel(B, b)
+        self.assertEqual(s._row(a)["state"], "waiting")
+        self.assertIsNone(s.group_of(a))
+        self.assertEqual(count(s, "cabs"), 0)
+
+    def test_the_remaining_rider_can_be_grouped_again(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)
+        s.cancel(B, b)
+        c = post(s, C)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, c]))
+
+
 class T12_NeverActOnAnothersRequest(unittest.TestCase):
     def test_store(self):
         s = fresh(A, B, C)

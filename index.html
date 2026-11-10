@@ -677,6 +677,7 @@ function actionRow(t){
   if (t.state === 'cancelled') return '';
   if (t.state === 'waiting')
     return `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`;
+  if (t.group.departed) return '';
   const left = t.group.departure - Date.now()/1000;
   if (t.group.fixed || left <= 15*60)
     return `<li><button class="row" disabled style="justify-content:center">Can’t cancel in the last 15 minutes</button></li>`;
@@ -711,15 +712,7 @@ function renderTrip(t){
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(g.departure))}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(g.riders, 'rider')}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">in the cab altogether</span></span></div></li>` +
-      (g.revealed
-        ? g.partners.map(p => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
-            <span class="grow"><span class="t">${esc(p.name)}</span><span class="s">${esc(p.contact)}</span></span></div></li>`).join('')
-        : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
-            <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`) +
-      (t.accepted
-        ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${g.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
-            <span class="end">${g.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
-        : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`);
+      (g.departed ? afterRide(t) : beforeRide(t));
   }
   const thread = t.state === 'grouped' ? `
     <p class="hdr">Message your group</p>
@@ -733,8 +726,41 @@ function renderTrip(t){
       </form>
     </li></ul>
     <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>` : '';
-  return `<p class="hdr">${t.state === 'grouped' ? 'Upcoming' : t.state === 'waiting' ? 'Looking for company' : 'Past'}</p>
+  const label = t.state === 'grouped' ? (t.group.departed ? 'Recent ride' : 'Upcoming')
+    : t.state === 'waiting' ? 'Looking for company' : 'Past';
+  return `<p class="hdr">${label}</p>
     <ul class="list">${head}${rows}${actionRow(t)}</ul>${thread}`;
+}
+/* before the cab leaves: who you're riding with, and accepting the group */
+function beforeRide(t){
+  const g = t.group;
+  return (g.revealed
+        ? g.partners.map(p => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
+            <span class="grow"><span class="t">${esc(p.name)}</span><span class="s">${esc(p.contact)}</span></span></div></li>`).join('')
+        : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
+            <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`) +
+      (t.accepted
+        ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${g.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
+            <span class="end">${g.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
+        : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`);
+}
+/* after the cab leaves (T17): confirm you rode, report who didn't turn up */
+function afterRide(t){
+  const g = t.group, rid = t.request;
+  const names = Object.fromEntries((g.partners || []).map(p => [p.contact, p.name]));
+  const me = g.settled
+    ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}Ride settled</span></span></div></li>`
+    : g.rode
+    ? `<li><div class="row"><span class="grow"><span class="pill good">${svg('check')}You took this ride</span></span></div></li>`
+    : `<li><button class="row tint" data-rode="${rid}" style="justify-content:center">I took this ride</button></li>`;
+  const others = g.co_riders.map(c => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
+      <span class="grow"><span class="t">${esc(names[c.contact] || c.contact.split('@')[0])}</span></span>
+      ${g.settled ? '' : c.reported
+        ? '<span class="end">Reported</span>'
+        : `<button type="button" class="cap" data-noshow="${rid}" data-handle="${esc(c.contact)}">Didn’t turn up</button>`}
+    </div></li>`).join('');
+  const note = g.settled ? '' : `<li><div class="row"><span class="grow s">Settled 2 hours after departure. Confirming earns +2. You lose 25 only if you didn’t confirm and someone reported you.</span></div></li>`;
+  return me + others + note;
 }
 const drafts = {};
 async function loadThread(rid){
@@ -778,6 +804,12 @@ function renderTrips(){
   });
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
   $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
+  $$('#trip-list [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
+  $$('#trip-list [data-noshow]').forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('Report this rider as not turning up? It only counts if they also never confirm the ride.')) return;
+    try { await call('POST', `/requests/${b.dataset.noshow}/no-show`, {handle: b.dataset.handle}); say('Reported', 'good'); await refresh(); }
+    catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+  }));
   $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
   $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
@@ -792,6 +824,11 @@ function renderTrips(){
       ${svg('chev')}</button></li></ul>`;
   const go = $('#go-trips'); if (go) go.addEventListener('click', () => showTab('trips'));
 }
+// new messages appear without a reload while My trips is on screen (T16)
+setInterval(() => {
+  if (document.hidden || tab !== 'trips') return;
+  $$('#trip-list .thread').forEach(box => loadThread(box.id.slice('thread-'.length)));
+}, 8000);
 async function act(id, what, done){
   try { await call('POST', `/requests/${id}/${what}`, {}); say(done, 'good'); await refresh(); }
   catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }

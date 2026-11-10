@@ -17,7 +17,7 @@ Currently, campus residents rely on fragmented and manual methods to coordinate 
 ## 2. Proposed Solution & Software Impact
 
 Our web application centralizes and streamlines campus travel coordination by:
-* **Consolidating Travel Requests:** A single place for IIT Gandhinagar residents to post an upcoming trip. Posting only — requests are not browsable, by design.
+* **Consolidating Travel Requests:** A single place for IIT Gandhinagar residents to post an upcoming trip, or join a time someone is already going. You see times and seat counts, never who the other riders are.
 * **Smart Rider Matching:** Automatically grouping riders heading to the same destination within overlapping departure windows.
 * **Cost Efficiency:** Reducing individual travel expenses by maximizing shared rides.
 
@@ -57,7 +57,7 @@ same destination and direction with a shared time. Both trips show **In a group*
 departure. Requests are kept in `rides.db` in the folder you ran from; delete
 it to start fresh.
 
-Fifteen statements (T1-T15), a test class for each, all passing. The tests
+Seventeen statements (T1-T17), a test class for each, all passing. The tests
 check the store and the grouping rules directly, and also drive the real web
 app on a free local port. The spec is in [`SPEC.md`](SPEC.md); the cab limits
 and credibility order are `app/matching.py`, storage and the rule enforcement
@@ -112,6 +112,8 @@ domain registrar, add the apex record Azure shows under the web app's
 | Feature | Description |
 | :--- | :--- |
 | **Travel Posting** | Users publish intended destination, departure date, and flexible time window. |
-| **Ride Matching** | The system pairs users itself. Nobody browses other people's requests and nobody picks a co-passenger from a list — see `SPEC.md` T4. |
+| **Ride Matching** | The system groups riders itself. You may join a *time* someone is already going, shown only as counts; nobody ever picks a person — see `SPEC.md` T4. |
+| **Group Chat** | Members of one cab can message each other, shown only by a random relay handle — see `SPEC.md` T16 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
+| **Credibility** | Starts at 100. A late cancel costs 10, not turning up costs 25, a completed ride earns 2 back; it decides who rides together — see `SPEC.md` T7, T8, T11, T17 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
 | **Coordination Hub** | Names and masked contacts appear only when everyone in the group has accepted and departure is 15 minutes away — see `SPEC.md` T9, T10. |
 | **Verification** | "Continue with Google" for verified `@iitgn.ac.in` accounts only — see `SPEC.md` T1, T14. |

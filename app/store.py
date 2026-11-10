@@ -11,7 +11,7 @@ import math
 import secrets
 import time
 
-from app import auth, credibility, matching, places
+from app import auth, credibility, matching, models, places
 from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
@@ -85,6 +85,18 @@ class Store:
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
+        # T5 in the database itself: one seat per student per cab, whatever
+        # the code above does (Trip.refusal is the rule; this is the backstop)
+        self.db.add_index("one_seat_per_student", "requests",
+                          ["cab_id", "email"], unique=True,
+                          where="state = 'grouped'")
+        # the lookups every page load makes
+        self.db.add_index("requests_by_email", "requests", ["email"])
+        self.db.add_index("requests_by_cab", "requests", ["cab_id"])
+        self.db.add_index("requests_waiting", "requests",
+                          ["destination", "direction", "state"])
+        self.db.add_index("slots_by_time", "request_slots", ["departure"])
+        self.db.add_index("messages_by_cab", "messages", ["cab_id"])
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -296,12 +308,43 @@ class Store:
             "ORDER BY departure", (rid,))]
 
     def _as_req(self, row):
+        """A requests row as a `models.Request`."""
         # once grouped, only the group's slot counts; the others are released (T5)
         slots = ([self._cab(row["cab_id"])["departure"]]
                  if row["state"] == "grouped" else self._offered(row["id"]))
-        return matching.Req(row["id"], row["destination"], row["direction"],
-                            slots, row["handbags"], row["suitcases"],
-                            self.score(row["email"]), row["created"])
+        return models.Request(
+            id=row["id"], email=row["email"], destination=row["destination"],
+            direction=row["direction"], slots=tuple(slots),
+            handbags=row["handbags"], suitcases=row["suitcases"],
+            state=row["state"], trip_id=row["cab_id"],
+            accepted=bool(row["accepted"]), rode=bool(row["rode"]),
+            notice=row["notice"], created=row["created"],
+            score=self.score(row["email"]))
+
+    # --- loading the domain objects -----------------------------------
+    def student(self, email):
+        row = self._user(email)
+        return models.Student(email=row["email"], name=row["name"],
+                              score=row["score"], handle=self._handle(email))
+
+    def request(self, rid):
+        return self._as_req(self._row(rid))
+
+    def trip(self, trip_id):
+        """A trip with its riders. `cabs` is the table's name; the domain
+        calls it a trip."""
+        row = self._cab(trip_id)
+        if row is None:
+            raise Error("no such trip")
+        return models.Trip(id=row["id"], destination=row["destination"],
+                           direction=row["direction"],
+                           departure=row["departure"],
+                           settled=bool(row["settled"]),
+                           members=self._members(trip_id))
+
+    def requests_of(self, email):
+        return [self._as_req(r) for r in self.db.query(
+            "SELECT * FROM requests WHERE email=? ORDER BY id DESC", (email,))]
 
     def _member_rows(self, cab_id):
         """(request id, email) for each member. `Req` carries no email, so the
@@ -444,17 +487,17 @@ class Store:
         for slot in me.slots:
             if self._fixed(slot):
                 continue
-            # never a cab this student is already in (T5); the posting check
+            # never a trip this student is already in (T5); the posting check
             # stops this, but a displaced request is placed again from here
-            cabs = [c["id"] for c in self.db.query(
+            trips = [self.trip(c["id"]) for c in self.db.query(
                 "SELECT id FROM cabs WHERE destination=? AND direction=? "
                 "AND departure=? ORDER BY id",
-                (me.destination, me.direction, slot))
-                if mine not in self._member_emails(c["id"])]
-            for cab_id in cabs:
-                members = self._members(cab_id)
-                if members and matching.fits(members + [me]):
-                    self._seat(rid, cab_id)
+                (me.destination, me.direction, slot))]
+            trips = [t for t in trips if not t.has_student(mine)]
+            cabs = [t.id for t in trips]
+            for trip in trips:
+                if trip.members and trip.can_take(me):
+                    self._seat(rid, trip.id)
                     return True
             for cab_id in cabs:
                 members = self._members(cab_id)
@@ -497,17 +540,12 @@ class Store:
                 self._place(m.id)
                 self._tell(m.id, "partner_left")
             return
-        cab = self._cab(cab_id)
-        aboard = set(self._member_emails(cab_id))
+        trip = self.trip(cab_id)
         for cand in matching.by_credibility(
-                self._waiting(cab["destination"], cab["direction"])):
-            email = self._row(cand.id)["email"]
-            if email in aboard:
-                continue
-            if cab["departure"] in cand.slots and matching.fits(members + [cand]):
+                self._waiting(trip.destination, trip.direction)):
+            if trip.can_take(cand):           # the one seating rule, on Trip
                 self._seat(cand.id, cab_id)
-                members.append(cand)
-                aboard.add(email)
+                trip.members.append(cand)
 
     # --- messages between the members of one cab (T16) ----------------
     MESSAGE_MAX = 500
@@ -749,6 +787,76 @@ class Store:
                         {"name": u["name"], "contact": self._handle(r["email"])})
         out["group"] = group
         return out
+
+    # --- my trips, as objects -----------------------------------------
+    def my_trips(self, email):
+        """Everything one student has going on, shaped like the domain:
+
+        - `trips`: upcoming cabs they hold a seat in, each with its riders
+        - `requests`: requests still waiting to be grouped
+        - `past`: cabs that have left, with what T17 needs after the ride
+
+        Each rider is an object. Who they are follows the same rules as
+        `view`: a name only after the reveal (T9), a relay handle only after
+        the reveal or once the cab has left (T10), never a phone, never money
+        (T13). Before that a co-rider is "Rider 2", with their luggage.
+        """
+        self.settle_due()
+        self._user(email)
+        trips, waiting, past = [], [], []
+        for req in self.requests_of(email):
+            if req.is_waiting:
+                card = self._request_card(req)
+                # every offered time has passed: history, not a trip (#65)
+                (past if card["over"] else waiting).append(card)
+            elif req.is_grouped:
+                card = self._trip_card(email, req)
+                (past if card["departed"] else trips).append(card)
+        trips.sort(key=lambda t: t["departure"])
+        past.sort(key=lambda t: -t.get("departure", max(t.get("slots") or [0])))
+        return {"trips": trips, "requests": waiting, "past": past}
+
+    def _request_card(self, req):
+        return {"request": req.id, "destination": req.destination,
+                "direction": req.direction, "slots": list(req.slots),
+                "over": all(s <= self.clock() for s in req.slots),
+                "handbags": req.handbags, "suitcases": req.suitcases,
+                "notice": req.notice}
+
+    def _trip_card(self, email, mine):
+        trip = self.trip(mine.trip_id)
+        departed = self.clock() >= trip.departure
+        fixed = self._fixed(trip.departure)
+        revealed = trip.everyone_accepted and fixed
+        reported = set()
+        if departed:
+            reported = {r["accused"] for r in self.db.query(
+                "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
+                (trip.id, self._handle(email)))}
+        riders, n = [], 1
+        for m in sorted(trip.members, key=lambda m: (m.email != email, m.id)):
+            you = m.email == email
+            if not you:
+                n += 1
+            rider = {"you": you, "label": "You" if you else f"Rider {n}",
+                     "handbags": m.handbags, "suitcases": m.suitcases,
+                     "accepted": m.accepted}
+            if not you and (revealed or departed):
+                rider["contact"] = self._handle(m.email)
+            if not you and revealed:
+                rider["name"] = self.student(m.email).name
+            if not you and departed:
+                rider["reported"] = rider["contact"] in reported
+            riders.append(rider)
+        return {"trip": trip.id, "request": mine.id,
+                "destination": trip.destination, "direction": trip.direction,
+                "departure": trip.departure, "riders": riders,
+                "seats_left": trip.seats_left, "handbags": trip.handbags,
+                "suitcases": trip.suitcases, "accepted": mine.accepted,
+                "everyone_accepted": trip.everyone_accepted, "fixed": fixed,
+                "revealed": revealed, "departed": departed,
+                "rode": mine.rode, "settled": trip.settled,
+                "notice": mine.notice}
 
     def my_requests(self, email):
         # Settle any ride whose window has passed. Issue #19 was exactly this

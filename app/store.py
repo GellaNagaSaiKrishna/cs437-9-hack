@@ -1001,6 +1001,7 @@ class Store:
     def keep_routes_warm(self, tries=12, every=600, sleep=time.sleep):
         """Start-up job: fetch every road distance, then retry whichever
         stops the maps service did not answer, every `every` seconds."""
+        geo.STATUS["started"] = True
         missing = self.warm_routes(pause=1.1)
         for _ in range(tries):
             if not missing:
@@ -1008,6 +1009,16 @@ class Store:
             sleep(every)
             missing = self.warm_routes(pause=1.1, only_missing=True)
         return missing
+
+    def routing_status(self):
+        """How many stops have a road distance, and the last lookup error:
+        public, so a deployment can be checked from outside."""
+        have = self.db.one("SELECT COUNT(*) AS n FROM routes")["n"]
+        return {"road_distances": have,
+                "stops": len([p for p in places.PLACES if p != places.CAMPUS]),
+                "lookup_started": geo.STATUS["started"],
+                "server": geo.STATUS["server"],
+                "last_error": geo.STATUS["last_error"]}
 
     def fare(self, place, riders, seat=0):
         km, source = self.route_km(place)

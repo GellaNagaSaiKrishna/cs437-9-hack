@@ -2001,6 +2001,48 @@ class T19_EstimatedFareAndShare(unittest.TestCase):
                             for p in places_list()))
         self.assertEqual(len(calls), 2 * len(places_list()))
 
+    def test_the_second_maps_server_is_tried_when_the_first_fails(self):
+        from app import geo
+        tried = []
+
+        class Answer:
+            def __init__(self, km): self.km = km
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return json.dumps({"routes": [{"distance": self.km * 1000}]}).encode()
+
+        def urlopen(req, timeout):
+            tried.append(req.full_url.split("/route/")[0])
+            if len(tried) == 1:
+                raise OSError("handshake failure")
+            return Answer(23.7)
+        with mock.patch.dict("os.environ", {}, clear=False), \
+                mock.patch("urllib.request.urlopen", urlopen):
+            os_env = __import__("os").environ
+            os_env.pop("ROUTING_URL", None)
+            os_env.pop("ROUTING", None)
+            km = geo.road_km((23.21, 72.68), (23.07, 72.63))
+        self.assertEqual(km, 23.7)
+        self.assertEqual(tried, [geo.OSRM, geo.OSRM_DE])
+        self.assertEqual(geo.STATUS["server"], geo.OSRM_DE)
+        self.assertIn("handshake failure", geo.STATUS["last_error"])
+
+    def test_when_every_server_fails_the_estimate_stays_and_says_why(self):
+        from app import geo
+
+        def urlopen(req, timeout):
+            raise OSError("no route out")
+        with mock.patch("urllib.request.urlopen", urlopen), \
+                mock.patch.dict("os.environ", {"ROUTING_URL": "https://a, https://b"}):
+            self.assertIsNone(geo.road_km((23.21, 72.68), (23.07, 72.63)))
+        s = fresh()
+        app = live(self, s)
+        status = json.loads(app.call("GET", "/places")[1])["routing"]
+        self.assertEqual(status["road_distances"], 0)
+        self.assertEqual(status["stops"], len(places_list()))
+        self.assertIn("no route out", status["last_error"])
+
     def test_the_place_list_carries_the_solo_fare(self):
         s = fresh()
         app = live(self, s)

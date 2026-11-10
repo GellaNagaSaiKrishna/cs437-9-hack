@@ -63,6 +63,16 @@ app on a free local port. The spec is in [`SPEC.md`](SPEC.md); the cab limits
 and credibility order are `app/matching.py`, storage and the rule enforcement
 are `app/store.py`, and the web app is `app/server.py` with `index.html`.
 
+### Inside the InsIIT app
+
+The cab sharing service also runs as the **Cabshare** screen of
+[InsIIT](https://github.com/Metis-IITGandhinagar/insiit-ui-react-native), the
+IITGN campus app. InsIIT already signs students in with their IITGN Google
+account; its Cabshare screen sends that account's Google ID token to our
+`/signin` and then uses our API like the web page does. To allow it, set
+`INSIIT_GOOGLE_CLIENT_ID` to InsIIT's Google web client ID. The drop-in screen
+and setup steps are in [`integrations/insiit/`](integrations/insiit/README.md).
+
 The live app is deployed to Azure App Service; every merge to `main` runs the
 tests and deploys (`.github/workflows/deploy.yml`).
 

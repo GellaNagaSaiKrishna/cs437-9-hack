@@ -89,7 +89,9 @@ T10, T12, T13, T15).
 ### T1 — Never: only verified IITGN members can use the app
 Signing in is "Continue with Google" against IITGN's Google Workspace, and
 there is no other way in. A session is created only when Google confirms a
-token that was issued **for this app** (its `aud` is our client ID), for a
+token that was issued **for this app** (its `aud` is our web client ID, or
+the InsIIT mobile app's client ID when `INSIIT_GOOGLE_CLIENT_ID` names it — the
+Cabshare screen inside InsIIT signs in with the same Google account), for a
 **verified** email whose domain is exactly `iitgn.ac.in`, from an account of
 the IITGN Workspace (hosted domain `hd` = `iitgn.ac.in`). Any other domain, an
 unverified email, a personal Google account using an IITGN address (no `hd`),
@@ -103,7 +105,11 @@ session.
   is another app's, a token without `hd`, and a `dev:` token (even with
   `DEV_AUTH=1` set) get no session while a good Google token does; posting
   without a session is refused and nothing is stored; every request endpoint
-  answers 401 without a session.
+  answers 401 without a session. *(T1_InsiitAppSignIn)* a token for InsIIT's
+  client ID signs in only when `INSIIT_GOOGLE_CLIENT_ID` names it, and even
+  then a token without `hd`, with an unverified or non-IITGN email, or an
+  InsIIT Firebase ID token (no `hd`) gets no session; `/config` still gives the
+  web page only its own client ID.
 
 ### T2 — Post a request with one or more slots
 A signed-in student posts a trip: a destination from the known list, a

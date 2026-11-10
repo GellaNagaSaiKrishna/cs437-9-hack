@@ -25,6 +25,7 @@ A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
 
 NOW = 1_000_000.0          # a fixed "now" so nothing depends on the real clock
 MIN, HOUR = 60.0, 3600.0
+DAY = 24 * HOUR
 SLOT = NOW + 5 * HOUR      # a departure comfortably in the future
 LATER = SLOT + 2 * HOUR    # a second, later slot
 CLIENT_ID = "1234-test.apps.googleusercontent.com"
@@ -242,6 +243,26 @@ class T2_PostWithSeveralSlots(unittest.TestCase):
         with self.assertRaises(Error):
             post(s, A, destination="mumbai")
         self.assertEqual(count(s, "requests"), 0)
+
+    def test_refuses_slots_that_are_not_real_times(self):
+        """Issue #22. NaN slipped through because every comparison against NaN
+        is False, so `slot <= now` never caught it; the database then refused
+        it as NULL and the request died with a crash instead of a refusal.
+        Infinity was accepted outright and made a trip that can never reveal."""
+        s = fresh(A)
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(Error):
+                post(s, A, slots=(bad,))
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_refuses_absurdly_distant_slots(self):
+        """Issue #22. 1e308 was accepted, parking a trip in the list forever."""
+        s = fresh(A)
+        for bad in (1e308, NOW + 60 * DAY):
+            with self.assertRaises(Error):
+                post(s, A, slots=(bad,))
+        post(s, A, slots=(NOW + 29 * DAY,))        # just inside the limit
+        self.assertEqual(count(s, "requests"), 1)
 
     def test_over_http(self):
         s = fresh()

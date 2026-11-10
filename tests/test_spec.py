@@ -18,7 +18,7 @@ from unittest import mock                                    # noqa: E402
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
 from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
-                       NotYours, Store, mask_contact)
+                       NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
                     for n in ("asha", "bhav", "chit", "dev", "esha", "farid"))
@@ -391,7 +391,7 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         self.assertFalse(view["group"]["revealed"])
         self.assertEqual(view["group"]["partners"], [])
         self.assertNotIn("bhav", repr(view))
-        self.assertNotIn(mask_contact(B), repr(view))
+        self.assertNotIn(self.s._handle(B), repr(view))
 
     def test_everyone_accepted_an_hour_before(self):
         at(self.s, SLOT, 60)
@@ -413,7 +413,7 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         view = self.s.view(A, self.a)
         self.assertTrue(view["group"]["revealed"])
         self.assertEqual(view["group"]["partners"],
-                         [{"name": "bhav", "contact": mask_contact(B)}])
+                         [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
 class T10_NeverRawPhone(unittest.TestCase):
@@ -450,12 +450,23 @@ class T10_NeverRawPhone(unittest.TestCase):
         for body in bodies:
             self.assertNotIn("9876543210", body)
             self.assertNotIn("9123456780", body)
-        self.assertIn(mask_contact(B), bodies[1])
-        self.assertIn(mask_contact(A), bodies[2])
+        self.assertIn(s._handle(B), bodies[1])
+        self.assertIn(s._handle(A), bodies[2])
 
     def test_handle_is_stable(self):
-        self.assertEqual(mask_contact(A), mask_contact(A))
-        self.assertNotEqual(mask_contact(A), mask_contact(B))
+        s = fresh(A, B)
+        self.assertEqual(s._handle(A), s._handle(A))     # stable per account
+        self.assertNotEqual(s._handle(A), s._handle(B))
+
+    def test_handle_cannot_be_derived_from_the_address(self):
+        """A hash of the email looked masked but was not: IITGN addresses have
+        a predictable shape, so hashing guesses until one matched named the
+        partner in under a millisecond. The handle must carry no information
+        about the account, so the same address gets different handles in
+        different deployments."""
+        one, two = fresh(A), fresh(A)
+        self.assertNotEqual(one._handle(A), two._handle(A))
+        self.assertNotIn("asha", one._handle(A))
 
 
 class T11_CancelWindow(unittest.TestCase):

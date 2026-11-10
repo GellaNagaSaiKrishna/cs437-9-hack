@@ -109,7 +109,8 @@ def schema(db):
     return [
         f"""CREATE TABLE IF NOT EXISTS users (
             email TEXT PRIMARY KEY, name TEXT NOT NULL,
-            phone TEXT NOT NULL, score {real} NOT NULL)""",
+            phone TEXT NOT NULL, score {real} NOT NULL,
+            handle TEXT)""",
         f"""CREATE TABLE IF NOT EXISTS cabs (
             id {db.serial_pk},
             destination TEXT NOT NULL, direction TEXT NOT NULL,

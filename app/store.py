@@ -9,6 +9,7 @@ module un-masked - see `mask_contact` and SPEC T10.
 """
 import hashlib
 import math
+import secrets
 import time
 
 from app import auth, credibility, matching, places
@@ -17,6 +18,7 @@ from app.db import Database, schema
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
+SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 DIRECTIONS = ("from_campus", "to_campus")
 
 
@@ -72,6 +74,33 @@ class Store:
     def profile(self, email):
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": u["score"]}
+
+    # --- sessions (#33): in the database, so they survive a restart or a
+    # redeploy and work across more than one server instance, and they expire
+    def start_session(self, email):
+        self._user(email)
+        token = secrets.token_urlsafe(24)
+        with self.lock:
+            self.db.execute("DELETE FROM sessions WHERE expires <= ?",
+                            (self.clock(),))
+            self.db.execute(
+                "INSERT INTO sessions(token,email,expires) VALUES(?,?,?)",
+                (token, email, self.clock() + SESSION_LIFE))
+        return token
+
+    def session_email(self, token):
+        """The signed-in email for this token, or None if unknown or expired."""
+        if not token:
+            return None
+        row = self.db.one("SELECT email, expires FROM sessions WHERE token=?",
+                          (token,))
+        if row is None or row["expires"] <= self.clock():
+            return None
+        return row["email"]
+
+    def end_session(self, token):
+        with self.lock:
+            self.db.execute("DELETE FROM sessions WHERE token=?", (token,))
 
     def score(self, email):
         return self._user(email)["score"]

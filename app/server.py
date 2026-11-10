@@ -10,9 +10,8 @@ import json
 import mimetypes
 import os
 import pathlib
-import secrets
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__ in (None, ""):         # `python app/server.py` from the repo root
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -46,7 +45,6 @@ SECURITY_HEADERS = (
     ("Permissions-Policy", "geolocation=(), camera=(), microphone=()"),
 )
 
-SESSIONS = {}       # token -> email
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -111,7 +109,7 @@ def make_handler(store, verifier=None):
             return header[7:] if header.startswith("Bearer ") else ""
 
         def _who(self):
-            email = SESSIONS.get(self._token())
+            email = store.session_email(self._token())
             if not email:
                 raise AuthError("no session")
             return email
@@ -135,8 +133,7 @@ def make_handler(store, verifier=None):
                 if method == "POST" and parts == ["signin"]:
                     # only a Google ID token, checked by app.auth (T1, #14)
                     email = store.sign_in(self._body().get("token", ""), verifier)
-                    session = secrets.token_urlsafe(24)
-                    SESSIONS[session] = email
+                    session = store.start_session(email)
                     return 200, {"session": session, **store.profile(email)}
 
                 if method == "POST" and parts == ["join"]:
@@ -158,7 +155,7 @@ def make_handler(store, verifier=None):
 
                 if method == "POST" and parts == ["signout"]:
                     self._who()
-                    SESSIONS.pop(self._token(), None)
+                    store.end_session(self._token())
                     return 200, {"signed_out": True}
 
                 if method == "GET" and parts == ["me"]:
@@ -238,9 +235,13 @@ def make_handler(store, verifier=None):
     return Handler
 
 
-def serve(store=None, port=0, host="127.0.0.1"):
+def serve(store=None, port=0, host="127.0.0.1", verifier=None):
     """Start the app. Port 0 picks a free port, which the tests rely on."""
-    return HTTPServer((host, port), make_handler(store or Store()))
+    # threaded, so one slow call to Google cannot hold up other students (#33);
+    # the store's transactional lock serialises every database access
+    httpd = ThreadingHTTPServer((host, port), make_handler(store or Store(), verifier))
+    httpd.daemon_threads = True
+    return httpd
 
 
 def main():  # pragma: no cover - entrypoint

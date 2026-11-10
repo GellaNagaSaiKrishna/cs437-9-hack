@@ -1823,5 +1823,103 @@ class T18_GpsCheckInAtThePickup(unittest.TestCase):
         self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
 
 
+
+class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
+    def reqs(self, *scores):
+        return [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
+                             created=i) for i, sc in enumerate(scores)]
+
+    def test_nobody_left_out_for_their_score(self):
+        groups, alone = matching.regroup(self.reqs(100, 100, 100, 100, 60))
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(len(g) for g in groups), [2, 3])
+
+    def test_similar_scores_ride_together(self):
+        groups, alone = matching.regroup(
+            self.reqs(25, 100, 40, 95, 30, 90, 35, 85))
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(sorted(r.score for r in g) for g in groups),
+                         [[25, 30, 35, 40], [85, 90, 95, 100]])
+
+    def test_luggage_still_fits_and_a_lone_rider_is_unmatched(self):
+        groups, alone = matching.regroup(self.reqs(100))
+        self.assertEqual((groups, len(alone)), ([], 1))
+        rs = self.reqs(100, 90, 80)
+        for r in rs:
+            r.suitcases = 2                   # no two fit in one cab
+        groups, alone = matching.regroup(rs)
+        self.assertEqual((groups, len(alone)), ([], 3))
+        rs = self.reqs(100, 90, 80, 70, 60)
+        rs[0].suitcases = 3
+        groups, alone = matching.regroup(rs)
+        for g in groups:
+            self.assertTrue(matching.fits(g))
+
+    def test_the_rider_pushed_out_earlier_rides_after_all(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 60)
+        ids = {e: post(s, e) for e in (E, A, B, C)}
+        at(s, SLOT, 60)
+        ids[D] = post(s, D)                       # T8: the 60 is pushed out
+        self.assertEqual(s.view(E, ids[E])["state"], "waiting")
+        at(s, SLOT, 15)
+        s.regroup_due()
+        self.assertEqual(s.view(E, ids[E])["state"], "grouped")
+        sizes = sorted(len(g) for g in s.groups())
+        self.assertEqual(sizes, [2, 3])
+        self.assertEqual(len(s.group_of(ids[E])), 2)
+
+    def eight(self):
+        more = [f"r{i}@iitgn.ac.in" for i in range(8)]
+        s = fresh(*more)
+        scores = (25, 100, 40, 95, 30, 90, 35, 85)
+        for e, sc in zip(more, scores):
+            set_score(s, e, sc)
+        ids = {e: post(s, e) for e in more}
+        return s, more, scores, ids
+
+    def test_eight_riders_end_up_by_score(self):
+        s, more, scores, ids = self.eight()
+        at(s, SLOT, 14)
+        s.my_trips(more[0])                       # any read runs it
+        by_cab = {}
+        for e, sc in zip(more, scores):
+            by_cab.setdefault(s._row(ids[e])["cab_id"], []).append(sc)
+        self.assertEqual(sorted(sorted(v) for v in by_cab.values()),
+                         [[25, 30, 35, 40], [85, 90, 95, 100]])
+
+    def test_runs_once_keeps_acceptance_and_tells_who_moved(self):
+        s, more, scores, ids = self.eight()
+        before = {e: s._row(ids[e])["cab_id"] for e in more}
+        for e in more:
+            s.accept(e, ids[e])
+        at(s, SLOT, 15)
+        s.regroup_due()
+        after = {e: s._row(ids[e])["cab_id"] for e in more}
+        self.assertTrue(all(s._row(ids[e])["accepted"] for e in more))
+        moved = [e for e in more if s._row(ids[e])["notice"] == "regrouped"]
+        self.assertTrue(moved)
+        self.assertNotEqual(before, after)
+        set_score(s, more[0], 100)                # too late to matter
+        at(s, SLOT, 10)
+        self.assertEqual(s.regroup_due(), 0)
+        self.assertEqual({e: s._row(ids[e])["cab_id"] for e in more}, after)
+
+    def test_before_the_freeze_nothing_regroups(self):
+        s, more, scores, ids = self.eight()
+        before = {e: s._row(ids[e])["cab_id"] for e in more}
+        at(s, SLOT, 16)
+        self.assertEqual(s.regroup_due(), 0)
+        self.assertEqual({e: s._row(ids[e])["cab_id"] for e in more}, before)
+
+    def test_a_cab_keeps_its_thread(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(A, a, "mess gate")
+        at(s, SLOT, 15)
+        s.regroup_due()
+        self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
+
+
 if __name__ == "__main__":
     unittest.main()

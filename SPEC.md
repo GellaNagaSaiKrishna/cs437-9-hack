@@ -282,6 +282,26 @@ full cab.
   maps answer the source is `estimate`, and after a maps answer it is `maps`
   with that distance; a failing maps service leaves the estimate in place.
 
+### T20 — One final regroup at the freeze, then fixed
+Until `REVEAL_BEFORE` (15 minutes) before a departure, groups are provisional
+(T7, T8). At that moment the system regroups everyone leaving for the same
+place in the same direction at that time, once: every rider in a cab at that
+time and every waiting rider who offered it. First it seats as many riders as
+it can, so nobody is left out because of their score while there is room;
+then, among those riders, similar scores ride together. A rider who would be
+alone joins a cab with room or swaps with the closest-scored member of a cab
+of three or more; only if neither fits do they stay unmatched. A rider still
+at that time keeps their acceptance (they accepted the time, not the people,
+T4); one whose co-riders changed sees "Your group changed". A cab keeps its
+message thread with the group that shares most of its riders. After this the
+group never changes (T8).
+- *Test:* four at 100 and one at 60, where the 60 was pushed back to waiting
+  earlier, are all seated at the freeze in cabs of three and two. Eight
+  riders posted in mixed order end up as the four highest together and the
+  four lowest together. The regroup runs once: a later score change moves
+  nobody. A rider whose co-riders changed gets a notice and keeps their
+  acceptance; a lone rider stays waiting.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

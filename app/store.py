@@ -222,6 +222,7 @@ class Store:
                      handbags=None, suitcases=None):
         """A trip with one or more departure slots (T2) and its luggage (T3)."""
         self._user(email)
+        self.regroup_due()
         if destination == places.CAMPUS or destination not in places.PLACES:
             raise Error(f"unknown destination: {destination}")
         if direction not in DIRECTIONS:
@@ -413,6 +414,7 @@ class Store:
         request with that one time; the usual placing rules then seat them, so
         credibility ordering still applies (T7, T8).
         """
+        self.regroup_due()
         self._user(email)
         if destination not in places.PLACES or destination == places.CAMPUS:
             raise Error(f"unknown destination: {destination}")
@@ -464,6 +466,7 @@ class Store:
         the page said they had joined someone. Checking and writing under one
         lock means the answer is either "you're in" or "that ride just filled".
         """
+        self.regroup_due()
         try:
             departure = float(departure)
         except (TypeError, ValueError):
@@ -725,6 +728,97 @@ class Store:
             self.db.commit()
             return "settled"
 
+    # --- the final regroup at the freeze (T20) ---------------------------
+    def regroup_due(self):
+        """Regroup every departure that has reached its freeze, once.
+
+        Called at the start of every read and write that shows or changes
+        groups, like `settle_due`, so no scheduler is needed: the first
+        request after a departure's freeze moment finds it due and runs it.
+        """
+        now = self.clock()
+        due = set()
+        for r in self.db.query(
+                "SELECT destination, direction, departure FROM cabs "
+                "WHERE settled=0 AND departure > ? AND departure <= ?",
+                (now, now + REVEAL_BEFORE)):
+            due.add((r["destination"], r["direction"], r["departure"]))
+        for r in self.db.query(
+                "SELECT q.destination, q.direction, s.departure "
+                "FROM requests q JOIN request_slots s ON s.request_id = q.id "
+                "WHERE q.state='waiting' AND s.departure > ? "
+                "AND s.departure <= ?", (now, now + REVEAL_BEFORE)):
+            due.add((r["destination"], r["direction"], r["departure"]))
+        done = 0
+        for key in sorted(due, key=lambda k: k[2]):
+            done += self._regroup(*key)
+        return done
+
+    def _regroup(self, destination, direction, departure):
+        with self.lock:
+            if self.db.one(
+                    "SELECT 1 AS x FROM regroups WHERE destination=? AND "
+                    "direction=? AND departure=?",
+                    (destination, direction, departure)):
+                return 0
+            self.db.execute(
+                "INSERT INTO regroups(destination, direction, departure) "
+                "VALUES (?, ?, ?)", (destination, direction, departure))
+            cab_ids = [r["id"] for r in self.db.query(
+                "SELECT id FROM cabs WHERE destination=? AND direction=? "
+                "AND departure=? ORDER BY id",
+                (destination, direction, departure))]
+            seated = [m for c in cab_ids for m in self._members(c)]
+            waiting = [w for w in self._waiting(destination, direction)
+                       if departure in w.slots]
+            # one student holds at most one seat at a time (T5)
+            riders, seen = [], set()
+            for r in seated + waiting:
+                if r.email not in seen:
+                    seen.add(r.email)
+                    riders.append(r)
+            groups, unmatched = matching.regroup(riders)
+            before = {m.id: c for c in cab_ids for m in self._members(c)}
+            mates_before = {rid: {x for x, c in before.items() if c == cab}
+                            for rid, cab in before.items()}
+            # keep each cab (and its message thread) with the group that
+            # shares most of its riders; new cabs only for new groups
+            free = list(cab_ids)
+            placed = {}
+            for g in sorted(groups, key=len, reverse=True):
+                ids = {r.id for r in g}
+                best = max(free, key=lambda c: sum(before.get(i) == c
+                                                   for i in ids),
+                           default=None)
+                if best is not None and any(before.get(i) == best for i in ids):
+                    free.remove(best)
+                    cab = best
+                else:
+                    cab = self.db.insert_returning_id(
+                        "INSERT INTO cabs(destination,direction,departure) "
+                        "VALUES(?,?,?)", (destination, direction, departure))
+                for i in ids:
+                    placed[i] = cab
+            for r in riders:
+                cab = placed.get(r.id)
+                if cab is None:
+                    if r.id in before:
+                        self._unseat(r.id)
+                        self._tell(r.id, "partner_left")
+                    continue
+                if r.id in before:
+                    # still riding at this time: acceptance carries over,
+                    # it was for the time, never for the people (T4)
+                    self.db.execute("UPDATE requests SET cab_id=? WHERE id=?",
+                                    (cab, r.id))
+                    mates = {i for i, c in placed.items() if c == cab}
+                    if mates != mates_before[r.id]:
+                        self.db.execute("UPDATE requests SET notice="
+                                        "'regrouped' WHERE id=?", (r.id,))
+                else:
+                    self._seat(r.id, cab)
+            return 1
+
     def settle_due(self):
         """Settle every ride whose two-hour window has passed."""
         done = 0
@@ -789,7 +883,8 @@ class Store:
     def view(self, email, rid):
         """A student's view of their own request. Co-riders' names and
         contacts appear only once everyone accepted and the slot is within
-        15 minutes (T9); never a phone (T10), never money (T13)."""
+        15 minutes (T9); never a phone (T10), never payment (T13)."""
+        self.regroup_due()
         row = self._own(email, rid)
         out = {"request": row["id"], "state": row["state"],
                "destination": row["destination"],
@@ -882,6 +977,7 @@ class Store:
         the reveal or once the cab has left (T10), never a phone, never money
         (T13). Before that a co-rider is "Rider 2", with their luggage.
         """
+        self.regroup_due()
         self.settle_due()
         self._user(email)
         trips, waiting, past = [], [], []
@@ -950,6 +1046,7 @@ class Store:
         # them, so the penalty never actually applied in a running app. Doing
         # it on the read keeps the app free of a scheduler while still making
         # the rule real.
+        self.regroup_due()
         self.settle_due()
         self._user(email)
         return [self.view(email, r["id"]) for r in self.db.query(

@@ -62,3 +62,60 @@ def fill(seed, candidates):
         if cand is not seed and fits(group + [cand]):
             group.append(cand)
     return group
+
+
+def regroup(reqs):
+    """The final groups for everyone leaving at one time (T20).
+
+    Run once, at the freeze. Two aims, in order:
+
+    1. Seat as many riders as possible. Nobody is left out because of their
+       score while a cab has room for them: credibility only decides who
+       sits with whom, never whether someone rides (soft weighting).
+    2. Riders with similar scores ride together. Taking riders from the
+       highest score down and filling one cab at a time does that.
+
+    A cab of one is not a group (T4). When the last rider would be alone,
+    they move into a cab with room, or take over the seat of the member of
+    the nearest-scored cab who rides best with them, so that member's cab
+    still has two. Only if neither works does the rider stay unmatched.
+
+    Returns (groups, unmatched): lists of lists of the given requests.
+    """
+    cabs = []
+    for r in by_credibility(reqs):
+        for cab in cabs:
+            if fits(cab + [r]):
+                cab.append(r)
+                break
+        else:
+            cabs.append([r])
+    unmatched = []
+    for lone in [c[0] for c in cabs if len(c) == 1]:
+        cabs = [c for c in cabs if c != [lone]]
+        others = sorted(cabs, key=lambda c: abs(_mean(c) - lone.score))
+        home = next((c for c in others if fits(c + [lone])), None)
+        if home is not None:
+            home.append(lone)
+            continue
+        swap = None
+        for cab in others:
+            if len(cab) < 3:
+                continue
+            for m in sorted(cab, key=lambda m: abs(m.score - lone.score)):
+                if fits([lone, m]) and fits([x for x in cab if x is not m]):
+                    swap = (cab, m)
+                    break
+            if swap:
+                break
+        if swap:
+            cab, m = swap
+            cab.remove(m)
+            cabs.append([m, lone])
+        else:
+            unmatched.append(lone)
+    return [c for c in cabs if len(c) >= 2], unmatched
+
+
+def _mean(cab):
+    return sum(r.score for r in cab) / len(cab)

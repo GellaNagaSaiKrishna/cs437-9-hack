@@ -217,6 +217,11 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS routes (
             place TEXT PRIMARY KEY, km {real} NOT NULL,
             source TEXT NOT NULL)""",
+        # the one regroup at the freeze has run for this departure (T20)
+        f"""CREATE TABLE IF NOT EXISTS regroups (
+            destination TEXT NOT NULL, direction TEXT NOT NULL,
+            departure {real} NOT NULL,
+            PRIMARY KEY (destination, direction, departure))""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

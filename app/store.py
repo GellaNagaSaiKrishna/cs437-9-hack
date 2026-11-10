@@ -163,6 +163,65 @@ class Store:
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
 
+    def open_slots(self, email, destination, direction,
+                   handbags=0, suitcases=0):
+        """Departure times this student could join right now (T4).
+
+        A time is open when someone else is already going there at that time -
+        either a cab with room, or a student still waiting for company - it is
+        more than 15 minutes away, and this student's luggage would still fit.
+
+        Only counts are returned. Never a name, handle or address, so browsing
+        tells nobody who they would ride with (T9). Joining is just posting a
+        request with that one time; the usual placing rules then seat them, so
+        credibility ordering still applies (T7, T8).
+        """
+        self._user(email)
+        if destination not in places.PLACES or destination == places.CAMPUS:
+            raise Error(f"unknown destination: {destination}")
+        if direction not in DIRECTIONS:
+            raise Error(f"unknown direction: {direction}")
+        try:
+            handbags, suitcases = int(handbags), int(suitcases)
+        except (TypeError, ValueError):
+            raise Error("luggage counts must be whole numbers")
+        if handbags < 0 or suitcases < 0:
+            raise Error("luggage counts cannot be negative")
+        me = matching.Req(0, destination, direction, (), handbags, suitcases)
+        found = {}
+        # cabs with a seat left
+        for c in self.db.query(
+                "SELECT id, departure FROM cabs WHERE destination=? "
+                "AND direction=?", (destination, direction)):
+            d = c["departure"]
+            if self._fixed(d) or d <= self.clock():
+                continue
+            members = self._members(c["id"])
+            if any(self._row(m.id)["email"] == email for m in members):
+                continue
+            if members and matching.fits(members + [me]):
+                found[d] = max(found.get(d, []), members, key=len)
+        # students waiting alone who offered this time
+        for r in self._waiting(destination, direction):
+            if self._row(r.id)["email"] == email:
+                continue
+            for d in r.slots:
+                if self._fixed(d) or d <= self.clock() or d in found:
+                    continue
+                if matching.fits([r, me]):
+                    found[d] = [r]
+        out = []
+        for d, members in sorted(found.items()):
+            out.append({
+                "departure": d,
+                "riders": len(members),
+                "seats_left": matching.MAX_SEATS - len(members) - 1,
+                "suitcases_left": matching.MAX_SUITCASES
+                    - sum(m.suitcases for m in members) - suitcases,
+                "handbags_left": matching.MAX_HANDBAGS
+                    - sum(m.handbags for m in members) - handbags})
+        return out
+
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
 

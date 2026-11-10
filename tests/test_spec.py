@@ -301,6 +301,76 @@ class T4_SystemFormsTheGroup(unittest.TestCase):
             self.assertEqual(app.call("GET", path, session=b)[0], 404, path)
 
 
+class T4_PickATimeNeverAPerson(unittest.TestCase):
+    """The amended half of T4: choosing a departure time, not a person."""
+
+    def test_lists_counts_only_and_hides_your_own(self):
+        s = fresh(A, B, C, D)
+        post(s, B)                                    # waiting alone at SLOT
+        post(s, C, slots=(LATER,)); post(s, D, slots=(LATER,))
+        mine = post(s, A, slots=(NOW + 9 * HOUR,))    # A's own, must not show
+        slots = s.open_slots(A, "kudasan", "from_campus")
+        self.assertEqual([o["departure"] for o in slots], [SLOT, LATER])
+        self.assertEqual([o["riders"] for o in slots], [1, 2])
+        text = repr(slots)
+        for leak in ("@", "relay-", "bhav", "chit", "dev"):
+            self.assertNotIn(leak, text)
+        self.assertIsNotNone(mine)
+
+    def test_joining_a_listed_time_lands_in_that_group(self):
+        s = fresh(A, B, C)
+        b, c = post(s, B, slots=(LATER,)), post(s, C, slots=(LATER,))
+        a = post(s, A, slots=(LATER,))
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b, c]))
+
+    def test_full_cab_is_not_listed(self):
+        s = fresh(A, B, C, D, E)
+        for e in (B, C, D, E):
+            post(s, e)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_luggage_that_would_not_fit_is_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, suitcases=2); post(s, C)
+        self.assertEqual(
+            s.open_slots(A, "kudasan", "from_campus", suitcases=2), [])
+        self.assertEqual(
+            len(s.open_slots(A, "kudasan", "from_campus", suitcases=1)), 1)
+
+    def test_times_inside_fifteen_minutes_are_not_listed(self):
+        s = fresh(A, B)
+        post(s, B)
+        at(s, SLOT, 10)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_other_destination_and_direction_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, destination="airport")
+        post(s, C, direction="to_campus")
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_bad_input_refused(self):
+        s = fresh(A)
+        for kw in (dict(destination="mumbai"), dict(direction="sideways"),
+                   dict(suitcases=-1)):
+            args = dict(destination="kudasan", direction="from_campus")
+            args.update(kw)
+            with self.assertRaises(Error):
+                s.open_slots(A, **args)
+
+    def test_over_http_needs_a_session(self):
+        s = fresh()
+        app = live(self, s)
+        self.assertEqual(app.call(
+            "GET", "/open-slots?destination=kudasan")[0], 401)
+        a = app.sign_in(A)
+        code, text = app.call(
+            "GET", "/open-slots?destination=kudasan&direction=from_campus",
+            session=a)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(json.loads(text)["slots"], [])
+
+
 class T5_NeverInTwoGroups(unittest.TestCase):
     def test_other_slots_released(self):
         s = fresh(A, B, C)

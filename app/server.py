@@ -103,6 +103,15 @@ def make_handler(store, verifier=None):
                     SESSIONS[session] = email
                     return 200, {"session": session, **store.profile(email)}
 
+                if method == "GET" and parts == ["open-slots"]:
+                    from urllib.parse import parse_qs, urlparse
+                    qs = parse_qs(urlparse(self.path).query)
+                    get = lambda k, d=None: qs.get(k, [d])[0]
+                    return 200, {"slots": store.open_slots(
+                        self._who(), get("destination"),
+                        get("direction", "from_campus"),
+                        get("handbags", 0), get("suitcases", 0))}
+
                 if method == "POST" and parts == ["signout"]:
                     self._who()
                     SESSIONS.pop(self._token(), None)

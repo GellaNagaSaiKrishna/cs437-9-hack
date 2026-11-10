@@ -11,8 +11,9 @@ are in [`SPEC.md`](../SPEC.md) (T7, T8, T11, T16, T17); the numbers live in
 ### What it is
 
 Every student has a **credibility score** between **0 and 100**. Everyone
-starts at **100**. It is a measure of how reliably you turn up for rides you
-signed up for. There is no money involved anywhere.
+starts at **70**, in the middle, so a good record can rise above a
+newcomer's. It is a measure of how reliably you turn up for rides you
+signed up for. The app shows an estimated fare but never takes money.
 
 ### What changes it
 
@@ -22,11 +23,16 @@ signed up for. There is no money involved anywhere.
 | You cancel **more than 2 hours** before departure | no change |
 | You cancel **between 2 hours and 15 minutes** before departure | **−10** |
 | You try to cancel **less than 15 minutes** before departure | not allowed in the app |
-| You **took the ride** (pressed *I took this ride*) and nobody reported you | **+10** |
+| You **took the ride** (checked in at the pickup by GPS, or pressed *I took this ride*) and nobody reported you | **+10** |
+| You **checked in at the pickup** by GPS | **+10**, and nobody can report you |
 | You **did not confirm**, and **someone in your cab reported** you as not turning up | **−20** |
 | Anything else (for example you forgot to confirm, but nobody reported you) | no change |
 
 The score never goes below 0 or above 100.
+
+**Old mistakes fade.** If your score is below 70, half the gap comes back
+on its own every 30 days. It shows in your history as *Old mistakes
+fading*. A score at or above 70 does not fade.
 
 **Where to see it:** tap your initial (top right). The account sheet shows the
 same table with your own counts, and **Your history** lists every change with
@@ -58,16 +64,20 @@ other students.
   departure.** If someone with a higher score asks for the same time, they
   can take the seat of the lowest-scored member. That person goes back to
   *waiting* and is matched again if possible. Nobody's name is shown before
-  then, so nobody can tell this happened. **From 15 minutes before departure
-  the group is fixed.** (T8)
+  then, so nobody can tell this happened. (T8)
+- **15 minutes before departure, everyone going there at that time is
+  regrouped once.** First, as many people as possible get a seat, so nobody
+  is left out because of their score. Then people with similar scores ride
+  together. **After that the group is fixed.** (T20)
 
 ### Examples
 
-- Asha is at 100 and cancels 3 hours before → still **100**.
-- Bhav is at 100 and cancels 1 hour before → **90**.
-- Chit is at 70, rides, and confirms → **80**. After three such rides she is
-  back at **100**.
-- Dev is at 100, never confirms, and Asha reports him → **80**.
+- Asha is new, at 70, and cancels 3 hours before → still **70**.
+- Bhav is at 70 and cancels 1 hour before → **60**. A month later, without
+  doing anything, he is back at **65**.
+- Chit is at 60, rides, and checks in at the pickup → **70**. One good ride
+  undoes one late cancel.
+- Dev is at 70, never confirms or checks in, and Asha reports him → **50**.
 - Esha forgets to confirm, but nobody reports her → stays the same.
 
 ---

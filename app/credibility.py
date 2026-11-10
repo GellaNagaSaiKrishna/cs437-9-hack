@@ -5,8 +5,13 @@ more reliable student arrives (T8). This module only knows the numbers; the
 grouping rules live in `matching.py` and `store.py`.
 """
 
-START = 100
+# A new student starts in the middle, not at the top (T21). Starting at the
+# maximum made a newcomer look exactly as reliable as someone with a term of
+# rides behind them, and left the ride reward nowhere to go.
+START = 70
 LOW, HIGH = 0, 100
+FADE_HALF_LIFE_DAYS = 30   # below START, half the gap comes back in this time
+DAY = 24 * 60 * 60
 LATE_CANCEL_PENALTY = -10
 NO_SHOW_PENALTY = -20      # worse than cancelling late, which at least warns
 RODE_REWARD = +10          # so a score can recover; see below
@@ -38,3 +43,16 @@ def after_rode(score):
     is something you can rebuild, not just lose.
     """
     return clamp(score + RODE_REWARD)
+
+
+def faded(score, seconds):
+    """Where a score below START has drifted after `seconds` (T21).
+
+    Old mistakes fade: the gap below START halves every
+    FADE_HALF_LIFE_DAYS. A score at or above START never fades, so what a
+    rider has earned is kept, and the score never fades past START.
+    """
+    if score >= START or seconds <= 0:
+        return score
+    gap = START - score
+    return START - gap * 0.5 ** (seconds / DAY / FADE_HALF_LIFE_DAYS)

@@ -79,7 +79,7 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `PORT` | set by Azure |
 | `DATABASE_URL` | `sqlite:///home/cabshare.db` (Azure keeps `/home` across restarts), or a `postgresql://` URL |
 | `GOOGLE_CLIENT_ID` | the OAuth client ID; add the site's origin to its *Authorized JavaScript origins* |
-| `CHECKIN_LAT`, `CHECKIN_LNG` | the campus pickup point for GPS check-in (T18); placeholder: campus centre |
+| `CHECKIN_LAT`, `CHECKIN_LNG` | the campus pickup point for GPS check-in (T18); default: the IITGN point in `app/places.py` |
 | `CHECKIN_RADIUS_M` | how close to the pickup point a check-in must be, in metres; default 150 |
 | `FARE_BASE`, `FARE_PER_KM` | the fare estimate (T19), in rupees; defaults 50 and 15 |
 | `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |

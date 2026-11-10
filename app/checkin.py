@@ -6,8 +6,8 @@ after it. Leaving campus, the pickup point is the campus gate, set with
 `CHECKIN_LAT`, `CHECKIN_LNG` and `CHECKIN_RADIUS_M`. Coming back, it is the
 stop the cab leaves from.
 
-PLACEHOLDER: until the real pickup coordinates and radius are set, the
-campus point from `places.COORDS` and 150 m are used.
+Until the exact pickup spot and radius are set, the IITGN point from
+`places.COORDS` (23.210934, 72.683313) and 150 m are used.
 """
 import math
 import os

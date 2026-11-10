@@ -238,6 +238,23 @@ dialog::backdrop{background:var(--scrim)}
 .trip-top .t{font-size:20px;font-weight:700;display:block;overflow-wrap:anywhere}
 .trip-top .s{font-size:15px;color:var(--secondary)}
 .locked{color:var(--secondary);font-size:15px}
+.sect{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:22px 0 10px}
+.card{margin-bottom:10px}
+.card > .list{margin:0}
+.card.open > .list{border-bottom-left-radius:0;border-bottom-right-radius:0}
+.card .body{background:var(--fill-2);border-radius:0 0 var(--r) var(--r);padding:2px 10px 10px}
+.card .body > .hdr:first-child{margin-top:14px}
+.card .body .hdr{margin-left:6px}
+.row.sum .t{font-size:18px;font-weight:600}
+.row.sum .pill{flex:none}
+.chev{width:18px;height:18px;flex:none;color:var(--secondary);transition:transform .2s}
+.card.open .chev{transform:rotate(90deg)}
+.face{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none;
+      background:var(--fill);color:var(--label);font-weight:600;font-size:14px}
+.face.you{background:var(--tint);color:var(--on-tint)}
+.end.ok{color:var(--good)}
+.end.ok .icon{width:20px;height:20px}
+.row.rider + .row::before, .list > li + li > .row.rider::before{left:58px}
 .notice{background:var(--warn-weak)}
 .warnglyph{background:var(--cell);color:var(--warn)}
 .empty{text-align:center;color:var(--secondary);padding:40px 16px}
@@ -417,7 +434,7 @@ dialog::backdrop{background:var(--scrim)}
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const KEY = 'cabshare.session', THEME = 'cabshare.theme';
-let session = null, config = {}, places = [], trips = [], me = null;
+let session = null, config = {}, places = [], mine = {trips: [], requests: [], past: []}, me = null;
 let step = 1, tab = 'find';
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0};
@@ -677,53 +694,66 @@ function resetDraft(){
 }
 
 /* ---- my trips -------------------------------------------------------------- */
-function actionRow(t){
-  if (t.state === 'cancelled') return '';
-  if (t.state === 'waiting' && t.over) return '';       // nothing left to cancel
-  if (t.state === 'waiting')
-    return `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`;
-  if (t.group.departed) return '';
-  const left = t.group.departure - Date.now()/1000;
-  if (t.group.fixed || left <= 15*60)
-    return `<li><button class="row" disabled style="justify-content:center">Can’t cancel in the last 15 minutes</button></li>`;
-  return left > 2*3600
-    ? `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`
-    : `<li><button class="row danger" data-cancel="${t.request}" data-late="1" style="justify-content:center">Cancel trip (−10 credibility)</button></li>`;
-}
-function renderTrip(t){
-  const status = t.state === 'cancelled' ? `<span class="pill bad">${svg('x')}Cancelled</span>`
-    : t.state === 'waiting' && t.over ? `<span class="pill bad">${svg('x')}No match</span>`
-    : t.state === 'waiting' ? `<span class="pill warn">${svg('clock')}Waiting</span>`
-    : `<span class="pill good">${svg('check')}Grouped</span>`;
-  const head = `<li><div class="trip-top">
-      <span class="grow"><span class="t">${esc(placeName(t.destination))}</span>
-        <span class="s">${esc(dirName(t.direction))}</span></span>${status}</div></li>`;
-  const NOTICE = {
-    partner_left: 'The person you were riding with cancelled. You’re back to waiting — anyone who joins one of your times will be grouped with you.',
-    displaced: 'A more reliable rider took your seat. You’re back to waiting for your times.',
-    moved: 'Your group changed. Check your new departure time below.'
-  };
-  let rows = t.notice && NOTICE[t.notice] ? `<li><div class="row notice ico" role="status">
+/* GET /trips gives three lists of objects: `trips` (cabs you have a seat in),
+   `requests` (still waiting for a group) and `past` (cabs that have left).
+   Each trip carries one object per rider, so the page draws one row each. */
+const NOTICE = {
+  partner_left: ['You’re back to waiting', 'The person you were riding with cancelled. Anyone who joins one of your times will be grouped with you.'],
+  displaced: ['You’re back to waiting', 'A more reliable rider took your seat. You’re back to waiting for your times.'],
+  moved: ['Your group changed', 'Check your new departure time below.']
+};
+function noticeRow(x){
+  const n = x.notice && NOTICE[x.notice];
+  return n ? `<li><div class="row notice ico" role="status">
       <span class="glyph warnglyph">${svg('alert')}</span>
-      <span class="grow"><span class="t">${t.notice === 'moved' ? 'Your group changed' : 'You’re back to waiting'}</span>
-        <span class="s">${esc(NOTICE[t.notice])}</span></span>
-      <button type="button" class="cap" data-seen="${t.request}">OK</button></div></li>` : '';
-  if (t.state === 'waiting'){
-    rows += t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
-      <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('') +
-      `<li><div class="row"><span class="grow s">${t.over
-        ? 'Nobody else was going at these times.'
-        : 'We’ll group you with students going there at one of these times.'}</span></div></li>`;
-  } else if (t.state === 'grouped'){
-    const g = t.group;
-    rows += `
-      <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(g.departure))}</span></span></div></li>
-      <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(g.riders, 'rider')}</span></span></div></li>
-      <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">in the cab altogether</span></span></div></li>` +
-      (g.departed ? afterRide(t) : beforeRide(t));
+      <span class="grow"><span class="t">${esc(n[0])}</span><span class="s">${esc(n[1])}</span></span>
+      <button type="button" class="cap" data-seen="${x.request}">OK</button></div></li>` : '';
+}
+/* every card is one row until tapped: place, time, status. Tapping opens
+   the riders, the buttons and the chat. What is open survives refreshes. */
+const opened = new Set(), noticed = new Set();
+function card(key, x, sub, pill, body){
+  if (x.notice && !noticed.has(key + x.notice)){ noticed.add(key + x.notice); opened.add(key); }
+  const open = opened.has(key);
+  return `<div class="card${open ? ' open' : ''}" data-key="${key}">
+    <ul class="list"><li><button type="button" class="row sum" data-toggle="${key}" aria-expanded="${open}">
+      <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
+        <span class="s">${sub}</span></span>${pill}${svg('chev', 'icon chev')}</button></li></ul>
+    ${open ? `<div class="body"><p class="hdr">${esc(dirName(x.direction))}</p>${body}</div>` : ''}</div>`;
+}
+function luggage(r){
+  if (!r.suitcases && !r.handbags) return 'No luggage';
+  return [r.suitcases && plural(r.suitcases, 'suitcase'), r.handbags && plural(r.handbags, 'handbag')]
+    .filter(Boolean).join(', ');
+}
+function cancelRow(x){
+  const btn = (late, text) => `<li><button class="row danger" data-cancel="${x.request}"${late ? ' data-late="1"' : ''} style="justify-content:center">${text}</button></li>`;
+  if (!x.departure) return btn(false, 'Cancel request');       // still waiting
+  const left = x.departure - Date.now()/1000;
+  if (x.fixed || left <= 15*60)
+    return `<li><button class="row" disabled style="justify-content:center">Can’t cancel in the last 15 minutes</button></li>`;
+  return left > 2*3600 ? btn(false, 'Cancel trip') : btn(true, 'Cancel trip (−10 credibility)');
+}
+/* one row per rider: you, then "Rider 2"... until the reveal gives a name */
+function riderRow(t, r){
+  const who = r.you ? 'You' : (r.name || r.label);
+  const initial = r.you ? (me && (me.name || me.email) || 'Y').trim()[0].toUpperCase()
+    : r.name ? r.name.trim()[0].toUpperCase() : r.label.replace(/\D/g, '');
+  let end = '';
+  if (t.departed){
+    if (!r.you && !t.settled)
+      end = r.reported ? '<span class="end">Reported</span>'
+        : `<button type="button" class="cap" data-noshow="${t.request}" data-handle="${esc(r.contact)}">Didn’t turn up</button>`;
+  } else {
+    end = r.accepted ? `<span class="end ok" title="Accepted">${svg('check')}</span>` : '<span class="end">Not yet</span>';
   }
-  const thread = t.state === 'grouped' ? `
-    <p class="hdr">Message your group</p>
+  const sub = [luggage(r), !r.you && r.contact && r.name ? r.contact : ''].filter(Boolean).join(' · ');
+  return `<li><div class="row ico rider">
+      <span class="face${r.you ? ' you' : ''}" aria-hidden="true">${esc(initial)}</span>
+      <span class="grow"><span class="t">${esc(who)}</span><span class="s">${esc(sub)}</span></span>${end}</div></li>`;
+}
+function threadBlock(t){
+  return `<p class="hdr">Message your group</p>
     <ul class="list"><li>
       <div class="thread" id="thread-${t.request}" aria-live="polite">
         <p class="none">Loading…</p></div>
@@ -733,44 +763,60 @@ function renderTrip(t){
         <button class="cap solid" type="submit">Send</button>
       </form>
     </li></ul>
-    <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>` : '';
-  const label = t.state === 'grouped' ? (t.group.departed ? 'Recent ride' : 'Upcoming')
-    : t.state === 'waiting' && !t.over ? 'Looking for company' : 'Past';
-  return `<p class="hdr">${label}</p>
-    <ul class="list">${head}${rows}${actionRow(t)}</ul>${thread}`;
+    <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>`;
 }
-/* before the cab leaves: who you're riding with, and accepting the group */
-function beforeRide(t){
-  const g = t.group;
-  return (g.revealed
-        ? g.partners.map(p => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
-            <span class="grow"><span class="t">${esc(p.name)}</span><span class="s">${esc(p.contact)}</span></span></div></li>`).join('')
-        : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
-            <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`) +
-      (t.accepted
-        ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${g.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
-            <span class="end">${g.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
-        : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`);
+/* an upcoming trip: when, who, accept, cancel, chat */
+function tripCard(t){
+  const pill = t.everyone_accepted ? `<span class="pill good">${svg('check')}Confirmed</span>`
+    : `<span class="pill info">${svg('users')}Grouped</span>`;
+  const seats = t.seats_left ? `${plural(t.seats_left, 'seat')} free` : 'Full';
+  const accept = t.accepted
+    ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${t.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
+        <span class="end">${t.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
+    : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`;
+  const lock = t.revealed ? '' : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
+      <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`;
+  const status = !t.accepted ? `<span class="pill warn">Accept</span>` : pill;
+  return card('t' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}`, status,
+    `<ul class="list trip" data-trip="${t.trip}">${noticeRow(t)}
+      <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(t.departure))}</span></span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(t.riders.length, 'rider')} · ${seats}</span>
+        <span class="s">${plural(t.suitcases, 'suitcase')}, ${plural(t.handbags, 'handbag')} in the cab</span></span></div></li>
+    </ul>
+    <p class="hdr">Riders</p>
+    <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
+    <ul class="list">${accept}${cancelRow(t)}</ul>${threadBlock(t)}`);
+}
+/* a request nobody has matched yet: the times it offers */
+function requestCard(q){
+  const sub = q.slots.length === 1 ? esc(fmt(q.slots[0])) : `${q.slots.length} times · from ${esc(fmt(q.slots[0]))}`;
+  const pill = q.over ? `<span class="pill bad">${svg('x')}No match</span>`
+    : `<span class="pill warn">${svg('clock')}Waiting</span>`;
+  return card('r' + q.request, q, sub, pill,
+    `<ul class="list request" data-request="${q.request}">${noticeRow(q)}
+      ${q.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
+        <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('')}
+      <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${luggage(q)}</span></span></div></li>
+      <li><div class="row"><span class="grow s">${q.over
+        ? 'Nobody else was going at these times.'
+        : 'We’ll group you with students going there at one of these times.'}</span></div></li>
+      ${q.over ? '' : cancelRow(q)}</ul>`);
 }
 /* after the cab leaves (T17): confirm you rode, report who didn't turn up */
-function afterRide(t){
-  const g = t.group, rid = t.request;
-  const names = Object.fromEntries((g.partners || []).map(p => [p.contact, p.name]));
-  const me = g.settled
+function pastCard(t){
+  const yours = t.settled
     ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}Ride settled</span></span></div></li>`
-    : g.rode
+    : t.rode
     ? `<li><div class="row"><span class="grow"><span class="pill good">${svg('check')}You took this ride</span></span></div></li>`
-    : `<li><button class="row tint" data-rode="${rid}" style="justify-content:center">I took this ride</button></li>`;
-  const others = g.co_riders.map(c => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
-      <span class="grow"><span class="t">${esc(names[c.contact] || c.contact.split('@')[0])}</span></span>
-      ${g.settled ? '' : c.reported
-        ? '<span class="end">Reported</span>'
-        : `<button type="button" class="cap" data-noshow="${rid}" data-handle="${esc(c.contact)}">Didn’t turn up</button>`}
-    </div></li>`).join('');
+    : `<li><button class="row tint" data-rode="${t.request}" style="justify-content:center">I took this ride</button></li>`;
   // the numbers come from the server's rule (app/credibility.py), never typed here
   const rule = (me && me.credibility && me.credibility.rule) || null;
-  const note = g.settled || !rule ? '' : `<li><div class="row"><span class="grow s">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</span></div></li>`;
-  return me + others + note;
+  const note = t.settled || !rule ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</p>`;
+  const pill = t.settled ? `<span class="pill info">Settled</span>`
+    : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
+  return card('p' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}`, pill,
+    `<ul class="list trip past" data-trip="${t.trip}">
+      ${t.riders.map(r => riderRow(t, r)).join('')}${yours}</ul>${note}${threadBlock(t)}`);
 }
 const drafts = {};
 async function loadThread(rid){
@@ -797,15 +843,17 @@ async function sendInThread(rid, input){
   finally{ input.disabled = false; input.focus(); }
 }
 function renderTrips(){
-  // the badge and "You have a trip" count only trips still to come: not
-  // cancelled, not a cab that has left, not a wait whose times have passed
-  const live = trips.filter(t => !t.over);
-  $('#trips-n').hidden = !live.length;
-  $('#trips-n').textContent = live.length;
+  const live = mine.trips.length + mine.requests.length;
+  $('#trips-n').hidden = !live;
+  $('#trips-n').textContent = live;
   const focused = document.activeElement && document.activeElement.id;
   $$('#trip-list .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
-  $('#trip-list').innerHTML = trips.length
-    ? trips.map(renderTrip).join('')
+  const section = (title, items, draw) => items.length
+    ? `<h2 class="sect">${title}</h2>${items.map(draw).join('')}` : '';
+  $('#trip-list').innerHTML = live || mine.past.length
+    ? section('Upcoming', mine.trips, tripCard)
+      + section('Waiting for a group', mine.requests, requestCard)
+      + section('Past rides', mine.past, x => x.trip ? pastCard(x) : requestCard(x))
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
   $$('#trip-list .compose').forEach(f => {
     const rid = f.dataset.send, input = f.querySelector('input');
@@ -815,6 +863,14 @@ function renderTrips(){
     loadThread(rid);
   });
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
+  $$('#trip-list [data-toggle]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.toggle;
+    if (opened.has(k)) opened.delete(k); else opened.add(k);
+    renderTrips();
+    const again = document.querySelector(`[data-toggle="${k}"]`);
+    if (again){ again.focus({preventScroll: true});
+      if (opened.has(k)) again.closest('.card').scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
+  }));
   $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trip-list [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
   $$('#trip-list [data-noshow]').forEach(b => b.addEventListener('click', async () => {
@@ -825,16 +881,20 @@ function renderTrips(){
   $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
   $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
-    act(b.dataset.cancel, 'cancel', 'Trip cancelled');
+    act(b.dataset.cancel, 'cancel', 'Cancelled');
   }));
-  const active = live[0];
+  const active = mine.trips[0] || mine.requests[0];
   $('#active').hidden = !active || step !== 1;
   if (active) $('#active').innerHTML = `<ul class="list"><li><button class="row ico" id="go-trips">
       <span class="glyph">${svg('car')}</span>
       <span class="grow"><span class="t">You have a trip to ${esc(placeName(active.destination))}</span>
-      <span class="s">${active.state === 'grouped' ? 'Grouped' : 'Waiting for company'} · tap to view</span></span>
+      <span class="s">${active.trip ? 'Grouped' : 'Waiting for company'} · tap to view</span></span>
       ${svg('chev')}</button></li></ul>`;
-  const go = $('#go-trips'); if (go) go.addEventListener('click', () => showTab('trips'));
+  const go = $('#go-trips');
+  if (go) go.addEventListener('click', () => {
+    opened.add(active.trip ? 't' + active.trip : 'r' + active.request);
+    renderTrips(); showTab('trips');
+  });
 }
 // new messages appear without a reload while My trips is on screen (T16)
 setInterval(() => {
@@ -943,8 +1003,8 @@ async function loadPlaces(){
 async function refresh(){
   if (!session) return;
   try{
-    const [m, out] = await Promise.all([call('GET', '/me'), call('GET', '/requests')]);
-    showSignedIn(m); trips = out.requests; renderTrips();
+    const [m, out] = await Promise.all([call('GET', '/me'), call('GET', '/trips')]);
+    showSignedIn(m); mine = out; renderTrips();
   }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 

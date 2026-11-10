@@ -184,6 +184,10 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["me"]:
                     return 200, store.profile(self._who())
 
+                if method == "GET" and parts == ["trips"]:
+                    # trips, waiting requests and past rides as objects
+                    return 200, store.my_trips(self._who())
+
                 if parts == ["requests"]:
                     who = self._who()
                     if method == "GET":        # only ever your own (T4)

@@ -9,6 +9,7 @@ module translates for Postgres. Keeping the dialect knowledge in one file is
 the point: nothing else needs to know which database it is talking to.
 """
 import os
+import sys
 import re
 import sqlite3
 import threading
@@ -156,6 +157,27 @@ class Database:
         if column not in have:
             self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             self.commit()
+
+    def add_index(self, name, table, columns, unique=False, where=None):
+        """Create an index unless it exists; True if it is in place.
+
+        A unique index is the database's own guard on a rule, so a bug in
+        the code above cannot quietly break it. If a live database already
+        holds rows that break the rule, the index cannot be built: say so
+        and carry on, rather than refuse to start the app over old data.
+        """
+        sql = (f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS "
+               f"{name} ON {table} ({', '.join(columns)})"
+               + (f" WHERE {where}" if where else ""))
+        try:
+            self.execute(sql)
+            self.commit()
+            return True
+        except Exception as e:                      # existing rows break it
+            if self.engine == "sqlite":
+                self.conn.rollback()
+            print(f"warning: index {name} not created: {e}", file=sys.stderr)
+            return False
 
     def commit(self):
         # inside `with db.lock:` the block commits as a whole on exit; an

@@ -23,9 +23,9 @@ signed up for. The app shows an estimated fare but never takes money.
 | You cancel **more than 2 hours** before departure | no change |
 | You cancel **between 2 hours and 15 minutes** before departure | **−10** |
 | You try to cancel **less than 15 minutes** before departure | not allowed in the app |
-| You **took the ride** (checked in at the pickup by GPS, or pressed *I took this ride*) and nobody reported you | **+2** |
-| You **checked in at the pickup** by GPS | **+2**, and nobody can report you |
-| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−25** |
+| You **took the ride** (checked in at the pickup by GPS, or pressed *I took this ride*) and nobody reported you | **+10** |
+| You **checked in at the pickup** by GPS | **+10**, and nobody can report you |
+| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−20** |
 | Anything else (for example you forgot to confirm, but nobody reported you) | no change |
 
 The score never goes below 0 or above 100.
@@ -47,7 +47,7 @@ rules in the code.
    **Didn't turn up**.
 2. **Two hours after departure**, the ride is settled **once**, using the
    table above.
-3. Both conditions are needed for the −25: you didn't confirm **and** someone
+3. Both conditions are needed for the −20: you didn't confirm **and** someone
    else reported you. So one person cannot cost you points on their word
    alone, and simply forgetting to press the button does not cost you
    anything.
@@ -75,8 +75,9 @@ other students.
 - Asha is new, at 70, and cancels 3 hours before → still **70**.
 - Bhav is at 70 and cancels 1 hour before → **60**. A month later, without
   doing anything, he is back at **65**.
-- Chit is at 90, rides, and checks in at the pickup → **92**.
-- Dev is at 70, never confirms or checks in, and Asha reports him → **45**.
+- Chit is at 60, rides, and checks in at the pickup → **70**. One good ride
+  undoes one late cancel.
+- Dev is at 70, never confirms or checks in, and Asha reports him → **50**.
 - Esha forgets to confirm, but nobody reports her → stays the same.
 
 ---

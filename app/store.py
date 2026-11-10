@@ -690,7 +690,7 @@ class Store:
         Reporting is by handle so a reporter never needs to know, or reveal, an
         address. A report alone does nothing: it only counts against someone who
         also never confirmed the ride themselves (see `settle`). That is
-        deliberate - one rider should not be able to cost another 25 points on
+        deliberate - one rider should not be able to cost another points on
         their word alone.
         """
         row = self._own(email, rid)

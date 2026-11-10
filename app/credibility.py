@@ -13,8 +13,8 @@ LOW, HIGH = 0, 100
 FADE_HALF_LIFE_DAYS = 30   # below START, half the gap comes back in this time
 DAY = 24 * 60 * 60
 LATE_CANCEL_PENALTY = -10
-NO_SHOW_PENALTY = -25      # worse than cancelling late, which at least warns
-RODE_REWARD = +2           # so a score can recover; see below
+NO_SHOW_PENALTY = -20      # worse than cancelling late, which at least warns
+RODE_REWARD = +10          # so a score can recover; see below
 
 
 def clamp(score):

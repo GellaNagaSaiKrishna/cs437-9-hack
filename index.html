@@ -869,7 +869,9 @@ function pastCard(t){
     : t.rode
     ? `<li><div class="row"><span class="grow"><span class="pill good">${svg('check')}You took this ride</span></span></div></li>`
     : `<li><button class="row tint" data-rode="${t.request}" style="justify-content:center">I took this ride</button></li>`;
-  const note = t.settled ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns +2. You lose 25 only if you didn’t confirm and someone reported you.</p>`;
+  // the numbers come from the server's rule (app/credibility.py), never typed here
+  const rule = (me && me.credibility && me.credibility.rule) || null;
+  const note = t.settled || !rule ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</p>`;
   const pill = t.settled ? `<span class="pill info">Settled</span>`
     : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
   return card('p' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}`, pill,

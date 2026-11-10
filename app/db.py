@@ -189,6 +189,13 @@ def schema(db):
             id {db.serial_pk},
             cab_id INTEGER NOT NULL, sender TEXT NOT NULL,
             body TEXT NOT NULL, created {real} NOT NULL)""",
+        # every change to a score, with its reason, so the account can show
+        # how the score was worked out (#54); free cancels are kept too
+        f"""CREATE TABLE IF NOT EXISTS score_log (
+            id {db.serial_pk},
+            email TEXT NOT NULL, reason TEXT NOT NULL,
+            change {real} NOT NULL, destination TEXT,
+            created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS reports (
             cab_id INTEGER NOT NULL, reporter TEXT NOT NULL,
             accused TEXT NOT NULL,

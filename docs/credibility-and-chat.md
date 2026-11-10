@@ -28,6 +28,12 @@ signed up for. There is no money involved anywhere.
 
 The score never goes below 0 or above 100.
 
+**Where to see it:** tap your initial (top right). The account sheet shows the
+same table with your own counts, and **Your history** lists every change with
+its reason, including free cancels, so you can always see why your score is
+what it is. The numbers there come from the server, so they always match the
+rules in the code.
+
 ### How a ride is settled
 
 1. After the cab's departure time, everyone in that cab sees two things on

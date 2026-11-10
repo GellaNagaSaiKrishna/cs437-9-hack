@@ -802,6 +802,19 @@ class T18_VehicleAndPeopleTravelling(unittest.TestCase):
         v = s.view(A, 1)
         self.assertEqual((v["party"], v["vehicle"]), (1, "cab"))
 
+    def test_my_trips_shows_vehicle_and_people(self):
+        s = fresh(A, B, C)
+        self.post(s, A, vehicle="auto", party=2)
+        c = self.post(s, C, vehicle="cab", slots=(SLOT + HOUR,))
+        self.post(s, B, vehicle="auto")
+        over = s.my_trips(A)
+        trip = over["trips"][0]
+        self.assertEqual((trip["vehicle"], trip["people"]), ("auto", 3))
+        you = [r for r in trip["riders"] if r["you"]][0]
+        self.assertEqual(you["party"], 2)
+        waiting = s.my_trips(C)["requests"][0]
+        self.assertEqual((waiting["vehicle"], waiting["party"]), ("cab", 1))
+
     def test_the_page_asks_for_vehicle_and_people(self):
         page = (pathlib.Path(__file__).resolve().parent.parent
                 / "index.html").read_text(encoding="utf-8")
@@ -1395,7 +1408,9 @@ class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
     def test_the_page_counts_only_trips_that_are_not_over(self):
         page = (pathlib.Path(__file__).resolve().parent.parent
                 / "index.html").read_text(encoding="utf-8")
-        self.assertIn("trips.filter(t => !t.over)", page)
+        # since #64 the server leaves finished waits out of `trips` and
+        # `requests` (they go to `past`), so the badge counts just those two
+        self.assertIn("mine.trips.length + mine.requests.length", page)
 
 
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
@@ -1726,7 +1741,8 @@ class T15_ReloadingKeepsYourTrip(unittest.TestCase):
         page = PAGE.read_text(encoding="utf-8")
         start = page[page.index("async function restore"):]
         start = start[:start.index("\n}\n")]
-        self.assertIn("GET', '/requests'", page)
+        # the page loads trips from /trips since #64 (it was /requests)
+        self.assertIn("GET', '/trips'", page)
         self.assertIn("store.get()", page)
         self.assertNotIn("signedOut(", start)          # 401 is handled in call()
         self.assertRegex(start, r"setTimeout\(restore")
@@ -1774,6 +1790,179 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         cab = s._row(b)["cab_id"]
         emails = [s._row(m.id)["email"] for m in s._members(cab)]
         self.assertEqual(sorted(emails), [A, B])
+
+
+
+class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
+    """T4-T6 asked of one object. `Trip.refusal` is the single answer to
+    "can this request take a seat here?", used by placing, joining and
+    refilling alike, so the rule cannot drift between copies again."""
+
+    def trip(self, *members):
+        from app import models
+        return models.Trip(id=1, destination="kudasan", direction="from_campus",
+                           departure=SLOT, members=list(members))
+
+    def req(self, rid, email, **over):
+        from app import models
+        f = dict(id=rid, email=email, destination="kudasan",
+                 direction="from_campus", slots=(SLOT,), handbags=0,
+                 suitcases=0, state="waiting")
+        f.update(over)
+        return models.Request(**f)
+
+    def test_a_student_already_aboard_is_refused(self):
+        t = self.trip(self.req(1, A, state="grouped"))
+        self.assertIn("already", t.refusal(self.req(2, A)))
+        self.assertIsNone(t.refusal(self.req(3, B)))
+
+    def test_place_direction_time_and_room(self):
+        t = self.trip(self.req(1, A, state="grouped"))
+        self.assertIsNotNone(t.refusal(self.req(2, B, destination="gift_city")))
+        self.assertIsNotNone(t.refusal(self.req(2, B, direction="to_campus")))
+        self.assertIsNotNone(t.refusal(self.req(2, B, slots=(LATER,))))
+        full = self.trip(*[self.req(i, e, state="grouped")
+                           for i, e in enumerate((A, B, C, D), 1)])
+        self.assertEqual(full.seats_left, 0)
+        self.assertIsNotNone(full.refusal(self.req(9, E)))
+
+    def test_the_store_loads_trips_people_and_requests_as_objects(self):
+        s = fresh(A, B)
+        a, b = post(s, A, handbags=1), post(s, B, suitcases=1)
+        req = s.request(a)
+        self.assertTrue(req.is_grouped)
+        trip = s.trip(req.trip_id)
+        self.assertEqual(sorted(m.id for m in trip.members), sorted([a, b]))
+        self.assertEqual((trip.handbags, trip.suitcases, trip.riders), (1, 1, 2))
+        self.assertTrue(trip.has_student(B))
+        self.assertEqual(s.student(A).email, A)
+        self.assertEqual([r.id for r in s.requests_of(A)], [a])
+        with self.assertRaises(Error):
+            s.trip(999)
+
+
+
+class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
+    """T5 backed by the database: even a write that skips the code's checks
+    cannot give one student two seats in one cab."""
+
+    def test_a_direct_second_seat_is_rejected(self):
+        s = fresh(A, B)
+        a = post(s, A)
+        post(s, B)
+        cab = s._row(a)["cab_id"]
+        with self.assertRaises(Exception):
+            with s.lock:
+                s.db.execute(
+                    "INSERT INTO requests (email, destination, direction, "
+                    "handbags, suitcases, state, cab_id, created) "
+                    "VALUES (?, 'kudasan', 'from_campus', 0, 0, 'grouped', ?, ?)",
+                    (A, cab, NOW))
+        self.assertEqual(count(s, "requests"), 2)
+
+    def test_an_old_database_with_a_duplicate_still_starts(self):
+        import os
+        import tempfile
+        from app.db import Database
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        old = Database("sqlite://" + path)
+        old.execute("""CREATE TABLE requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL,
+            destination TEXT NOT NULL, direction TEXT NOT NULL,
+            handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'waiting', cab_id INTEGER,
+            accepted INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL)""")
+        for _ in range(2):
+            old.execute("INSERT INTO requests (email, destination, direction,"
+                        " handbags, suitcases, state, cab_id, created) VALUES"
+                        " (?, 'kudasan', 'from_campus', 0, 0, 'grouped', 1, 0)",
+                        (A,))
+        old.commit()
+        old.close()
+        with mock.patch("sys.stderr"):
+            s = Store("sqlite://" + path)           # warns, does not crash
+        self.assertEqual(count(s, "requests"), 2)
+        self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
+
+
+
+class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
+    """GET /trips: each trip an object with one object per rider, waiting
+    requests apart, rides that have left under `past`. Who a co-rider is
+    follows T9/T10 exactly as `view` does."""
+
+    def setUp(self):
+        self.s = fresh(A, B, C)
+        self.a = post(self.s, A, handbags=1)
+        self.b = post(self.s, B, suitcases=2)
+        self.c = post(self.s, C, slots=(LATER,), destination="gift_city")
+
+    def test_trip_waiting_request_and_riders_as_objects(self):
+        mine = self.s.my_trips(A)
+        self.assertEqual(len(mine["trips"]), 1)
+        self.assertEqual(mine["requests"], [])
+        self.assertEqual(mine["past"], [])
+        trip = mine["trips"][0]
+        self.assertEqual(trip["request"], self.a)
+        self.assertEqual(trip["departure"], SLOT)
+        self.assertEqual([r["label"] for r in trip["riders"]], ["You", "Rider 2"])
+        self.assertEqual(trip["riders"][1]["suitcases"], 2)
+        self.assertEqual((trip["handbags"], trip["suitcases"]), (1, 2))
+        self.assertEqual(trip["seats_left"], matching.MAX_SEATS - 2)
+        theirs = self.s.my_trips(C)
+        self.assertEqual(theirs["trips"], [])
+        self.assertEqual([r["request"] for r in theirs["requests"]], [self.c])
+        self.assertEqual(theirs["requests"][0]["slots"], [LATER])
+
+    def test_no_name_or_handle_before_the_reveal(self):
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        at(self.s, SLOT, 60)
+        text = repr(self.s.my_trips(A))
+        self.assertNotIn("bhav", text)
+        self.assertNotIn(self.s._handle(B), text)
+
+    def test_name_and_handle_after_the_reveal(self):
+        self.s.accept(A, self.a)
+        self.s.accept(B, self.b)
+        at(self.s, SLOT, 15)
+        other = self.s.my_trips(A)["trips"][0]["riders"][1]
+        self.assertEqual(other["name"], "bhav")
+        self.assertEqual(other["contact"], self.s._handle(B))
+        self.assertNotIn("phone", repr(self.s.my_trips(A)))
+
+    def test_after_departure_it_is_past_with_handles_to_report(self):
+        at(self.s, SLOT, -1)
+        mine = self.s.my_trips(A)
+        self.assertEqual(mine["trips"], [])
+        ride = mine["past"][0]
+        self.assertTrue(ride["departed"])
+        other = ride["riders"][1]
+        self.assertEqual(other["contact"], self.s._handle(B))
+        self.assertFalse(other["reported"])
+        self.assertNotIn("name", other)           # not accepted: never revealed
+        self.s.report_no_show(A, self.a, other["contact"])
+        self.assertTrue(self.s.my_trips(A)["past"][0]["riders"][1]["reported"])
+
+    def test_a_wait_whose_times_have_passed_is_past_not_upcoming(self):
+        # #65 on the object view: nothing left to wait for or cancel
+        self.assertEqual(len(self.s.my_trips(C)["requests"]), 1)
+        at(self.s, LATER, -1)
+        mine = self.s.my_trips(C)
+        self.assertEqual(mine["requests"], [])
+        self.assertEqual([r["request"] for r in mine["past"]], [self.c])
+        self.assertTrue(mine["past"][0]["over"])
+
+    def test_over_http_needs_a_session_and_returns_only_your_own(self):
+        server = live(self, self.s)
+        code, _ = server.call("GET", "/trips")
+        self.assertEqual(code, 401)
+        code, text = server.call("GET", "/trips", session=server.sign_in(C))
+        self.assertEqual(code, 200)
+        body = json.loads(text)
+        self.assertEqual(body["trips"], [])
+        self.assertEqual(len(body["requests"]), 1)
+        self.assertNotIn("bhav", text)
 
 
 class T17_TheScoreExplainsItself(unittest.TestCase):

@@ -152,7 +152,7 @@ push a group over any limit goes to another group or keeps waiting.
   form groups of at most four.
 
 ### T7 — Higher-credibility students are grouped together
-Each student has a credibility score (starts at 100). When there are more
+Each student has a credibility score (starts at 70, see T21). When there are more
 compatible requests than fit in one cab, the system fills groups starting from
 the highest credibility, so reliable riders end up together.
 - *Test:* five compatible requests with credibility 100, 100, 100, 100, 60;
@@ -301,6 +301,19 @@ group never changes (T8).
   four lowest together. The regroup runs once: a later score change moves
   nobody. A rider whose co-riders changed gets a notice and keeps their
   acceptance; a lone rider stays waiting.
+
+### T21 — Everyone starts in the middle, and old mistakes fade
+A new student starts at 70 (`credibility.START`), not at the maximum of 100,
+so a reliable record can rise above a newcomer's. A score below the start
+recovers on its own: the gap halves every 30 days
+(`FADE_HALF_LIFE_DAYS`), in whole points, and each recovery is recorded in
+the score history as "Old mistakes fading", so the start plus every
+recorded change is still the score. A score at or above the start never
+fades, and nothing fades past the start.
+- *Test:* a new student is at 70; 25 below the start, after 30 days the
+  score is 12.5 back (12 whole points), recorded as `fading`; after a
+  further long wait it reaches 70 and stops; a score of 90 is unchanged
+  after a year; the history still adds up to the score.
 
 ## Future scope (not in this version)
 

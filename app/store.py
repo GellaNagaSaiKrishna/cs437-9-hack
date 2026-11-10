@@ -175,6 +175,7 @@ class Store:
         return {
             "score": self.score(email),
             "rides": count("rode"),
+            "faded": sum(r["change"] for r in rows if r["reason"] == "fading"),
             "late_cancels": count("late_cancel"),
             "no_shows": count("no_show"),
             "rule": {"start": credibility.START, "min": credibility.LOW,
@@ -182,6 +183,7 @@ class Store:
                      "late_cancel": credibility.LATE_CANCEL_PENALTY,
                      "no_show": credibility.NO_SHOW_PENALTY,
                      "rode": credibility.RODE_REWARD},
+            "fade_half_life_days": credibility.FADE_HALF_LIFE_DAYS,
             "history": [{"reason": r["reason"], "change": r["change"],
                          "destination": r["destination"], "at": r["created"]}
                         for r in rows[:self.HISTORY_SHOWN]],
@@ -215,7 +217,31 @@ class Store:
             self.db.execute("DELETE FROM sessions WHERE token=?", (token,))
 
     def score(self, email):
+        self._fade(email)
         return self._user(email)["score"]
+
+    def _fade(self, email):
+        """Let old mistakes fade (T21), in whole points, recorded like any
+        other change so the history still adds up to the score."""
+        now_score = self._user(email)["score"]
+        if now_score >= credibility.START:
+            return
+        last = self.db.one("SELECT MAX(created) AS t FROM score_log "
+                           "WHERE email=?", (email,))
+        if last is None or last["t"] is None:
+            return
+        target = credibility.faded(now_score, self.clock() - last["t"])
+        gain = int(target - now_score)
+        if credibility.START - target < 1:      # the last part of a point
+            gain = credibility.START - now_score
+        if gain < 1:
+            return
+        with self.lock:
+            if self._user(email)["score"] != now_score:
+                return                       # someone else just changed it
+            self.db.execute("UPDATE users SET score=? WHERE email=?",
+                            (now_score + gain, email))
+            self._note(email, "fading", gain, None)
 
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,

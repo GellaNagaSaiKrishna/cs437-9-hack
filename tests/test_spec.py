@@ -644,6 +644,8 @@ class T7_HighCredibilityTogether(unittest.TestCase):
         they cannot share a cab with one another (6 > MAX_SUITCASES) while
         either one still fits beside the empty-handed four (T7)."""
         s = fresh(A, B, C, D, E, F)
+        for e in (A, B, C, D):                  # T21: the start is no longer 100
+            set_score(s, e, 100)
         ids = {e: post(s, e) for e in (A, B, C, D)}       # four 100s, no bags
         set_score(s, E, 50)
         set_score(s, F, 90)
@@ -1322,7 +1324,7 @@ class T17_SettledOnceEvenWhenTwoReadsRace(unittest.TestCase):
         for t in threads:
             t.join()
         s.score = real
-        self.assertEqual(s.score(B), 75)      # -25 once, not -50
+        self.assertEqual(s.score(B), credibility.START - 25)  # once, not twice
         self.assertEqual(s.score(A), 52)      # +2 once, not +4
 
 
@@ -1601,6 +1603,7 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
 
     def test_a_reward_at_the_maximum_shows_as_zero(self):
         s = fresh(A, B)
+        set_score(s, A, credibility.HIGH)       # T21: nobody starts there now
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
@@ -1626,8 +1629,9 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.confirm_ride(A, a)
         s.box["t"] = slot + 3 * HOUR
         s.my_requests(A)
-        self.assertEqual(s.score(A), credibility.START - 30 + 2)
         cred = s.profile(A)["credibility"]
+        # T21: over these six days part of the -30 has faded back
+        self.assertEqual(s.score(A), credibility.START - 30 + 2 + cred["faded"])
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))
         self.assertEqual(cred["score"], s.score(A))
@@ -1919,6 +1923,54 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         at(s, SLOT, 15)
         s.regroup_due()
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
+
+
+
+class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
+    def test_a_new_student_starts_at_seventy(self):
+        s = fresh(A)
+        self.assertEqual(credibility.START, 70)
+        self.assertEqual(s.score(A), 70)
+
+    def no_show(self, s):
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.report_no_show(B, b, s._handle(A))
+        s.box["t"] = SLOT + 3 * HOUR
+        s.settle_due()
+        self.assertEqual(s.score(A), credibility.START - 25)
+        return SLOT + 3 * HOUR
+
+    def test_half_the_gap_back_every_thirty_days(self):
+        s = fresh(A, B)
+        when = self.no_show(s)
+        s.box["t"] = when + 30 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START - 25 + 12)
+        hist = s.profile(A)["credibility"]["history"]
+        self.assertEqual((hist[0]["reason"], hist[0]["change"]), ("fading", 12))
+        s.box["t"] = when + 400 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START)    # never past it
+        s.box["t"] = when + 800 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START)
+        cred = s.profile(A)["credibility"]
+        self.assertEqual(credibility.START + sum(
+            h["change"] for h in cred["history"]), s.score(A))
+
+    def test_a_good_score_does_not_fade(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = SLOT + 3 * HOUR
+        s.settle_due()
+        self.assertEqual(s.score(A), credibility.START + 2)
+        s.box["t"] += 365 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START + 2)
+
+    def test_the_fade_rule(self):
+        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 57.5)
+        self.assertEqual(credibility.faded(90, 999 * credibility.DAY), 90)
+        self.assertEqual(credibility.faded(45, 0), 45)
 
 
 if __name__ == "__main__":

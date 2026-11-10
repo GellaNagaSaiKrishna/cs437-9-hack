@@ -910,7 +910,8 @@ const WHY = {
   late_cancel:    ['Cancelled late',                      'Between 2 hours and 15 minutes before'],
   no_show:        ['Reported as not turning up',          'You didn’t confirm, and a co-rider reported you'],
   cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
-  cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free']
+  cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free'],
+  fading:         ['Old mistakes fading',                 'Below the starting score, half the gap comes back every month']
 };
 function renderCredibility(c){
   const r = c.rule;
@@ -922,6 +923,7 @@ function renderCredibility(c){
     row(`Each late cancel: ${signed(r.late_cancel)}`, `${plural(c.late_cancels, 'late cancel')} so far`, signed(r.late_cancel * c.late_cancels)) +
     row(`Each no-show: ${signed(r.no_show)}`, `${plural(c.no_shows, 'no-show')} so far`, signed(r.no_show * c.no_shows)) +
     row('Free', 'Cancelling before anyone joins you, or more than 2 hours ahead', '0') +
+    row('Old mistakes fade', `Below ${r.start}, half the gap comes back every ${c.fade_half_life_days} days`, signed(c.faded || 0)) +
     `<li><div class="row"><span class="grow s">Kept between ${esc(r.min)} and ${esc(r.max)}, so a ride at ${esc(r.max)} adds nothing until you’ve lost points.</span></div></li>`;
   $('#sheet-history').innerHTML = c.history.length
     ? c.history.map(h => {
@@ -929,7 +931,7 @@ function renderCredibility(c){
         const end = h.change ? signed(h.change)
           : (h.reason === 'rode' ? `+0 (at ${r.max})` : 'Free');
         // plain strings: row() escapes them
-        return row(what + ' · ' + placeName(h.destination), fmt(h.at) + ' · ' + why, end);
+        return row(h.destination ? what + ' · ' + placeName(h.destination) : what, fmt(h.at) + ' · ' + why, end);
       }).join('')
     : `<li><div class="row"><span class="grow s">Nothing yet. Your score changes after a ride, a late cancel, or a no-show.</span></div></li>`;
 }

@@ -36,12 +36,55 @@ class Rows:
         return f"Row({self._d})"
 
 
+class Transaction:
+    """`with db.lock:` - one thread at a time, and all or nothing.
+
+    Every write in the store already runs inside `with self.lock:`, so making
+    that block a transaction makes every write atomic without touching the
+    store. If the block raises, everything it wrote is rolled back on both
+    engines. Re-entrant, so a locked method may call another; only the
+    outermost block commits.
+    """
+
+    def __init__(self, db):
+        self.db = db
+        self._mutex = threading.RLock()
+        self._depth = 0
+        self._tx = None
+
+    def __enter__(self):
+        self._mutex.acquire()
+        self._depth += 1
+        if self._depth == 1 and self.db.engine == "postgres":
+            self._tx = self.db.conn.transaction()
+            self._tx.__enter__()
+        return self
+
+    def __exit__(self, kind, value, tb):
+        try:
+            if self._depth == 1:
+                if self.db.engine == "postgres":
+                    tx, self._tx = self._tx, None
+                    tx.__exit__(kind, value, tb)      # commits or rolls back
+                elif kind is None:
+                    self.db.conn.commit()
+                else:
+                    self.db.conn.rollback()
+        finally:
+            self._depth -= 1
+            self._mutex.release()
+        return False
+
+    @property
+    def active(self):
+        return self._depth > 0
+
+
 class Database:
     """A connection that speaks the same API whichever engine is behind it."""
 
     def __init__(self, url=None):
         self.url = url or os.environ.get("DATABASE_URL") or "sqlite://:memory:"
-        self.lock = threading.Lock()
         if self.url.startswith("postgres"):
             self.engine = "postgres"
             import psycopg                      # only needed in deployment
@@ -51,6 +94,7 @@ class Database:
             path = self.url.replace("sqlite://", "") or ":memory:"
             self.conn = sqlite3.connect(path, check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
+        self.lock = Transaction(self)
 
     # --- dialect differences, all of them ----------------------------
     @property
@@ -63,13 +107,17 @@ class Database:
 
     # --- the API everything above uses -------------------------------
     def execute(self, sql, params=()):
-        cur = self.conn.cursor()
-        cur.execute(self._sql(sql), tuple(params))
-        return cur
+        # threads share one connection, so reads take the lock too; it is
+        # re-entrant, so this costs nothing inside a write transaction
+        with self.lock._mutex:
+            cur = self.conn.cursor()
+            cur.execute(self._sql(sql), tuple(params))
+            return cur
 
     def query(self, sql, params=()):
-        cur = self.execute(sql, params)
-        rows = cur.fetchall()
+        with self.lock._mutex:
+            cur = self.execute(sql, params)
+            rows = cur.fetchall()
         if self.engine == "sqlite":
             return rows
         cols = [c.name for c in cur.description]
@@ -92,8 +140,27 @@ class Database:
                 self.execute(statement)
         self.commit()
 
-    def commit(self):
+    def add_column_if_missing(self, table, column, decl):
+        """Add a column to a table that already exists.
+
+        CREATE TABLE IF NOT EXISTS does nothing to a table the live database
+        already has, so a column added to the schema later would be missing
+        in production and every query naming it would fail on deploy.
+        """
         if self.engine == "sqlite":
+            have = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+        else:
+            have = {r["column_name"] for r in self.query(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = ?", (table,))}
+        if column not in have:
+            self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            self.commit()
+
+    def commit(self):
+        # inside `with db.lock:` the block commits as a whole on exit; an
+        # early commit here would make a half-finished write permanent
+        if self.engine == "sqlite" and not self.lock.active:
             self.conn.commit()
 
     def close(self):
@@ -109,11 +176,23 @@ def schema(db):
     return [
         f"""CREATE TABLE IF NOT EXISTS users (
             email TEXT PRIMARY KEY, name TEXT NOT NULL,
-            phone TEXT NOT NULL, score {real} NOT NULL)""",
+            phone TEXT NOT NULL, score {real} NOT NULL,
+            handle TEXT)""",
+        f"""CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY, email TEXT NOT NULL,
+            expires {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS cabs (
             id {db.serial_pk},
             destination TEXT NOT NULL, direction TEXT NOT NULL,
-            departure {real} NOT NULL)""",
+            departure {real} NOT NULL, settled INTEGER NOT NULL DEFAULT 0)""",
+        f"""CREATE TABLE IF NOT EXISTS messages (
+            id {db.serial_pk},
+            cab_id INTEGER NOT NULL, sender TEXT NOT NULL,
+            body TEXT NOT NULL, created {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS reports (
+            cab_id INTEGER NOT NULL, reporter TEXT NOT NULL,
+            accused TEXT NOT NULL,
+            PRIMARY KEY (cab_id, reporter, accused))""",
         f"""CREATE TABLE IF NOT EXISTS requests (
             id {db.serial_pk},
             email TEXT NOT NULL, destination TEXT NOT NULL,
@@ -121,6 +200,7 @@ def schema(db):
             handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting',
             cab_id INTEGER, accepted INTEGER NOT NULL DEFAULT 0,
+            rode INTEGER NOT NULL DEFAULT 0,
             created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS request_slots (
             request_id INTEGER NOT NULL, departure {real} NOT NULL,

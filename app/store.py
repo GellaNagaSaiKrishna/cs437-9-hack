@@ -5,10 +5,10 @@ before" is derived from the server's own clock - never from anything a client
 sends. Tests inject a fake `clock` instead, so they stay deterministic.
 
 A raw phone number is stored (we need something to mask) but never leaves this
-module un-masked - see `mask_contact` and SPEC T10.
+module un-masked - see `new_handle` and SPEC T10.
 """
-import hashlib
 import math
+import secrets
 import time
 
 from app import auth, credibility, matching, places
@@ -17,6 +17,7 @@ from app.db import Database, schema
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
+SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 DIRECTIONS = ("from_campus", "to_campus")
 
 
@@ -28,10 +29,17 @@ class NotYours(Error):
     """Acting on someone else's request (SPEC T12)."""
 
 
-def mask_contact(email):
-    """A per-app relay handle. Never the real number (SPEC T10)."""
-    digest = hashlib.sha256(email.encode()).hexdigest()
-    return f"relay-{digest[:8]}@share.iitgn"
+def new_handle():
+    """A fresh relay handle, drawn at random (SPEC T10).
+
+    It must not be derived from the email. A hash of the address looks masked
+    but is not: IITGN addresses follow a predictable shape, so an attacker
+    hashes guesses until one matches and the partner is named. That is a
+    guessing attack against a short, public-format input, and no amount of
+    hashing fixes it - so the handle carries no information about the account
+    at all and is stored instead of recomputed.
+    """
+    return f"relay-{secrets.token_hex(5)}@share.iitgn"
 
 
 class Store:
@@ -42,6 +50,13 @@ class Store:
         self.lock = self.db.lock
         self.clock = clock
         self.db.script(schema(self.db))
+        # columns added after the live database was created (see db.py)
+        self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("users", "handle", "TEXT")
+        self.db.add_column_if_missing("requests", "rode",
+                                      "INTEGER NOT NULL DEFAULT 0")
+        self.db.add_column_if_missing("cabs", "settled",
+                                      "INTEGER NOT NULL DEFAULT 0")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -56,8 +71,10 @@ class Store:
                                 (name, email))
             else:
                 self.db.execute(
-                    "INSERT INTO users(email,name,phone,score) VALUES(?,?,?,?)",
-                    (email, name, "0000000000", credibility.START))
+                    "INSERT INTO users(email,name,phone,score,handle) "
+                    "VALUES(?,?,?,?,?)",
+                    (email, name, "0000000000", credibility.START,
+                     new_handle()))
             self.db.commit()
         return email
 
@@ -67,9 +84,48 @@ class Store:
             raise Error("no session: sign in with a verified IITGN account")
         return row
 
+    def _handle(self, email):
+        """This account's relay handle, minting one if the row predates it."""
+        row = self._user(email)
+        handle = row["handle"] if "handle" in row.keys() else None
+        if not handle:
+            handle = new_handle()
+            with self.lock:
+                self.db.execute("UPDATE users SET handle=? WHERE email=?",
+                                (handle, email))
+                self.db.commit()
+        return handle
+
     def profile(self, email):
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": u["score"]}
+
+    # --- sessions (#33): in the database, so they survive a restart or a
+    # redeploy and work across more than one server instance, and they expire
+    def start_session(self, email):
+        self._user(email)
+        token = secrets.token_urlsafe(24)
+        with self.lock:
+            self.db.execute("DELETE FROM sessions WHERE expires <= ?",
+                            (self.clock(),))
+            self.db.execute(
+                "INSERT INTO sessions(token,email,expires) VALUES(?,?,?)",
+                (token, email, self.clock() + SESSION_LIFE))
+        return token
+
+    def session_email(self, token):
+        """The signed-in email for this token, or None if unknown or expired."""
+        if not token:
+            return None
+        row = self.db.one("SELECT email, expires FROM sessions WHERE token=?",
+                          (token,))
+        if row is None or row["expires"] <= self.clock():
+            return None
+        return row["email"]
+
+    def end_session(self, token):
+        with self.lock:
+            self.db.execute("DELETE FROM sessions WHERE token=?", (token,))
 
     def score(self, email):
         return self._user(email)["score"]
@@ -109,17 +165,23 @@ class Store:
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
         with self.lock:
-            rid = self.db.insert_returning_id(
-                "INSERT INTO requests(email,destination,direction,handbags,"
-                "suitcases,created) VALUES(?,?,?,?,?,?)",
-                (email, destination, direction, handbags, suitcases,
-                 self.clock()))
-            for s in slots:
-                self.db.execute(
-                    "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
-                    (rid, s))
-            self._place(rid)
-            self.db.commit()
+            return self._insert_and_place(email, destination, direction,
+                                          slots, handbags, suitcases)
+
+    def _insert_and_place(self, email, destination, direction, slots,
+                          handbags, suitcases):
+        """Write a validated request and place it. Caller holds the lock."""
+        rid = self.db.insert_returning_id(
+            "INSERT INTO requests(email,destination,direction,handbags,"
+            "suitcases,created) VALUES(?,?,?,?,?,?)",
+            (email, destination, direction, handbags, suitcases,
+             self.clock()))
+        for s in slots:
+            self.db.execute(
+                "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
+                (rid, s))
+        self._place(rid)
+        self.db.commit()
         return rid
 
     # --- reading the database as matcher objects ---------------------
@@ -151,6 +213,16 @@ class Store:
                             slots, row["handbags"], row["suitcases"],
                             self.score(row["email"]), row["created"])
 
+    def _member_rows(self, cab_id):
+        """(request id, email) for each member. `Req` carries no email, so the
+        rules that need to credit or penalise a person read it here."""
+        return [(r["id"], r["email"]) for r in self.db.query(
+            "SELECT id,email FROM requests WHERE cab_id=? AND state='grouped' "
+            "ORDER BY id", (cab_id,))]
+
+    def _member_emails(self, cab_id):
+        return [e for _, e in self._member_rows(cab_id)]
+
     def _members(self, cab_id):
         return [self._as_req(r) for r in self.db.query(
             "SELECT * FROM requests WHERE cab_id=? AND state='grouped' "
@@ -173,6 +245,104 @@ class Store:
     def _unseat(self, rid):
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
+
+    def _tell(self, rid, why):
+        """Leave a notice on a rider whose group changed under them.
+
+        `why` is what happened; if they were placed again straight away the
+        notice says their group moved instead, since that is what they need
+        to know. Shown on their trip until they dismiss it."""
+        if self._row(rid)["state"] == "grouped":
+            why = "moved"
+        self.db.execute("UPDATE requests SET notice=? WHERE id=?", (why, rid))
+
+    def dismiss_notice(self, email, rid):
+        with self.lock:
+            self._own(email, rid)
+            self.db.execute("UPDATE requests SET notice=NULL WHERE id=?", (rid,))
+            self.db.commit()
+
+    def open_slots(self, email, destination, direction,
+                   handbags=0, suitcases=0):
+        """Departure times this student could join right now (T4).
+
+        A time is open when someone else is already going there at that time -
+        either a cab with room, or a student still waiting for company - it is
+        more than 15 minutes away, and this student's luggage would still fit.
+
+        Only counts are returned. Never a name, handle or address, so browsing
+        tells nobody who they would ride with (T9). Joining is just posting a
+        request with that one time; the usual placing rules then seat them, so
+        credibility ordering still applies (T7, T8).
+        """
+        self._user(email)
+        if destination not in places.PLACES or destination == places.CAMPUS:
+            raise Error(f"unknown destination: {destination}")
+        if direction not in DIRECTIONS:
+            raise Error(f"unknown direction: {direction}")
+        try:
+            handbags, suitcases = int(handbags), int(suitcases)
+        except (TypeError, ValueError):
+            raise Error("luggage counts must be whole numbers")
+        if handbags < 0 or suitcases < 0:
+            raise Error("luggage counts cannot be negative")
+        me = matching.Req(0, destination, direction, (), handbags, suitcases)
+        found = {}
+        # cabs with a seat left
+        for c in self.db.query(
+                "SELECT id, departure FROM cabs WHERE destination=? "
+                "AND direction=?", (destination, direction)):
+            d = c["departure"]
+            if self._fixed(d) or d <= self.clock():
+                continue
+            members = self._members(c["id"])
+            if any(self._row(m.id)["email"] == email for m in members):
+                continue
+            if members and matching.fits(members + [me]):
+                found[d] = max(found.get(d, []), members, key=len)
+        # students waiting alone who offered this time
+        for r in self._waiting(destination, direction):
+            if self._row(r.id)["email"] == email:
+                continue
+            for d in r.slots:
+                if self._fixed(d) or d <= self.clock() or d in found:
+                    continue
+                if matching.fits([r, me]):
+                    found[d] = [r]
+        out = []
+        for d, members in sorted(found.items()):
+            out.append({
+                "departure": d,
+                "riders": len(members),
+                "seats_left": matching.MAX_SEATS - len(members) - 1,
+                "suitcases_left": matching.MAX_SUITCASES
+                    - sum(m.suitcases for m in members) - suitcases,
+                "handbags_left": matching.MAX_HANDBAGS
+                    - sum(m.handbags for m in members) - handbags})
+        return out
+
+    def join_time(self, email, destination, direction, departure,
+                  handbags=0, suitcases=0):
+        """Join a time from `open_slots`, but only if it is still open.
+
+        The list a student sees can be stale: between loading it and pressing
+        Join, the person they would have joined may be grouped at another of
+        their times. Posting anyway would leave them alone at that time while
+        the page said they had joined someone. Checking and writing under one
+        lock means the answer is either "you're in" or "that ride just filled".
+        """
+        try:
+            departure = float(departure)
+        except (TypeError, ValueError):
+            raise Error("that is not a time")
+        with self.lock:
+            still_open = {o["departure"] for o in self.open_slots(
+                email, destination, direction, handbags, suitcases)}
+            if departure not in still_open:
+                raise Error("That ride just filled. Pick another time.")
+            return self._insert_and_place(email, destination, direction,
+                                          [departure], int(handbags),
+                                          int(suitcases))
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
@@ -206,6 +376,7 @@ class Store:
                     self._unseat(out.id)
                     self._seat(rid, cab_id)
                     self._place(out.id)
+                    self._tell(out.id, "displaced")
                     return True
             others = [r for r in self._waiting(me.destination, me.direction)
                       if r.id != rid and slot in r.slots]
@@ -229,6 +400,7 @@ class Store:
             self.db.execute("DELETE FROM cabs WHERE id=?", (cab_id,))
             for m in members:
                 self._place(m.id)
+                self._tell(m.id, "partner_left")
             return
         cab = self._cab(cab_id)
         for cand in matching.by_credibility(
@@ -236,6 +408,143 @@ class Store:
             if cab["departure"] in cand.slots and matching.fits(members + [cand]):
                 self._seat(cand.id, cab_id)
                 members.append(cand)
+
+    # --- messages between the members of one cab (T16) ----------------
+    MESSAGE_MAX = 500
+
+    def send_message(self, email, rid, body):
+        """Post a message to this rider's group.
+
+        Senders appear as their relay handle, never their address. Because the
+        handle carries no information about the account, members can coordinate
+        a pickup before the reveal without learning who anyone is - which is
+        what makes this safe to allow from the moment a group forms rather than
+        only at T-15 (T9, T10, T16).
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group yet")
+        if not isinstance(body, str) or not body.strip():
+            raise Error("a message cannot be empty")
+        body = body.strip()
+        if len(body) > self.MESSAGE_MAX:
+            raise Error(f"a message cannot be longer than {self.MESSAGE_MAX} characters")
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
+                (row["cab_id"], self._handle(email), body, self.clock()))
+            self.db.commit()
+        return "sent"
+
+    def messages(self, email, rid):
+        """Every message in this rider's group, oldest first.
+
+        Only a member of the cab can read them (T12). Each message says whether
+        the reader sent it, so the page can show it as theirs without the
+        server ever naming an address.
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            return []
+        mine = self._handle(email)
+        return [{"from": m["sender"], "mine": m["sender"] == mine,
+                 "body": m["body"], "at": m["created"]}
+                for m in self.db.query(
+                    "SELECT sender,body,created FROM messages WHERE cab_id=? "
+                    "ORDER BY created, id", (row["cab_id"],))]
+    # --- after the ride: who turned up (T17) ---------------------------
+    SETTLE_AFTER = 2 * 60 * 60        # seconds after departure
+
+    def _after_departure(self, cab_id):
+        return self.clock() >= self._cab(cab_id)["departure"]
+
+    def confirm_ride(self, email, rid):
+        """Say you took the ride. Only once the cab has left."""
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group")
+        if not self._after_departure(row["cab_id"]):
+            raise Error("the cab has not left yet")
+        with self.lock:
+            self.db.execute("UPDATE requests SET rode=1 WHERE id=?", (rid,))
+            self.db.commit()
+        return "confirmed"
+
+    def report_no_show(self, email, rid, handle):
+        """Report a co-rider, named by their relay handle, as not turning up.
+
+        Reporting is by handle so a reporter never needs to know, or reveal, an
+        address. A report alone does nothing: it only counts against someone who
+        also never confirmed the ride themselves (see `settle`). That is
+        deliberate - one rider should not be able to cost another 25 points on
+        their word alone.
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group")
+        if not self._after_departure(row["cab_id"]):
+            raise Error("the cab has not left yet")
+        members = {self._handle(e): e for e in self._member_emails(row["cab_id"])}
+        if handle == self._handle(email):
+            raise Error("you cannot report yourself")
+        if handle not in members:
+            raise Error("that handle is not in your cab")
+        with self.lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused) "
+                "VALUES(?,?,?)" if self.db.engine == "sqlite" else
+                "INSERT INTO reports(cab_id,reporter,accused) VALUES(?,?,?) "
+                "ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email), handle))
+            self.db.commit()
+        return "reported"
+
+    def settle(self, cab_id):
+        """Apply the outcome of one ride, once, two hours after departure.
+
+        A member loses points only when both are true: they never confirmed the
+        ride, and at least one other member reported them. Requiring both means
+        a lone accusation cannot cost anyone anything, and someone who simply
+        forgot to confirm is not punished for forgetfulness alone.
+
+        Everyone who did confirm, and was not reported, earns a little back.
+        """
+        cab = self._cab(cab_id)
+        if cab["settled"]:
+            return "already settled"
+        if self.clock() < cab["departure"] + self.SETTLE_AFTER:
+            raise Error("too early to settle this ride")
+        accused = {r["accused"] for r in self.db.query(
+            "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
+        for rid_, email in self._member_rows(cab_id):
+            row = self._row(rid_)
+            handle = self._handle(email)
+            score = self.score(email)
+            if not row["rode"] and handle in accused:
+                new = credibility.after_no_show(score)
+            elif row["rode"] and handle not in accused:
+                new = credibility.after_rode(score)
+            else:
+                continue
+            with self.lock:
+                self.db.execute("UPDATE users SET score=? WHERE email=?",
+                                (new, email))
+                self.db.commit()
+        with self.lock:
+            self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
+            self.db.commit()
+        return "settled"
+
+    def settle_due(self):
+        """Settle every ride whose two-hour window has passed."""
+        done = 0
+        for row in self.db.query("SELECT id FROM cabs WHERE settled=0"):
+            try:
+                if self.settle(row["id"]) == "settled":
+                    done += 1
+            except Error:
+                pass          # not due yet
+        return done
 
     def group_of(self, rid):
         """Request ids sharing this request's cab, or None while waiting."""
@@ -292,7 +601,8 @@ class Store:
                "destination": row["destination"],
                "direction": row["direction"], "slots": self._offered(rid),
                "handbags": row["handbags"], "suitcases": row["suitcases"],
-               "accepted": bool(row["accepted"]), "group": None}
+               "accepted": bool(row["accepted"]), "group": None,
+               "notice": row["notice"]}
         if row["state"] != "grouped":
             return out
         cab = self._cab(row["cab_id"])
@@ -311,11 +621,17 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": mask_contact(r["email"])})
+                        {"name": u["name"], "contact": self._handle(r["email"])})
         out["group"] = group
         return out
 
     def my_requests(self, email):
+        # Settle any ride whose window has passed. Issue #19 was exactly this
+        # gap: close_attendance and decay_all existed but nothing ever called
+        # them, so the penalty never actually applied in a running app. Doing
+        # it on the read keeps the app free of a scheduler while still making
+        # the rule real.
+        self.settle_due()
         self._user(email)
         return [self.view(email, r["id"]) for r in self.db.query(
             "SELECT id FROM requests WHERE email=? ORDER BY id DESC", (email,))]

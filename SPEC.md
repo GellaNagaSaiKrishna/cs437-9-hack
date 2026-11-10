@@ -121,13 +121,19 @@ count, is refused.
 - *Test:* post without luggage counts → refused; post with `1 suitcase,
   2 handbags` → stored with those counts.
 
-### T4 — The system forms the group; nobody chooses
+### T4 — A student may pick a time; never a person
 Requests are grouped only when they share the same destination, the same
-direction, and at least one common slot. Students never see a list of other
-people's requests and never pick their co-passengers.
+direction, and at least one common slot. A student may see which departure
+times to their destination already have someone going and still have room
+for their luggage, and choose one of those times; they never see who is going,
+never see another student's request, and never pick their co-passengers. The
+system still decides who sits in which cab.
 - *Test:* two compatible requests → grouped together. Different destination,
   opposite direction, or no common slot → never grouped. There is no endpoint
-  that lists other students' requests.
+  that lists other students' requests. The open-times list carries counts only
+  — no name, handle or address — omits the student's own requests, omits full
+  cabs, times within 15 minutes and times their luggage would not fit; posting
+  for a listed time places the student in that group.
 
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
@@ -221,6 +227,30 @@ every endpoint, and the student must sign in with Google again.
   session → 401 each time.
 
 ---
+
+### T16 — Members of one cab can message each other
+Once a group forms, its members can send short messages to each other and read
+the group's messages, so they can agree where and when to meet. A sender is
+shown only as their relay handle, never as an address, so this works before the
+reveal without telling anyone who the others are. Nobody outside the cab can
+read or post, and a rider still waiting has no thread.
+- *Test:* two grouped riders exchange messages and each sees both, marked as
+  theirs or not; the payload contains no email address; a rider in another cab
+  is refused on both reading and posting; a waiting rider has no thread; empty,
+  whitespace-only, non-string and over-long bodies are refused.
+
+### T17 — Not turning up costs credibility, and riding earns it back
+After the cab has left, each member may confirm they took the ride, and may
+report a co-rider, by relay handle, as not having turned up. Two hours after
+departure the ride is settled once. A member loses 25 points only if they both
+never confirmed and were reported by at least one other member; a member who
+confirmed and was reported by nobody gains 2 back. A ride is never settled
+twice, and nothing can be confirmed or reported before the cab leaves.
+- *Test:* confirming or reporting before departure is refused; reporting
+  yourself or a handle outside your cab is refused; settling before the two
+  hours is refused; after it, a member who neither confirmed nor was reported
+  is unchanged, one who was reported but never confirmed drops 25, one who
+  confirmed and was not reported gains 2, and settling again changes nothing.
 
 ## Future scope (not in this version)
 

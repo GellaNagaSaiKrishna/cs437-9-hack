@@ -18,7 +18,7 @@ from unittest import mock                                    # noqa: E402
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
 from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
-                       NotYours, Store, mask_contact)
+                       NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
                     for n in ("asha", "bhav", "chit", "dev", "esha", "farid"))
@@ -55,6 +55,16 @@ def fresh(*emails):
     box = {"t": NOW}
     s = Store(clock=lambda: box["t"])
     s.box = box
+    if s.db.engine == "postgres":
+        # In-memory SQLite gives every store a blank database; one shared
+        # Postgres database does not, so earlier tests' riders would join
+        # later tests' groups. Start each store empty, as SQLite does.
+        tables = [r["table_name"] for r in s.db.query(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public'")]
+        if tables:
+            s.db.execute("TRUNCATE " + ", ".join(tables)
+                         + " RESTART IDENTITY CASCADE")
     for e in emails:
         s.sign_in("token", lambda t, e=e: claims(e))
     return s
@@ -125,6 +135,67 @@ def live(test, store, names=None, **kw):
     server = Live(store, names, **kw)
     test.addCleanup(server.close)
     return server
+
+
+class T15_SessionsAreStoredAndExpire(unittest.TestCase):
+    """Issue #33: sessions lived in a Python dict - lost on every restart or
+    redeploy, never expiring, and not shared between server instances."""
+
+    def test_a_session_survives_a_restart(self):
+        import tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        first = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(first.db.close)
+        first.sign_in("t", lambda t: claims(A))
+        token = first.start_session(A)
+        again = Store("sqlite://" + path, clock=lambda: NOW)   # a restart
+        self.addCleanup(again.db.close)
+        self.assertEqual(again.session_email(token), A)
+
+    def test_a_session_expires(self):
+        s = fresh(A)
+        token = s.start_session(A)
+        s.box["t"] = NOW + 14 * 24 * HOUR - 1
+        self.assertEqual(s.session_email(token), A)
+        s.box["t"] = NOW + 14 * 24 * HOUR
+        self.assertIsNone(s.session_email(token))
+
+    def test_unknown_and_ended_sessions_are_refused(self):
+        s = fresh(A)
+        self.assertIsNone(s.session_email("nope"))
+        self.assertIsNone(s.session_email(""))
+        token = s.start_session(A)
+        s.end_session(token)
+        self.assertIsNone(s.session_email(token))
+
+
+class T1_SlowSignInBlocksNobody(unittest.TestCase):
+    """Issue #33: the server handled one request at a time, so one slow call
+    to Google (up to 5 s) froze the app for every other student."""
+
+    def test_other_requests_are_answered_during_a_slow_sign_in(self):
+        import time
+        from app.server import serve
+        def slow_google(token):
+            time.sleep(1.5)
+            return claims(token)
+        httpd = serve(fresh(), verifier=slow_google)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        signin = urllib.request.Request(
+            base + "/signin", method="POST",
+            data=json.dumps({"token": A}).encode(),
+            headers={"Content-Type": "application/json"})
+        threading.Thread(target=lambda: urllib.request.urlopen(signin, timeout=5),
+                         daemon=True).start()
+        time.sleep(0.2)                        # the slow sign-in is now running
+        started = time.monotonic()
+        with urllib.request.urlopen(base + "/config", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self.assertLess(time.monotonic() - started, 0.5)
 
 
 class T1_NeverNonIitgnMembers(unittest.TestCase):
@@ -277,6 +348,26 @@ class T2_PostWithSeveralSlots(unittest.TestCase):
         self.assertEqual(body["requests"][0]["state"], "waiting")
 
 
+class T2_PostIsAllOrNothing(unittest.TestCase):
+    """Issue #33: a write that fails halfway must leave nothing behind.
+
+    On Postgres every statement committed on its own (autocommit); on SQLite a
+    half-finished insert stayed in the open transaction and was committed by
+    whatever wrote next. Either way a request could exist with no slots."""
+
+    def test_failure_after_the_first_insert_leaves_no_request(self):
+        s = fresh(A)
+        def boom(rid):
+            raise RuntimeError("simulated failure while grouping")
+        real, s._place = s._place, boom
+        with self.assertRaises(RuntimeError):
+            post(s, A)
+        s._place = real
+        post(s, A, slots=(LATER,))               # an ordinary later write
+        self.assertEqual(count(s, "requests"), 1)
+        self.assertEqual(count(s, "request_slots"), 1)
+
+
 class T3_DeclareLuggage(unittest.TestCase):
     def test_missing_counts_refused(self):
         s = fresh(A)
@@ -320,6 +411,170 @@ class T4_SystemFormsTheGroup(unittest.TestCase):
         self.assertEqual(body["requests"], [])
         for path in ("/slots", "/requests/all", "/requests/open", "/groups"):
             self.assertEqual(app.call("GET", path, session=b)[0], 404, path)
+
+
+class T4_PickATimeNeverAPerson(unittest.TestCase):
+    """The amended half of T4: choosing a departure time, not a person."""
+
+    def test_lists_counts_only_and_hides_your_own(self):
+        s = fresh(A, B, C, D)
+        post(s, B)                                    # waiting alone at SLOT
+        post(s, C, slots=(LATER,)); post(s, D, slots=(LATER,))
+        mine = post(s, A, slots=(NOW + 9 * HOUR,))    # A's own, must not show
+        slots = s.open_slots(A, "kudasan", "from_campus")
+        self.assertEqual([o["departure"] for o in slots], [SLOT, LATER])
+        self.assertEqual([o["riders"] for o in slots], [1, 2])
+        text = repr(slots)
+        for leak in ("@", "relay-", "bhav", "chit", "dev"):
+            self.assertNotIn(leak, text)
+        self.assertIsNotNone(mine)
+
+    def test_joining_a_listed_time_lands_in_that_group(self):
+        s = fresh(A, B, C)
+        b, c = post(s, B, slots=(LATER,)), post(s, C, slots=(LATER,))
+        a = post(s, A, slots=(LATER,))
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b, c]))
+
+    def test_full_cab_is_not_listed(self):
+        s = fresh(A, B, C, D, E)
+        for e in (B, C, D, E):
+            post(s, e)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_luggage_that_would_not_fit_is_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, suitcases=2); post(s, C)
+        self.assertEqual(
+            s.open_slots(A, "kudasan", "from_campus", suitcases=2), [])
+        self.assertEqual(
+            len(s.open_slots(A, "kudasan", "from_campus", suitcases=1)), 1)
+
+    def test_times_inside_fifteen_minutes_are_not_listed(self):
+        s = fresh(A, B)
+        post(s, B)
+        at(s, SLOT, 10)
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_other_destination_and_direction_not_listed(self):
+        s = fresh(A, B, C)
+        post(s, B, destination="airport")
+        post(s, C, direction="to_campus")
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+
+    def test_bad_input_refused(self):
+        s = fresh(A)
+        for kw in (dict(destination="mumbai"), dict(direction="sideways"),
+                   dict(suitcases=-1)):
+            args = dict(destination="kudasan", direction="from_campus")
+            args.update(kw)
+            with self.assertRaises(Error):
+                s.open_slots(A, **args)
+
+    def test_over_http_needs_a_session(self):
+        s = fresh()
+        app = live(self, s)
+        self.assertEqual(app.call(
+            "GET", "/open-slots?destination=kudasan")[0], 401)
+        a = app.sign_in(A)
+        code, text = app.call(
+            "GET", "/open-slots?destination=kudasan&direction=from_campus",
+            session=a)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(json.loads(text)["slots"], [])
+
+
+class T4_MultiSlotEdgeCases(unittest.TestCase):
+    """A request offers several times but rides at one. What happens to the
+    people who joined one of those times when the plan changes."""
+
+    NOON = SLOT + 3 * HOUR
+
+    def test_grouping_at_one_time_withdraws_the_others(self):
+        s = fresh(A, B, C)
+        post(s, B, slots=(SLOT, self.NOON))
+        post(s, A, slots=(self.NOON,))
+        times = [o["departure"] for o in s.open_slots(C, "kudasan", "from_campus")]
+        self.assertNotIn(SLOT, times)          # B's other time is gone
+
+    def test_partner_leaves_and_you_are_told(self):
+        s = fresh(A, B)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        a = post(s, A, slots=(SLOT,))
+        s.cancel(B, b)
+        view = s.view(A, a)
+        self.assertEqual(view["state"], "waiting")
+        self.assertEqual(view["notice"], "partner_left")
+        s.dismiss_notice(A, a)
+        self.assertIsNone(s.view(A, a)["notice"])
+
+    def test_displaced_and_told(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, B, 60)
+        b = post(s, B)
+        for e in (C, D, E):
+            post(s, e)
+        post(s, A)                             # a 100 takes the 60's seat
+        self.assertEqual(s.view(B, b)["notice"], "displaced")
+
+    def test_displaced_but_placed_again_is_told_it_moved(self):
+        s = fresh(A, B, C, D, E, F)
+        set_score(s, B, 60)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        for e in (C, D, E):
+            post(s, e)
+        post(s, F, slots=(self.NOON,))         # someone B can ride with at noon
+        post(s, A)
+        view = s.view(B, b)
+        self.assertEqual(view["state"], "grouped")
+        self.assertEqual(view["notice"], "moved")
+
+    def test_join_refuses_a_time_that_just_filled(self):
+        s = fresh(A, B, C)
+        post(s, B, slots=(SLOT, self.NOON))
+        seen = [o["departure"] for o in s.open_slots(A, "kudasan", "from_campus")]
+        self.assertIn(self.NOON, seen)          # A's list shows B at noon
+        post(s, C, slots=(SLOT,))               # meanwhile C takes B at nine
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", self.NOON)
+        self.assertEqual(count(s, "requests"), 2)   # nothing left behind for A
+
+    def test_join_an_open_time_lands_you_in_it(self):
+        s = fresh(A, B)
+        b = post(s, B, slots=(SLOT, self.NOON))
+        a = s.join_time(A, "kudasan", "from_campus", self.NOON)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+
+    def test_an_existing_database_gains_the_notice_column(self):
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "email TEXT NOT NULL, destination TEXT NOT NULL, "
+                    "direction TEXT NOT NULL, handbags INTEGER NOT NULL, "
+                    "suitcases INTEGER NOT NULL, state TEXT NOT NULL DEFAULT "
+                    "'waiting', cab_id INTEGER, accepted INTEGER NOT NULL "
+                    "DEFAULT 0, created REAL NOT NULL)")
+        old.commit(); old.close()
+        s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(s.db.close)
+        s.sign_in("t", lambda t: claims(A))
+        a = post(s, A)
+        self.assertIsNone(s.view(A, a)["notice"])
+
+    def test_join_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        app.call("POST", "/requests", {"destination": "kudasan",
+                 "slots": [SLOT], "handbags": 0, "suitcases": 0}, sb)
+        code, text = app.call("POST", "/join", {"destination": "kudasan",
+                              "departure": SLOT}, sa)
+        self.assertEqual(code, 201, text)
+        self.assertEqual(json.loads(text)["state"], "grouped")
+        code, _ = app.call("POST", "/join", {"destination": "kudasan",
+                           "departure": SLOT + 9 * HOUR}, sa)
+        self.assertEqual(code, 400)
 
 
 class T5_NeverInTwoGroups(unittest.TestCase):
@@ -436,7 +691,7 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         self.assertFalse(view["group"]["revealed"])
         self.assertEqual(view["group"]["partners"], [])
         self.assertNotIn("bhav", repr(view))
-        self.assertNotIn(mask_contact(B), repr(view))
+        self.assertNotIn(self.s._handle(B), repr(view))
 
     def test_everyone_accepted_an_hour_before(self):
         at(self.s, SLOT, 60)
@@ -458,7 +713,7 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         view = self.s.view(A, self.a)
         self.assertTrue(view["group"]["revealed"])
         self.assertEqual(view["group"]["partners"],
-                         [{"name": "bhav", "contact": mask_contact(B)}])
+                         [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
 class T10_NeverRawPhone(unittest.TestCase):
@@ -495,12 +750,42 @@ class T10_NeverRawPhone(unittest.TestCase):
         for body in bodies:
             self.assertNotIn("9876543210", body)
             self.assertNotIn("9123456780", body)
-        self.assertIn(mask_contact(B), bodies[1])
-        self.assertIn(mask_contact(A), bodies[2])
+        self.assertIn(s._handle(B), bodies[1])
+        self.assertIn(s._handle(A), bodies[2])
 
     def test_handle_is_stable(self):
-        self.assertEqual(mask_contact(A), mask_contact(A))
-        self.assertNotEqual(mask_contact(A), mask_contact(B))
+        s = fresh(A, B)
+        self.assertEqual(s._handle(A), s._handle(A))     # stable per account
+        self.assertNotEqual(s._handle(A), s._handle(B))
+
+    def test_an_existing_database_gains_the_handle_column(self):
+        """The live database was created before `handle` existed. Without a
+        migration, merging this would break every reveal on deploy."""
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE users (email TEXT PRIMARY KEY, name TEXT "
+                    "NOT NULL, phone TEXT NOT NULL, score REAL NOT NULL)")
+        old.execute("INSERT INTO users VALUES (?, 'asha', '0', 100)", (A,))
+        old.commit(); old.close()
+        s = Store("sqlite://" + path, clock=lambda: NOW)
+        self.addCleanup(s.db.close)
+        self.assertTrue(s._handle(A).startswith("relay-"))
+
+    def test_handle_cannot_be_derived_from_the_address(self):
+        """A hash of the email looked masked but was not: IITGN addresses have
+        a predictable shape, so hashing guesses until one matched named the
+        partner in under a millisecond. The handle must carry no information
+        about the account, so the same address gets different handles in
+        different deployments."""
+        # two separate databases, i.e. two deployments; fresh() would share
+        # one database when DATABASE_URL points at Postgres
+        one, two = (Store("sqlite://:memory:", clock=lambda: NOW) for _ in range(2))
+        for s in (one, two):
+            s.sign_in("t", lambda t: claims(A))
+        self.assertNotEqual(one._handle(A), two._handle(A))
+        self.assertNotIn("asha", one._handle(A))
 
 
 class T11_CancelWindow(unittest.TestCase):
@@ -545,6 +830,52 @@ class T11_CancelWindow(unittest.TestCase):
     def test_window_constants(self):
         self.assertEqual(FREE_CANCEL_BEFORE, 2 * HOUR)
         self.assertEqual(REVEAL_BEFORE, 15 * MIN)
+
+
+class T11_CancelBoundariesExactly(unittest.TestCase):
+    """Issue #32: the edges of the T11 window. Changing `<=` to `<` at either
+    edge used to leave the whole suite passing."""
+
+    def grouped(self):
+        s = fresh(A, B, C)
+        return s, post(s, A), post(s, B), post(s, C)
+
+    def test_exactly_fifteen_minutes_before_is_refused(self):
+        s, a, _, _ = self.grouped()
+        s.box["t"] = SLOT - 15 * MIN
+        with self.assertRaises(Error):
+            s.cancel(A, a)
+        s.box["t"] = SLOT - 15 * MIN - 1          # one second earlier: allowed
+        s.cancel(A, a)
+
+    def test_exactly_two_hours_before_costs_ten(self):
+        s, a, b, _ = self.grouped()
+        s.box["t"] = SLOT - 2 * HOUR
+        s.cancel(A, a)
+        self.assertEqual(s.score(A), credibility.START - 10)
+        s.box["t"] = SLOT - 2 * HOUR - 1          # one second earlier: free
+        s.cancel(B, b)
+        self.assertEqual(s.score(B), credibility.START)
+
+
+class T4_AGroupIsNeverOnePerson(unittest.TestCase):
+    """Issue #32: a cab left with a single rider must dissolve, putting that
+    rider back to waiting - otherwise they sit "grouped" with nobody."""
+
+    def test_partner_cancels_and_the_cab_dissolves(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.cancel(B, b)
+        self.assertEqual(s._row(a)["state"], "waiting")
+        self.assertIsNone(s.group_of(a))
+        self.assertEqual(count(s, "cabs"), 0)
+
+    def test_the_remaining_rider_can_be_grouped_again(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)
+        s.cancel(B, b)
+        c = post(s, C)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, c]))
 
 
 class T12_NeverActOnAnothersRequest(unittest.TestCase):
@@ -632,6 +963,194 @@ class T14_NameFromInstitute(unittest.TestCase):
         s = fresh(A)
         s.sign_in("token", lambda t: claims(A, name="Asha R."))
         self.assertEqual(s.profile(A)["name"], "Asha R.")
+
+
+class T16_MembersCanMessage(unittest.TestCase):
+    def grouped(self):
+        s = fresh(A, B, C)
+        return s, post(s, A), post(s, B)
+
+    def test_exchange_and_ownership(self):
+        s, a, b = self.grouped()
+        s.send_message(A, a, "  at the mess gate in 5  ")
+        s.send_message(B, b, "on my way")
+        seen = s.messages(A, a)
+        self.assertEqual([m["body"] for m in seen],
+                         ["at the mess gate in 5", "on my way"])
+        self.assertEqual([m["mine"] for m in seen], [True, False])
+        self.assertEqual([m["mine"] for m in s.messages(B, b)], [False, True])
+
+    def test_never_reveals_an_address(self):
+        s, a, b = self.grouped()
+        s.send_message(B, b, "hello")
+        payload = repr(s.messages(A, a))
+        self.assertNotIn("@iitgn.ac.in", payload)
+        self.assertIn(s._handle(B), payload)
+
+    def test_outsider_is_refused(self):
+        s, a, _ = self.grouped()
+        c = post(s, C, destination="airport")
+        with self.assertRaises((Error, NotYours)):
+            s.messages(C, a)
+        with self.assertRaises((Error, NotYours)):
+            s.send_message(C, a, "let me in")
+
+    def test_waiting_rider_has_no_thread(self):
+        s = fresh(A)
+        a = post(s, A)
+        self.assertEqual(s.messages(A, a), [])
+        with self.assertRaises(Error):
+            s.send_message(A, a, "anyone there")
+
+    def test_bad_bodies_refused(self):
+        s, a, _ = self.grouped()
+        for bad in ("", "   ", None, 7, "x" * 501):
+            with self.assertRaises(Error):
+                s.send_message(A, a, bad)
+        self.assertEqual(s.messages(A, a), [])
+class T17_NoShowCostsCredibility(unittest.TestCase):
+    def grouped(self):
+        s = fresh(A, B)
+        return s, post(s, A), post(s, B)
+
+    def after_departure(self, s):
+        s.box["t"] = SLOT + 60
+
+    def settled(self, s, rid):
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        return s.settle(s._row(rid)["cab_id"])
+
+    def test_an_existing_database_gains_the_new_columns(self):
+        """The live database predates `rode` and `settled`; without adding
+        them, the first confirm or settle after deploy would fail."""
+        import sqlite3, tempfile
+        path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE cabs (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "destination TEXT NOT NULL, direction TEXT NOT NULL, "
+                    "departure REAL NOT NULL)")
+        old.execute("CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "email TEXT NOT NULL, destination TEXT NOT NULL, "
+                    "direction TEXT NOT NULL, handbags INTEGER NOT NULL, "
+                    "suitcases INTEGER NOT NULL, state TEXT NOT NULL DEFAULT "
+                    "'waiting', cab_id INTEGER, accepted INTEGER NOT NULL "
+                    "DEFAULT 0, created REAL NOT NULL)")
+        old.commit(); old.close()
+        box = {"t": NOW}
+        s = Store("sqlite://" + path, clock=lambda: box["t"])
+        self.addCleanup(s.db.close)
+        s.box = box
+        for e in (A, B):
+            s.sign_in("t", lambda t, e=e: claims(e))
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 60
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        self.assertEqual(s.settle(s._row(a)["cab_id"]), "settled")
+        self.assertEqual(s.score(B), credibility.START - 25)
+
+    def test_nothing_before_the_cab_leaves(self):
+        s, a, _ = self.grouped()
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, s._handle(B))
+        with self.assertRaises(Error):
+            s.settle(s._row(a)["cab_id"])
+
+    def test_reporting_is_restricted_to_your_own_cab(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, s._handle(A))              # yourself
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, "relay-deadbeef00@share.iitgn")
+
+    def test_reported_and_never_confirmed_loses_twentyfive(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START - 25)
+
+    def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
+        """A report alone must not cost anyone anything - otherwise one rider
+        could take 25 points off another on their word."""
+        s, a, b = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(B, b)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START)
+
+    def test_forgetting_to_confirm_is_not_punished_on_its_own(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)                 # B simply never confirms
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START)
+
+    def test_riding_earns_credibility_back(self):
+        s, a, b = self.grouped()
+        set_score(s, A, 60)
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        self.settled(s, a)
+        self.assertEqual(s.score(A), 62)
+
+    def test_settling_is_once_only(self):
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        after = s.score(B)
+        self.assertEqual(s.settle(s._row(a)["cab_id"]), "already settled")
+        self.assertEqual(s.score(B), after)
+
+    def test_settles_on_an_ordinary_read_without_a_scheduler(self):
+        """Issue #19 was that close_attendance and decay_all existed but were
+        never called, so the penalty never applied in a running app. The rule
+        has to fire without anyone invoking settle() by hand."""
+        s, a, _ = self.grouped()
+        self.after_departure(s)
+        s.confirm_ride(A, a)
+        s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 60
+        self.assertEqual(s.score(B), credibility.START)   # not yet read
+        s.my_requests(A)                                  # a normal page load
+        self.assertEqual(s.score(B), credibility.START - 25)
+
+    def test_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        ra = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sa)[1])["request"]
+        rb = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sb)[1])["request"]
+        code, text = app.call("POST", f"/requests/{ra}/messages",
+                              {"body": "meeting at the gate"}, sa)
+        self.assertEqual(code, 201, text)
+        body = app.call("GET", f"/requests/{rb}/messages", session=sb)[1]
+        self.assertIn("meeting at the gate", body)
+        self.assertNotIn("@iitgn.ac.in", body)
+        self.assertEqual(app.call("POST", f"/requests/{ra}/messages",
+                                  {"body": ""}, sa)[0], 400)
+        app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sb)
+        self.assertEqual(app.call("POST", f"/requests/{ra}/rode", {}, sa)[0], 400)
+        s.box["t"] = SLOT + 60
+        self.assertEqual(app.call("POST", f"/requests/{ra}/rode", {}, sa)[0], 200)
+        code, text = app.call("POST", f"/requests/{ra}/no-show",
+                              {"handle": s._handle(B)}, sa)
+        self.assertEqual(code, 200, text)
 
 
 class T15_NeverAfterSignOut(unittest.TestCase):

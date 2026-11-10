@@ -4,246 +4,428 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="data:,">
 <title>Campus Cab Share</title>
 <style>
-/* ---- semantic tokens (no hard-coded colours below this block) ---------- */
+/* ---- tokens. No colour is written anywhere below this block. ------------
+   Grouped background, white cells, inset separators: the iOS Settings look.
+   Contrast measured, not assumed - see the pull request.                   */
 :root{
-  --bg:#f6f7f9; --surface:#ffffff; --surface-2:#eef1f4;
-  --text:#14181d;            /* 17.8:1 on --surface */
-  --text-muted:#53606e;      /* 6.4:1 on --surface  */
-  --border:#d6dce3;
-  --accent:#0f766e; --accent-text:#ffffff; --accent-weak:#d9f0ed;
-  --good:#166534; --good-weak:#dcfce7;
-  --warn:#8a5a00; --warn-weak:#fff2d6;
-  --bad:#9f1239;  --bad-weak:#ffe4ea;
-  --focus:#1d4ed8;
-  --radius:14px; --tap:44px;
-  --pad:16px;                /* 375px gutter */
+  --bg:#f2f2f7; --cell:#ffffff; --fill:#e9e9ee; --fill-2:#dcdce1;
+  --label:#111114; --secondary:#5f5f66; --sep:#c6c6c8;
+  --tint:#0f766e; --on-tint:#ffffff; --tint-weak:#dff1ee;
+  --good:#17703a; --good-weak:#e0f4e6;
+  --warn:#8a5a00; --warn-weak:#fff1d6;
+  --danger:#c41230; --danger-weak:#fde6ea;
+  --focus:#1d4ed8; --scrim:rgba(0,0,0,.35);
+  --r:12px; --tap:44px; --pad:16px;
+  --nav-h:52px; --tab-h:56px;
 }
 @media (prefers-color-scheme: dark){
   :root:not([data-theme="light"]){
-    --bg:#0e1116; --surface:#161b22; --surface-2:#1d242d;
-    --text:#eef2f6; --text-muted:#a7b4c2; --border:#2b3440;
-    --accent:#2dd4bf; --accent-text:#06231f; --accent-weak:#10312e;
-    --good:#86efac; --good-weak:#0f2e1c;
-    --warn:#fcd34d; --warn-weak:#352703;
-    --bad:#fda4af;  --bad-weak:#3a1020;
-    --focus:#93c5fd;
+    --bg:#000000; --cell:#1c1c1e; --fill:#2c2c2e; --fill-2:#3a3a3c;
+    --label:#ffffff; --secondary:#a1a1a8; --sep:#38383a;
+    --tint:#2dd4bf; --on-tint:#04211d; --tint-weak:#0f2f2b;
+    --good:#4ade80; --good-weak:#0d2a17;
+    --warn:#fcd34d; --warn-weak:#2f2304;
+    --danger:#ff6b81; --danger-weak:#33121a;
+    --focus:#93c5fd; --scrim:rgba(0,0,0,.6);
   }
 }
 :root[data-theme="dark"]{
-  --bg:#0e1116; --surface:#161b22; --surface-2:#1d242d;
-  --text:#eef2f6; --text-muted:#a7b4c2; --border:#2b3440;
-  --accent:#2dd4bf; --accent-text:#06231f; --accent-weak:#10312e;
-  --good:#86efac; --good-weak:#0f2e1c; --warn:#fcd34d; --warn-weak:#352703;
-  --bad:#fda4af; --bad-weak:#3a1020; --focus:#93c5fd;
+  --bg:#000000; --cell:#1c1c1e; --fill:#2c2c2e; --fill-2:#3a3a3c;
+  --label:#ffffff; --secondary:#a1a1a8; --sep:#38383a;
+  --tint:#2dd4bf; --on-tint:#04211d; --tint-weak:#0f2f2b;
+  --good:#4ade80; --good-weak:#0d2a17; --warn:#fcd34d; --warn-weak:#2f2304;
+  --danger:#ff6b81; --danger-weak:#33121a; --focus:#93c5fd; --scrim:rgba(0,0,0,.6);
 }
 
-*{box-sizing:border-box}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+/* any element with a display rule would otherwise ignore the hidden attribute */
 [hidden]{display:none !important}
-html,body{margin:0;overflow-x:hidden}
+html,body{margin:0}
 body{
-  background:var(--bg); color:var(--text);
-  font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  -webkit-text-size-adjust:100%;
-  padding-bottom:env(safe-area-inset-bottom);
+  background:var(--bg); color:var(--label);
+  font:17px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased; -webkit-text-size-adjust:100%;
 }
-.wrap{max-width:560px;margin:0 auto;padding:var(--pad)}
-
-/* focus is always visible, for every interactive element */
-:where(a,button,input,select,summary,[tabindex]):focus-visible{
-  outline:3px solid var(--focus); outline-offset:2px; border-radius:6px;
+button,input,select{font:inherit;color:inherit}
+:where(a,button,input,select,[tabindex],summary):focus-visible{
+  outline:3px solid var(--focus); outline-offset:2px; border-radius:8px;
 }
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.icon{width:1.15em;height:1.15em;flex:none;stroke:currentColor;fill:none;
+      stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 
-header{
-  position:sticky;top:0;z-index:5;background:var(--surface);
-  border-bottom:1px solid var(--border);
+/* ---- navigation bar ----------------------------------------------------- */
+.nav{
+  position:sticky; top:0; z-index:20;
+  padding-top:env(safe-area-inset-top);
+  background:color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px);
+  border-bottom:.5px solid color-mix(in srgb, var(--sep) 60%, transparent);
 }
-header .wrap{display:flex;align-items:center;gap:10px;padding-block:12px}
-header h1{font-size:1.05rem;margin:0;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
-header .spacer{margin-left:auto}
-.who{display:flex;flex-direction:column;align-items:flex-end;min-width:0;line-height:1.2}
-.who .name{font-size:.85rem;font-weight:600;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.who .score{font-size:.75rem;color:var(--text-muted)}
-
-.card{
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--radius);padding:var(--pad);margin-bottom:12px;
+.nav-in{height:var(--nav-h);display:flex;align-items:center;gap:8px;
+        max-width:600px;margin:0 auto;padding:0 8px}
+.nav-title{flex:1;text-align:center;font-weight:600;font-size:17px;
+           opacity:0;transition:opacity .2s}
+.nav.scrolled .nav-title{opacity:1}
+.navbtn{
+  min-width:var(--tap);min-height:var(--tap);display:inline-flex;align-items:center;
+  gap:2px;padding:0 8px;border:0;background:none;color:var(--tint);
+  font-size:17px;cursor:pointer;border-radius:10px;
 }
-.card h2{font-size:.95rem;margin:0 0 10px;font-weight:650}
-
-label{display:block;font-size:.85rem;color:var(--text-muted);margin:10px 0 4px}
-input,select,button{font:inherit}
-input,select{
-  width:100%;min-height:var(--tap);padding:10px 12px;color:var(--text);
-  background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
-}
-.row{display:flex;gap:10px}
-.row>*{flex:1 1 0;min-width:0}
-
-button{
-  min-height:var(--tap);padding:11px 16px;border-radius:10px;cursor:pointer;
-  border:1px solid var(--border);background:var(--surface-2);color:var(--text);
-  font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-}
-button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}
-button.full{width:100%}
-button.small{min-height:36px;padding:6px 12px;font-size:.85rem}
-button.icon-only{min-width:var(--tap);padding:0}
-button[disabled]{opacity:.55;cursor:not-allowed}
-
-/* chips wrap rather than truncate */
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
-.chip{
-  display:inline-flex;align-items:center;gap:6px;min-height:36px;
-  padding:6px 12px;border-radius:999px;background:var(--surface-2);
-  border:1px solid var(--border);font-size:.85rem;
+.navbtn[hidden]{display:none}
+.navbtn .icon{width:1.4em;height:1.4em}
+.avatar{
+  width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  background:var(--tint);color:var(--on-tint);font-weight:700;font-size:15px;
 }
 
-/* badges carry an icon + word, never colour alone */
-.badge{
-  display:inline-flex;align-items:center;gap:6px;padding:4px 10px;
-  border-radius:999px;font-size:.8rem;font-weight:600;border:1px solid transparent;
-}
-.badge.good{background:var(--good-weak);color:var(--good);border-color:currentColor}
-.badge.warn{background:var(--warn-weak);color:var(--warn);border-color:currentColor}
-.badge.bad{background:var(--bad-weak);color:var(--bad);border-color:currentColor}
-.badge.info{background:var(--accent-weak);color:var(--accent);border-color:currentColor}
-.badge svg{flex:none}
+/* ---- page ---------------------------------------------------------------- */
+main{max-width:600px;margin:0 auto;
+     padding:4px var(--pad) calc(var(--tab-h) + 120px + env(safe-area-inset-bottom))}
+.large{font-size:34px;line-height:1.12;font-weight:700;letter-spacing:.01em;margin:6px 0 4px}
+.sub{color:var(--secondary);font-size:15px;margin:0 0 18px}
+.q{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:20px 0 10px}
 
-.icon{width:1.1em;height:1.1em;flex:none;stroke:currentColor;fill:none;
-      stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* progress */
+.progress{display:flex;align-items:center;gap:10px;margin:2px 0 4px}
+.bar{flex:1;height:4px;border-radius:2px;background:var(--fill-2);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--tint);border-radius:2px;transition:width .25s}
+.progress span{font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums}
 
-.muted{color:var(--text-muted);font-size:.85rem}
-.trip{padding:12px 0;border-top:1px solid var(--border)}
-.trip:first-child{border-top:0;padding-top:0}
-.trip .where{font-weight:650;overflow-wrap:anywhere;margin:8px 0 6px}
-.person{
-  display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;
-  background:var(--surface-2);border:1px solid var(--border);margin-top:8px;
-  overflow-wrap:anywhere;
+/* ---- inset grouped lists ------------------------------------------------- */
+.list{background:var(--cell);border-radius:var(--r);overflow:hidden;margin:0 0 8px;
+      padding:0;list-style:none}
+.hdr{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--secondary);
+     margin:22px 16px 7px}
+.ftr{font-size:13px;color:var(--secondary);margin:6px 16px 0;line-height:1.4}
+.row{
+  position:relative;display:flex;align-items:center;gap:12px;min-height:var(--tap);
+  padding:11px 16px;width:100%;border:0;background:none;text-align:left;
 }
-.hidden-person{
-  display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;
-  background:var(--surface-2);border:1px dashed var(--border);
-  color:var(--text-muted);font-size:.9rem;margin-top:8px;
+.row + .row::before, .list > li + li > .row::before{
+  content:"";position:absolute;top:0;left:16px;right:0;height:.5px;background:var(--sep);
 }
-.slot-row{display:flex;gap:8px;margin-bottom:8px}
-.slot-row input{flex:1;min-width:0}
-.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-#gbtn{display:flex;justify-content:center;min-height:44px;margin-top:12px}
+.row.ico + .row::before, .list > li + li > .row.ico::before{left:56px}
+button.row{cursor:pointer}
+button.row:active{background:var(--fill)}
+.row .grow{flex:1;min-width:0}
+.row .t{display:block;overflow-wrap:anywhere}
+.row .s{display:block;font-size:14px;color:var(--secondary);margin-top:1px;overflow-wrap:anywhere}
+.row .end{flex:none;color:var(--secondary);font-size:15px;font-variant-numeric:tabular-nums}
+.glyph{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;
+       background:var(--tint-weak);color:var(--tint)}
+.check{color:var(--tint);visibility:hidden}
+[aria-checked="true"] .check{visibility:visible}
+[aria-checked="true"] .t{font-weight:600}
+.row.tint{color:var(--tint);font-weight:500}
+.row.danger{color:var(--danger)}
+.row[disabled]{color:var(--secondary);cursor:default}
+.row[disabled]:active{background:none}
 
-@media (max-width:420px){
-  #signout .label{display:none}
-  #signout{min-width:var(--tap);min-height:var(--tap);padding:0}
-  header h1{font-size:.95rem}
-}
+/* segmented control */
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;padding:2px;
+     background:var(--fill);border-radius:9px;margin:0 0 8px}
+.seg button{border:0;background:none;border-radius:7px;min-height:36px;padding:6px 8px;
+            font-size:15px;font-weight:500;cursor:pointer;color:var(--label)}
+.seg button[aria-pressed="true"]{background:var(--cell);font-weight:600;
+            box-shadow:0 1px 3px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.04)}
 
-#msg{margin:0 0 12px;min-height:0}
-#msg:empty{display:none}
+/* stepper, iOS UIStepper shape */
+.count{min-width:2ch;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.stepper{display:flex;flex:none;background:var(--fill);border-radius:9px;overflow:hidden}
+.stepper button{width:47px;height:36px;border:0;background:none;font-size:22px;
+                line-height:1;cursor:pointer;color:var(--label);position:relative}
+.stepper button + button::before{content:"";position:absolute;left:0;top:8px;bottom:8px;
+                                 width:1px;background:var(--fill-2)}
+.stepper button:disabled{color:var(--secondary);opacity:.45;cursor:default}
+.stepper button:not(:disabled):active{background:var(--fill-2)}
+
+/* day chips */
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;margin:0 -2px;
+       scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;border:0;border-radius:999px;padding:8px 15px;min-height:36px;
+      background:var(--cell);color:var(--label);font-size:15px;font-weight:500;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--tint);color:var(--on-tint);font-weight:600}
+
+/* capsule buttons */
+.cap{border:0;border-radius:999px;min-height:34px;padding:7px 16px;font-size:15px;
+     font-weight:600;cursor:pointer;background:var(--tint-weak);color:var(--tint);flex:none}
+.cap.solid{background:var(--tint);color:var(--on-tint)}
+.cap:disabled{opacity:.5;cursor:default}
+
+/* time rows in "your times" */
+.when{flex:1;min-width:0;border:0;background:none;padding:0;color:var(--label);
+      font-size:17px;min-height:30px}
+.minus,.plus{width:22px;height:22px;border-radius:50%;flex:none;display:grid;place-items:center;
+             color:var(--on-tint);font-weight:700;font-size:17px;line-height:1}
+.minus{background:var(--danger)}
+.plus{background:var(--good)}
+button.icobtn{border:0;background:none;padding:10px;margin:-10px;cursor:pointer}
+
+/* ---- bottom action + tab bar -------------------------------------------- */
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:15;
+      padding-bottom:env(safe-area-inset-bottom);
+      background:color-mix(in srgb, var(--bg) 86%, transparent);
+      -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px)}
+.actions{max-width:600px;margin:0 auto;padding:10px var(--pad) 8px;display:flex;flex-direction:column;gap:4px}
+.actions[hidden]{display:none}
+.primary{width:100%;min-height:50px;border:0;border-radius:14px;background:var(--tint);
+         color:var(--on-tint);font-size:17px;font-weight:600;cursor:pointer}
+.primary:disabled{opacity:.45;cursor:default}
+.plain{width:100%;min-height:var(--tap);border:0;background:none;color:var(--tint);
+       font-size:17px;cursor:pointer;border-radius:12px}
+.tabs{display:flex;max-width:600px;margin:0 auto;height:var(--tab-h);
+      border-top:.5px solid color-mix(in srgb, var(--sep) 70%, transparent)}
+.tab{flex:1;border:0;background:none;display:flex;flex-direction:column;align-items:center;
+     justify-content:center;gap:2px;font-size:11px;font-weight:500;color:var(--secondary);
+     cursor:pointer;position:relative}
+.tab .icon{width:26px;height:26px}
+.tab[aria-selected="true"]{color:var(--tint)}
+.badge-n{position:absolute;top:5px;left:calc(50% + 8px);min-width:18px;height:18px;
+         border-radius:9px;background:var(--danger);color:var(--on-tint);font-size:12px;
+         font-weight:700;display:grid;place-items:center;padding:0 5px}
+.badge-n[hidden]{display:none}
+
+/* ---- status pills, never colour alone ----------------------------------- */
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 10px;
+      font-size:13px;font-weight:600}
+.pill .icon{width:14px;height:14px}
+.pill.good{background:var(--good-weak);color:var(--good)}
+.pill.warn{background:var(--warn-weak);color:var(--warn)}
+.pill.bad{background:var(--danger-weak);color:var(--danger)}
+.pill.info{background:var(--tint-weak);color:var(--tint)}
+
+/* ---- toast --------------------------------------------------------------- */
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + var(--tab-h) + 78px);
+       transform:translate(-50%,8px);z-index:30;width:max-content;max-width:calc(100vw - 32px);
+       background:var(--label);color:var(--bg);border-radius:14px;padding:11px 16px;
+       font-size:15px;font-weight:500;opacity:0;pointer-events:none;
+       box-shadow:0 8px 30px rgba(0,0,0,.18);display:flex;gap:8px;align-items:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.bad{background:var(--danger);color:var(--on-tint)}
+
+/* ---- sign in ------------------------------------------------------------- */
+.welcome{min-height:calc(100vh - var(--nav-h) - 40px);display:flex;flex-direction:column;
+         justify-content:center;align-items:center;text-align:center;padding:24px 8px}
+.appicon{width:84px;height:84px;border-radius:20px;background:var(--tint);color:var(--on-tint);
+         display:grid;place-items:center;margin-bottom:20px;
+         box-shadow:0 10px 30px color-mix(in srgb, var(--tint) 35%, transparent)}
+.appicon .icon{width:46px;height:46px;stroke-width:1.7}
+.welcome .large{margin:0 0 8px}
+.welcome .sub{max-width:300px;margin:0 auto 28px}
+#gbtn{min-height:44px;display:flex;justify-content:center}
+
+/* ---- account sheet ------------------------------------------------------- */
+dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:600px;
+       background:var(--bg);color:var(--label);border-radius:14px 14px 0 0;
+       padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+dialog::backdrop{background:var(--scrim)}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--fill-2);margin:8px auto 4px}
+.sheet-in{padding:4px var(--pad) 0}
+.sheet-head{display:flex;align-items:center;gap:14px;margin:12px 0 4px}
+.sheet-head .avatar{width:56px;height:56px;font-size:22px}
+
+/* ---- trips ---------------------------------------------------------------- */
+.trip-top{display:flex;align-items:flex-start;gap:12px;padding:14px 16px 12px}
+.trip-top .grow{flex:1;min-width:0}
+.trip-top .t{font-size:20px;font-weight:700;display:block;overflow-wrap:anywhere}
+.trip-top .s{font-size:15px;color:var(--secondary)}
+.locked{color:var(--secondary);font-size:15px}
+.notice{background:var(--warn-weak)}
+.warnglyph{background:var(--cell);color:var(--warn)}
+.empty{text-align:center;color:var(--secondary);padding:40px 16px}
+.empty .icon{width:44px;height:44px;margin-bottom:10px;stroke-width:1.5}
+.empty b{display:block;color:var(--label);font-size:20px;margin-bottom:4px}
+
+/* ---- group thread (T16): bubbles, iMessage style -------------------------- */
+.thread{padding:10px 12px 12px;display:flex;flex-direction:column;gap:6px;
+        max-height:42vh;overflow:auto}
+.bubble{max-width:78%;padding:8px 12px;border-radius:18px;font-size:16px;
+        line-height:1.3;overflow-wrap:anywhere}
+.bubble.them{align-self:flex-start;background:var(--fill);color:var(--label);
+             border-bottom-left-radius:6px}
+.bubble.mine{align-self:flex-end;background:var(--tint);color:var(--on-tint);
+             border-bottom-right-radius:6px}
+.bubble .who{display:block;font-size:12px;color:var(--secondary);margin-bottom:2px}
+.thread .none{color:var(--secondary);font-size:15px;text-align:center;padding:6px 0}
+.compose{display:flex;gap:8px;align-items:center;padding:8px 12px 12px}
+.compose input{flex:1;min-width:0;min-height:38px;border:1px solid var(--sep);
+               border-radius:19px;padding:7px 14px;background:var(--cell);font-size:16px}
 
 @media (prefers-reduced-motion: no-preference){
-  .card{transition:border-color .15s ease}
+  #toast{transition:opacity .2s, transform .2s}
+  .chip,.seg button,.cap{transition:background .15s, color .15s}
 }
+@media (min-width:700px){ main{padding-top:20px} }
 </style>
 </head>
 <body>
-<header>
-  <div class="wrap">
-    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" style="width:1.4em;height:1.4em;color:var(--accent)">
-      <path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/>
-      <circle cx="7.5" cy="15" r="1"/><circle cx="16.5" cy="15" r="1"/>
-    </svg>
-    <h1>Campus Cab Share</h1>
-    <div class="spacer"></div>
-    <div class="who" id="who" hidden>
-      <span class="name" id="who-name"></span>
-      <span class="score" id="who-score"></span>
-    </div>
-    <button id="signout" class="small" hidden title="Sign out" aria-label="Sign out">
-      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
-      <span class="label">Sign out</span>
+
+<header class="nav" id="nav">
+  <div class="nav-in">
+    <button class="navbtn" id="back" hidden aria-label="Back to the previous question">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back
     </button>
-    <button id="theme" class="icon-only" aria-label="Switch colour theme" title="Switch colour theme">
-      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
-      </svg>
+    <span class="nav-title" id="nav-title" aria-hidden="true">Find a ride</span>
+    <button class="navbtn" id="me-btn" hidden aria-label="Your account">
+      <span class="avatar" id="me-initial">?</span>
     </button>
   </div>
 </header>
 
-<main class="wrap" id="app">
-  <p id="msg" role="status" aria-live="polite"></p>
+<div id="toast" role="status" aria-live="polite"></div>
 
-  <!-- sign in -->
-  <section class="card" id="signin-card">
-    <h2>Sign in</h2>
-    <p class="muted" style="margin-top:0">
-      Use your <strong>@iitgn.ac.in</strong> Google account. Your name comes from
-      your institute account and is shown to co-riders only shortly before the ride.
-    </p>
+<main>
+  <!-- signed out -->
+  <section id="signin" class="welcome">
+    <div class="appicon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+      <path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/>
+      <circle cx="7.5" cy="15" r=".6"/><circle cx="16.5" cy="15" r=".6"/></svg></div>
+    <h1 class="large">Cab Share</h1>
+    <p class="sub">Share a cab with other IITGN students going your way. Sign in with your
+      <strong>@iitgn.ac.in</strong> Google account.</p>
     <div id="gbtn"></div>
-    <p class="muted" id="signin-off" hidden style="margin:12px 0 0">
-      Google sign-in is not configured on this server yet.
-    </p>
+    <p class="ftr" id="signin-off" hidden>Google sign-in isn't set up on this server yet.</p>
   </section>
 
-  <!-- post a trip -->
-  <section class="card" id="post-card" hidden>
-    <h2>Post a trip</h2>
-    <label for="dest">Where to</label>
-    <select id="dest"></select>
-    <label for="dir">Direction</label>
-    <select id="dir">
-      <option value="from_campus">Leaving campus</option>
-      <option value="to_campus">Back to campus</option>
-    </select>
-    <label>Times you could leave</label>
-    <div id="slot-list"></div>
-    <button class="small" id="add-slot" type="button">
-      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-      Add another time
-    </button>
-    <div class="row">
-      <div>
-        <label for="cases">Suitcases</label>
-        <input id="cases" type="number" min="0" max="3" value="0" inputmode="numeric" required>
+  <!-- find a ride -->
+  <section id="find" hidden>
+    <h1 class="large">Find a ride</h1>
+    <div class="progress" aria-hidden="true"><div class="bar"><i id="bar"></i></div><span id="stepno">1 of 4</span></div>
+    <p class="sr" id="step-sr" aria-live="polite"></p>
+
+    <div id="active" hidden></div>
+
+    <!-- 1 -->
+    <div class="step" data-step="1">
+      <h2 class="q" tabindex="-1">Where are you going?</h2>
+      <div class="seg" role="group" aria-label="Direction">
+        <button type="button" data-dir="from_campus" aria-pressed="true">Leaving campus</button>
+        <button type="button" data-dir="to_campus" aria-pressed="false">Back to campus</button>
       </div>
-      <div>
-        <label for="bags">Handbags</label>
-        <input id="bags" type="number" min="0" max="4" value="0" inputmode="numeric" required>
-      </div>
+      <ul class="list" role="radiogroup" aria-label="Destination" id="places"></ul>
     </div>
-    <p class="muted" style="margin:10px 0 0">
-      A cab takes up to 4 riders, 3 suitcases and 4 handbags. We group you
-      automatically with students going to the same place at one of your times.
-    </p>
-    <p style="margin:12px 0 0">
-      <button class="primary full" id="post-btn">Post trip</button>
-    </p>
+
+    <!-- 2 -->
+    <div class="step" data-step="2" hidden>
+      <h2 class="q" tabindex="-1">What are you carrying?</h2>
+      <ul class="list">
+        <li><div class="row ico">
+          <span class="glyph"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 8h12v12H6z"/><path d="M9 8V5h6v3M9 20v1M15 20v1"/></svg></span>
+          <span class="grow"><span class="t">Suitcases</span><span class="s">Go in the boot</span></span>
+          <span class="count" id="cases-out" aria-live="polite">0</span>
+          <span class="stepper">
+            <button type="button" data-less="cases" aria-label="One suitcase fewer">&minus;</button>
+            <button type="button" data-more="cases" aria-label="One suitcase more">+</button>
+          </span>
+        </div></li>
+        <li><div class="row ico">
+          <span class="glyph"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 7h12l1 14H5L6 7z"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/></svg></span>
+          <span class="grow"><span class="t">Handbags</span><span class="s">On your lap</span></span>
+          <span class="count" id="bags-out" aria-live="polite">0</span>
+          <span class="stepper">
+            <button type="button" data-less="bags" aria-label="One handbag fewer">&minus;</button>
+            <button type="button" data-more="bags" aria-label="One handbag more">+</button>
+          </span>
+        </div></li>
+      </ul>
+      <p class="ftr">A cab holds 4 riders, 3 suitcases and 4 handbags between everyone.</p>
+    </div>
+
+    <!-- 3 -->
+    <div class="step" data-step="3" hidden>
+      <h2 class="q" tabindex="-1">Join someone already going</h2>
+      <div class="chips" id="days" role="group" aria-label="Filter by day"></div>
+      <ul class="list" id="open"></ul>
+      <p class="ftr">You see how many are going and the room left, never who. We place you in the cab; nobody picks their co-riders.</p>
+    </div>
+
+    <!-- 4 -->
+    <div class="step" data-step="4" hidden>
+      <h2 class="q" tabindex="-1">When could you leave?</h2>
+      <ul class="list" id="times"></ul>
+      <p class="ftr">Add every time that works. More times means a better chance of company.</p>
+      <p class="hdr">Your trip</p>
+      <ul class="list" id="summary"></ul>
+    </div>
   </section>
 
   <!-- my trips -->
-  <section class="card" id="trips-card" hidden>
-    <h2>Your trips</h2>
-    <div id="trips"></div>
+  <section id="trips" hidden>
+    <h1 class="large">My trips</h1>
+    <div id="trip-list"></div>
   </section>
 </main>
 
+<div class="dock" id="dock" hidden>
+  <div class="actions" id="actions">
+    <button class="primary" id="primary">Next</button>
+    <button class="plain" id="secondary" hidden></button>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab" role="tab" id="tab-find" aria-selected="true" aria-controls="find">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      Find a ride
+    </button>
+    <button class="tab" role="tab" id="tab-trips" aria-selected="false" aria-controls="trips">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/></svg>
+      My trips
+      <span class="badge-n" id="trips-n" hidden></span>
+    </button>
+  </nav>
+</div>
+
+<dialog id="sheet" aria-labelledby="sheet-name">
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-in">
+    <div class="sheet-head">
+      <span class="avatar" id="sheet-initial">?</span>
+      <span class="grow"><span class="t" id="sheet-name" style="font-size:20px;font-weight:700;display:block"></span>
+        <span class="s" id="sheet-email" style="color:var(--secondary);font-size:15px"></span></span>
+    </div>
+    <p class="hdr">Credibility</p>
+    <ul class="list"><li><div class="row">
+      <span class="grow"><span class="t" id="sheet-word"></span>
+        <span class="s">Cancelling late costs 10. The most reliable riders are grouped first.</span></span>
+      <span class="end" id="sheet-score"></span>
+    </div></li></ul>
+    <p class="hdr">Appearance</p>
+    <div class="seg" role="group" aria-label="Appearance" id="theme-seg">
+      <button type="button" data-theme-set="auto" aria-pressed="true">Automatic</button>
+      <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+      <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+    </div>
+    <ul class="list" style="margin-top:22px">
+      <li><button class="row danger" id="signout" style="justify-content:center">Sign out</button></li>
+    </ul>
+    <ul class="list"><li><button class="row tint" id="sheet-close" style="justify-content:center">Done</button></li></ul>
+  </div>
+</dialog>
+
 <script>
 const $ = (s) => document.querySelector(s);
-const KEY = 'cabshare.session';
-let session = null, config = {}, places = [], timer = null;
+const $$ = (s) => [...document.querySelectorAll(s)];
+const KEY = 'cabshare.session', THEME = 'cabshare.theme';
+let session = null, config = {}, places = [], trips = [], me = null;
+let step = 1, tab = 'find';
+const LAST = 4;
+const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0};
 
-/* ---- storage that never breaks the page ------------------------------- */
+/* storage that never breaks the page */
 const store = {
-  get(){ try { return localStorage.getItem(KEY); } catch(_) { return null; } },
-  set(v){ try { localStorage.setItem(KEY, v); } catch(_) {} },
-  clear(){ try { localStorage.removeItem(KEY); } catch(_) {} }
+  get(k = KEY){ try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(v, k = KEY){ try { localStorage.setItem(k, v); } catch (_) {} },
+  clear(k = KEY){ try { localStorage.removeItem(k); } catch (_) {} }
 };
 
-/* ---- inline SVG icons (never emoji) ------------------------------------ */
+/* inline SVG icons, never emoji */
 const ICON = {
   pin:  'M12 21s7-5.1 7-10a7 7 0 1 0-14 0c0 4.9 7 10 7 10z|M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 7v5l3 2',
@@ -254,20 +436,28 @@ const ICON = {
   users:'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2|M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z|M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   bag:  'M6 7h12l1 14H5L6 7z|M9 7V5a3 3 0 0 1 6 0v2',
   x:    'M18 6 6 18M6 6l12 12',
-  phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z'
+  cal:  'M4 6h16v15H4z|M4 10h16M9 3v4M15 3v4',
+  car:  'M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z',
+  phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z',
+  chev: 'M9 6l6 6-6 6'
 };
-function svg(name){
+function svg(name, cls = 'icon'){
   const paths = (ICON[name] || '').split('|').map(d => `<path d="${d}"/>`).join('');
-  return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
+  return `<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24">${paths}</svg>`;
 }
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
+/* ---- toast ---------------------------------------------------------------- */
+let toastTimer;
 function say(text, kind){
-  const el = $('#msg');
-  el.innerHTML = text
-    ? `<span class="badge ${kind || 'info'}">${svg(kind === 'bad' ? 'alert' : 'check')}<span>${esc(text)}</span></span>`
-    : '';
+  const t = $('#toast');
+  clearTimeout(toastTimer);
+  if (!text){ t.className = ''; t.textContent = ''; return; }
+  t.className = 'show' + (kind === 'bad' ? ' bad' : '');
+  t.innerHTML = `${svg(kind === 'bad' ? 'alert' : 'check')}<span>${esc(text)}</span>`;
+  toastTimer = setTimeout(() => t.classList.remove('show'), kind === 'bad' ? 4500 : 2600);
 }
 
 async function call(method, path, body){
@@ -287,216 +477,431 @@ async function call(method, path, body){
   return data;
 }
 
-/* ---- formatting --------------------------------------------------------- */
-const fmt = (t) => new Date(t*1000).toLocaleString([], {
-  weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
-function placeName(id){
-  const p = places.find(p => p.id === id);
-  return p ? p.name : id;
+/* ---- time formatting ------------------------------------------------------ */
+const timeOf = (t) => new Date(t*1000).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+function dayKey(t){
+  const d = new Date(t*1000);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
+function dayName(t){
+  const k = dayKey(t), now = Date.now()/1000;
+  if (k === dayKey(now)) return 'Today';
+  if (k === dayKey(now + 86400)) return 'Tomorrow';
+  return new Date(t*1000).toLocaleDateString([], {weekday:'short', day:'numeric', month:'short'});
+}
+const fmt = (t) => `${dayName(t)}, ${timeOf(t)}`;
 function localInput(date){
   const d = new Date(date.getTime() - date.getTimezoneOffset()*60000);
   return d.toISOString().slice(0,16);
 }
+const placeName = (id) => (places.find(p => p.id === id) || {}).name || id;
+const dirName = (d) => d === 'to_campus' ? 'Back to campus' : 'Leaving campus';
 
-/* ---- sign in / sign out ------------------------------------------------- */
-function showSignedIn(me){
-  $('#signin-card').hidden = true;
-  $('#post-card').hidden = false;
-  $('#trips-card').hidden = false;
-  $('#who').hidden = false;
-  $('#signout').hidden = false;
-  $('#who-name').textContent = me.name || me.email;
-  $('#who-name').title = me.email;
-  $('#who-score').textContent = `Credibility ${Math.round(me.score)}`;
+/* ---- tabs and screens ----------------------------------------------------- */
+function showTab(which){
+  tab = which;
+  $('#find').hidden = which !== 'find';
+  $('#trips').hidden = which !== 'trips';
+  $('#tab-find').setAttribute('aria-selected', which === 'find');
+  $('#tab-trips').setAttribute('aria-selected', which === 'trips');
+  $('#nav-title').textContent = which === 'find' ? 'Find a ride' : 'My trips';
+  updateChrome();
+  window.scrollTo(0, 0);
 }
 
-function signedOut(text){
-  session = null; store.clear();
-  $('#signin-card').hidden = false;
-  $('#post-card').hidden = true;
-  $('#trips-card').hidden = true;
-  $('#who').hidden = true;
-  $('#signout').hidden = true;
-  say(text || '', text ? 'info' : undefined);
-  try { google.accounts.id.disableAutoSelect(); } catch (_) {}
+function updateChrome(){
+  const finding = tab === 'find';
+  $('#back').hidden = !(finding && step > 1);
+  $('#actions').hidden = !finding;
+  const p = $('#primary'), s = $('#secondary');
+  s.hidden = true; p.hidden = false; p.disabled = false;
+  if (step === 1){ p.textContent = 'Next'; p.disabled = !draft.destination; }
+  if (step === 2){ p.textContent = 'See who’s going'; }
+  if (step === 3){ p.hidden = true; s.hidden = false; s.textContent = 'Post my own times instead'; }
+  if (step === 4){ p.textContent = 'Post my trip'; }
 }
 
-async function startSession(token){
-  try{
-    const out = await call('POST','/signin',{token});
-    session = out.session; store.set(session);
-    showSignedIn(out); say('Signed in as ' + out.email, 'good');
-    await loadPlaces(); await refresh();
-  }catch(e){ say(e.message, 'bad'); }
+function showStep(n, focus = true){
+  step = Math.min(LAST, Math.max(1, n));
+  $$('.step').forEach(el => el.hidden = +el.dataset.step !== step);
+  $('#bar').style.width = `${step / LAST * 100}%`;
+  $('#stepno').textContent = `${step} of ${LAST}`;
+  $('#step-sr').textContent = `Step ${step} of ${LAST}`;
+  if (step === 3) loadOpen();
+  if (step === 4) renderTimes();
+  updateChrome();
+  if (focus){
+    const h = document.querySelector(`.step[data-step="${step}"] .q`);
+    if (h) h.focus({preventScroll:true});
+    window.scrollTo({top:0});
+  }
 }
 
-async function signOut(){
-  try { await call('POST','/signout',{}); } catch (_) {}
-  signedOut('You have signed out.');
+/* ---- step 1: where -------------------------------------------------------- */
+function renderPlaces(){
+  $('#places').innerHTML = places.map(p => `
+    <li><button type="button" class="row" role="radio" aria-checked="${p.id === draft.destination}" data-place="${esc(p.id)}">
+      <span class="grow"><span class="t">${esc(p.name)}</span></span>
+      <span class="end">${p.km_from_campus} km</span>
+      ${svg('check', 'icon check')}
+    </button></li>`).join('');
+  $$('[data-place]').forEach(b => b.addEventListener('click', () => {
+    draft.destination = b.dataset.place;
+    $$('[data-place]').forEach(x => x.setAttribute('aria-checked', x === b));
+    updateChrome();
+  }));
 }
 
-function setupGoogle(){
-  if (!config.google_client_id){
-    $('#gbtn').hidden = true;
-    $('#signin-off').hidden = false;
+/* ---- step 2: luggage ------------------------------------------------------ */
+const LIMIT = {cases: 3, bags: 4};
+function bump(which, by){
+  draft[which] = Math.min(LIMIT[which], Math.max(0, draft[which] + by));
+  $(`#${which}-out`).textContent = draft[which];
+  document.querySelector(`[data-less="${which}"]`).disabled = draft[which] === 0;
+  document.querySelector(`[data-more="${which}"]`).disabled = draft[which] === LIMIT[which];
+}
+
+/* ---- step 3: open times --------------------------------------------------- */
+let open = [], day = '';
+async function loadOpen(){
+  $('#open').innerHTML = `<li><div class="row"><span class="grow s">Looking for rides…</span></div></li>`;
+  $('#days').innerHTML = '';
+  const qs = new URLSearchParams({destination: draft.destination, direction: draft.direction,
+                                  suitcases: draft.cases, handbags: draft.bags});
+  try { open = (await call('GET', '/open-slots?' + qs)).slots; }
+  catch (e){ open = []; if (e.message !== 'signed out') say(e.message, 'bad'); }
+  if (day && !open.some(o => dayKey(o.departure) === day)) day = '';
+  renderOpen();
+}
+function renderOpen(){
+  const days = [...new Set(open.map(o => dayKey(o.departure)))];
+  $('#days').innerHTML = open.length ? [['', 'Any day'],
+      ...days.map(k => [k, dayName(open.find(o => dayKey(o.departure) === k).departure)])]
+    .map(([k, label]) => `<button type="button" class="chip" data-day="${k}" aria-pressed="${k === day}">${esc(label)}</button>`).join('')
+    : '';
+  $$('[data-day]').forEach(b => b.addEventListener('click', () => { day = b.dataset.day; renderOpen(); }));
+  const list = open.filter(o => !day || dayKey(o.departure) === day);
+  if (!list.length){
+    $('#open').innerHTML = `<li><div class="row"><span class="grow">
+      <span class="t">No one's going yet</span>
+      <span class="s">Nobody is heading to ${esc(placeName(draft.destination))} with room for your luggage. Post your own times and others can join you.</span>
+      </span></div></li>`;
     return;
   }
+  $('#open').innerHTML = list.map(o => `
+    <li><div class="row ico">
+      <span class="glyph">${svg('users')}</span>
+      <span class="grow"><span class="t">${esc(timeOf(o.departure))} <span style="color:var(--secondary);font-weight:400">· ${esc(dayName(o.departure))}</span></span>
+        <span class="s">${o.riders} going · ${o.seats_left ? plural(o.seats_left, 'seat') + ' left' : 'you’d take the last seat'}</span></span>
+      <button type="button" class="cap solid" data-join="${o.departure}"
+        aria-label="Join the ${esc(timeOf(o.departure))} ride, ${esc(dayName(o.departure))}">Join</button>
+    </div></li>`).join('');
+  $$('[data-join]').forEach(b => b.addEventListener('click', () => joinTime(+b.dataset.join, b)));
+}
+async function joinTime(departure, btn){
+  btn.disabled = true;
+  try{
+    // /join checks the time is still open and joins in one step, so a stale
+    // list can't leave you alone at a time while saying you joined someone
+    const out = await call('POST', '/join', {destination: draft.destination,
+      direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags});
+    say(out.state === 'grouped' ? `You’re in the ${timeOf(departure)} ride` : 'Posted for that time', 'good');
+    resetDraft(); await refresh(); showTab('trips');
+  }catch (e){
+    btn.disabled = false;
+    if (e.message === 'signed out') return;
+    say(e.message, 'bad');
+    loadOpen();                       // the list was stale; show what's open now
+  }
+}
+
+/* ---- step 4: your own times ----------------------------------------------- */
+let times = [];
+function renderTimes(){
+  if (!times.length) times = [localInput(new Date(Date.now() + 3*3600*1000))];
+  $('#times').innerHTML = times.map((v, i) => `
+    <li><div class="row">
+      ${times.length > 1 ? `<button type="button" class="icobtn" data-drop="${i}" aria-label="Remove this time"><span class="minus" aria-hidden="true">−</span></button>` : ''}
+      <label class="sr" for="time-${i}">Departure time ${i + 1}</label>
+      <input class="when" id="time-${i}" type="datetime-local" value="${esc(v)}" data-time="${i}">
+    </div></li>`).join('') + `
+    <li><button type="button" class="row tint" id="add-time">
+      <span class="plus" aria-hidden="true">+</span> Add another time</button></li>`;
+  $$('[data-time]').forEach(inp => inp.addEventListener('change', () => {
+    times[+inp.dataset.time] = inp.value; renderSummary(); }));
+  $$('[data-drop]').forEach(b => b.addEventListener('click', () => {
+    times.splice(+b.dataset.drop, 1); renderTimes(); }));
+  $('#add-time').addEventListener('click', () => {
+    const last = new Date(times[times.length - 1]);
+    times.push(localInput(new Date((isNaN(last) ? Date.now() : last.getTime()) + 2*3600*1000)));
+    renderTimes();
+    const inp = $(`#time-${times.length - 1}`); if (inp) inp.focus();
+  });
+  renderSummary();
+}
+function slotTimes(){
+  return times.map(v => v ? new Date(v).getTime()/1000 : null).filter(t => t && !isNaN(t));
+}
+function renderSummary(){
+  const n = slotTimes().length;
+  $('#summary').innerHTML = [
+    ['Going to', esc(placeName(draft.destination))],
+    ['Direction', dirName(draft.direction)],
+    ['Times', n ? plural(n, 'time') : 'None yet'],
+    ['Luggage', `${plural(draft.cases, 'suitcase')}, ${plural(draft.bags, 'handbag')}`]
+  ].map(([k, v]) => `<li><div class="row"><span class="grow">${k}</span><span class="end">${v}</span></div></li>`).join('');
+}
+async function postTrip(){
+  const slots = slotTimes();
+  if (!slots.length){ say('Add at least one time you could leave', 'bad'); return; }
+  if (slots.every(t => t <= Date.now()/1000)){ say('Those times have already passed', 'bad'); return; }
+  $('#primary').disabled = true;
+  try{
+    const out = await call('POST', '/requests', {destination: draft.destination,
+      direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags});
+    say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
+    resetDraft(); await refresh(); showTab('trips');
+  }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+  finally { $('#primary').disabled = false; }
+}
+function resetDraft(){
+  draft.destination = null; draft.direction = 'from_campus';
+  draft.cases = 0; draft.bags = 0; times = []; day = '';
+  bump('cases', 0); bump('bags', 0);
+  $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
+  renderPlaces(); showStep(1, false);
+}
+
+/* ---- my trips -------------------------------------------------------------- */
+function actionRow(t){
+  if (t.state === 'cancelled') return '';
+  if (t.state === 'waiting')
+    return `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`;
+  const left = t.group.departure - Date.now()/1000;
+  if (t.group.fixed || left <= 15*60)
+    return `<li><button class="row" disabled style="justify-content:center">Can’t cancel in the last 15 minutes</button></li>`;
+  return left > 2*3600
+    ? `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`
+    : `<li><button class="row danger" data-cancel="${t.request}" data-late="1" style="justify-content:center">Cancel trip (−10 credibility)</button></li>`;
+}
+function renderTrip(t){
+  const status = t.state === 'cancelled' ? `<span class="pill bad">${svg('x')}Cancelled</span>`
+    : t.state === 'waiting' ? `<span class="pill warn">${svg('clock')}Waiting</span>`
+    : `<span class="pill good">${svg('check')}Grouped</span>`;
+  const head = `<li><div class="trip-top">
+      <span class="grow"><span class="t">${esc(placeName(t.destination))}</span>
+        <span class="s">${dirName(t.direction)}</span></span>${status}</div></li>`;
+  const NOTICE = {
+    partner_left: 'The person you were riding with cancelled. You’re back to waiting — anyone who joins one of your times will be grouped with you.',
+    displaced: 'A more reliable rider took your seat. You’re back to waiting for your times.',
+    moved: 'Your group changed. Check your new departure time below.'
+  };
+  let rows = t.notice && NOTICE[t.notice] ? `<li><div class="row notice ico" role="status">
+      <span class="glyph warnglyph">${svg('alert')}</span>
+      <span class="grow"><span class="t">${t.notice === 'moved' ? 'Your group changed' : 'You’re back to waiting'}</span>
+        <span class="s">${NOTICE[t.notice]}</span></span>
+      <button type="button" class="cap" data-seen="${t.request}">OK</button></div></li>` : '';
+  if (t.state === 'waiting'){
+    rows += t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
+      <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('') +
+      `<li><div class="row"><span class="grow s">We’ll group you with students going there at one of these times.</span></div></li>`;
+  } else if (t.state === 'grouped'){
+    const g = t.group;
+    rows += `
+      <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(g.departure))}</span></span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(g.riders, 'rider')}</span></span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${plural(g.suitcases, 'suitcase')}, ${plural(g.handbags, 'handbag')}</span><span class="s">in the cab altogether</span></span></div></li>` +
+      (g.revealed
+        ? g.partners.map(p => `<li><div class="row ico"><span class="glyph">${svg('user')}</span>
+            <span class="grow"><span class="t">${esc(p.name)}</span><span class="s">${esc(p.contact)}</span></span></div></li>`).join('')
+        : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
+            <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`) +
+      (t.accepted
+        ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${g.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
+            <span class="end">${g.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
+        : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`);
+  }
+  const thread = t.state === 'grouped' ? `
+    <p class="hdr">Message your group</p>
+    <ul class="list"><li>
+      <div class="thread" id="thread-${t.request}" aria-live="polite">
+        <p class="none">Loading…</p></div>
+      <form class="compose" data-send="${t.request}" autocomplete="off">
+        <label class="sr" for="say-${t.request}">Message your group</label>
+        <input id="say-${t.request}" maxlength="500" placeholder="e.g. at the mess gate in 5">
+        <button class="cap solid" type="submit">Send</button>
+      </form>
+    </li></ul>
+    <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>` : '';
+  return `<p class="hdr">${t.state === 'grouped' ? 'Upcoming' : t.state === 'waiting' ? 'Looking for company' : 'Past'}</p>
+    <ul class="list">${head}${rows}${actionRow(t)}</ul>${thread}`;
+}
+const drafts = {};
+async function loadThread(rid){
+  const box = document.getElementById('thread-' + rid);
+  if (!box) return;
+  try{
+    const msgs = (await call('GET', `/requests/${rid}/messages`)).messages;
+    const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = msgs.length ? msgs.map(m => `<div class="bubble ${m.mine ? 'mine' : 'them'}">
+        ${m.mine ? '' : `<span class="who">${esc(m.from.split('@')[0])}</span>`}${esc(m.body)}</div>`).join('')
+      : '<p class="none">No messages yet. Agree where to meet.</p>';
+    if (nearEnd) box.scrollTop = box.scrollHeight;   // don't yank someone reading back
+  }catch (_){ }
+}
+async function sendInThread(rid, input){
+  const body = input.value.trim();
+  if (!body) return;
+  input.disabled = true;
+  try{
+    await call('POST', `/requests/${rid}/messages`, {body});
+    input.value = ''; delete drafts[rid];
+    await loadThread(rid);
+  }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+  finally{ input.disabled = false; input.focus(); }
+}
+function renderTrips(){
+  const live = trips.filter(t => t.state !== 'cancelled');
+  $('#trips-n').hidden = !live.length;
+  $('#trips-n').textContent = live.length;
+  const focused = document.activeElement && document.activeElement.id;
+  $$('#trip-list .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
+  $('#trip-list').innerHTML = trips.length
+    ? trips.map(renderTrip).join('')
+    : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
+  $$('#trip-list .compose').forEach(f => {
+    const rid = f.dataset.send, input = f.querySelector('input');
+    if (drafts[rid]) input.value = drafts[rid];
+    input.addEventListener('input', () => { drafts[rid] = input.value; });
+    f.addEventListener('submit', (e) => { e.preventDefault(); sendInThread(rid, input); });
+    loadThread(rid);
+  });
+  if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
+  $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
+  $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
+  $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
+    act(b.dataset.cancel, 'cancel', 'Trip cancelled');
+  }));
+  const active = live[0];
+  $('#active').hidden = !active || step !== 1;
+  if (active) $('#active').innerHTML = `<ul class="list"><li><button class="row ico" id="go-trips">
+      <span class="glyph">${svg('car')}</span>
+      <span class="grow"><span class="t">You have a trip to ${esc(placeName(active.destination))}</span>
+      <span class="s">${active.state === 'grouped' ? 'Grouped' : 'Waiting for company'} · tap to view</span></span>
+      ${svg('chev')}</button></li></ul>`;
+  const go = $('#go-trips'); if (go) go.addEventListener('click', () => showTab('trips'));
+}
+async function act(id, what, done){
+  try { await call('POST', `/requests/${id}/${what}`, {}); say(done, 'good'); await refresh(); }
+  catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+
+/* ---- account ---------------------------------------------------------------- */
+function band(n){ return n >= 90 ? 'Very reliable' : n >= 70 ? 'Reliable' : n >= 50 ? 'Fair' : 'Unreliable'; }
+function showSignedIn(m){
+  me = m;
+  const name = m.name || m.email, initial = (name || '?').trim()[0].toUpperCase();
+  $('#signin').hidden = true;
+  $('#dock').hidden = false;
+  $('#me-btn').hidden = false;
+  $('#me-initial').textContent = initial;
+  $('#sheet-initial').textContent = initial;
+  $('#sheet-name').textContent = name;
+  $('#sheet-email').textContent = m.email;
+  $('#sheet-word').textContent = band(Math.round(m.score));
+  $('#sheet-score').textContent = Math.round(m.score);
+  if ($('#find').hidden && $('#trips').hidden) showTab('find');
+}
+function signedOut(text){
+  session = null; store.clear();
+  $('#signin').hidden = false; $('#find').hidden = true; $('#trips').hidden = true;
+  $('#dock').hidden = true; $('#me-btn').hidden = true; $('#back').hidden = true;
+  if ($('#sheet').open) $('#sheet').close();
+  if (text) say(text);
+  try { google.accounts.id.disableAutoSelect(); } catch (_) {}
+}
+async function startSession(token){
+  try{
+    const out = await call('POST', '/signin', {token});
+    session = out.session; store.set(session);
+    showSignedIn(out); say('Signed in', 'good');
+    await loadPlaces(); await refresh();
+  }catch (e){ say(e.message, 'bad'); }
+}
+async function signOut(){
+  try { await call('POST', '/signout', {}); } catch (_) {}
+  signedOut('Signed out');
+}
+function setupGoogle(){
+  if (!config.google_client_id){ $('#signin-off').hidden = false; return; }
   const s = document.createElement('script');
-  s.src = 'https://accounts.google.com/gsi/client';
-  s.async = true; s.defer = true;
+  s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.defer = true;
   s.onload = () => {
-    google.accounts.id.initialize({
-      client_id: config.google_client_id,
-      callback: (r) => startSession(r.credential),
-      hd: 'iitgn.ac.in',
-      ux_mode: 'popup',
-      auto_select: false
-    });
-    const box = $('#gbtn');
-    google.accounts.id.renderButton(box, {
-      type:'standard', theme:'outline', size:'large', text:'continue_with',
-      shape:'pill', width: Math.min(320, box.clientWidth || 320)
-    });
+    google.accounts.id.initialize({client_id: config.google_client_id,
+      callback: (r) => startSession(r.credential), hd: 'iitgn.ac.in',
+      ux_mode: 'popup', auto_select: false});
+    google.accounts.id.renderButton($('#gbtn'), {type:'standard', theme:'outline',
+      size:'large', text:'continue_with', shape:'pill', width: 300});
   };
   s.onerror = () => say('Could not load Google sign-in. Check your connection.', 'bad');
   document.head.appendChild(s);
 }
-
-/* ---- posting ------------------------------------------------------------ */
-function addSlot(value){
-  const row = document.createElement('div');
-  row.className = 'slot-row';
-  row.innerHTML = `<input type="datetime-local" aria-label="Departure time">
-    <button type="button" class="icon-only" aria-label="Remove this time" title="Remove this time">${svg('x')}</button>`;
-  row.querySelector('input').value = value;
-  row.querySelector('button').addEventListener('click', () => {
-    if ($('#slot-list').children.length > 1) row.remove();
-  });
-  $('#slot-list').appendChild(row);
+function applyTheme(choice){
+  if (choice === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', choice);
+  $$('[data-theme-set]').forEach(b => b.setAttribute('aria-pressed', b.dataset.themeSet === choice));
+  store.set(choice, THEME);
 }
 
 async function loadPlaces(){
   if (places.length) return;
-  const out = await call('GET','/places');
-  places = out.places;
-  $('#dest').innerHTML = places
-    .map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  if (!$('#slot-list').children.length) addSlot(localInput(new Date(Date.now() + 3*3600*1000)));
+  places = (await call('GET', '/places')).places;
+  renderPlaces();
 }
-
-async function postTrip(){
-  const slots = [...document.querySelectorAll('#slot-list input')]
-    .map(i => i.value ? new Date(i.value).getTime()/1000 : null).filter(Boolean);
-  if (!slots.length){ say('Add at least one time you could leave','bad'); return; }
-  const cases = $('#cases').value, bags = $('#bags').value;
-  if (cases === '' || bags === ''){ say('Say how many suitcases and handbags you carry','bad'); return; }
-  try{
-    const out = await call('POST','/requests',{
-      destination:$('#dest').value, direction:$('#dir').value, slots,
-      suitcases:+cases, handbags:+bags});
-    say(out.state === 'grouped' ? 'Trip posted — you are in a group already' : 'Trip posted — waiting for a group', 'good');
-    await refresh();
-  }catch(e){ if (e.message !== 'signed out') say(e.message,'bad'); }
-}
-
-/* ---- my trips ----------------------------------------------------------- */
-function cancelButton(t){
-  if (t.state === 'cancelled') return '';
-  if (t.state === 'waiting')
-    return `<button class="small" data-cancel="${t.request}">Cancel (free)</button>`;
-  const left = t.group.departure - Date.now()/1000;
-  if (t.group.fixed || left <= 15*60)
-    return `<button class="small" disabled>Can't cancel within 15 min</button>`;
-  return left > 2*3600
-    ? `<button class="small" data-cancel="${t.request}">Cancel (free)</button>`
-    : `<button class="small" data-cancel="${t.request}" data-late="1">Cancel (−10 credibility)</button>`;
-}
-
-function renderTrip(t){
-  const dir = t.direction === 'to_campus' ? 'to campus' : 'leaving campus';
-  const luggage = `${t.suitcases} suitcase${t.suitcases === 1 ? '' : 's'}, ${t.handbags} handbag${t.handbags === 1 ? '' : 's'}`;
-  let badge, body = '';
-  if (t.state === 'cancelled'){
-    badge = `<span class="badge bad">${svg('x')}<span>Cancelled</span></span>`;
-  } else if (t.state === 'waiting'){
-    badge = `<span class="badge warn">${svg('clock')}<span>Waiting for a group</span></span>`;
-    body = `<ul class="chips">${t.slots.map(s => `<li class="chip">${svg('clock')}<span>${fmt(s)}</span></li>`).join('')}</ul>
-      <p class="muted" style="margin:8px 0 0">We'll group you with students going to the same place at one of these times.</p>`;
-  } else {
-    const g = t.group;
-    badge = `<span class="badge good">${svg('check')}<span>In a group</span></span>`;
-    const people = g.revealed
-      ? g.partners.map(p => `<div class="person">${svg('user')}<span><strong>${esc(p.name)}</strong><br>
-          <span class="muted">${svg('phone')} ${esc(p.contact)}</span></span></div>`).join('')
-      : `<div class="hidden-person">${svg('lock')}<span>Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div>`;
-    const accept = t.accepted
-      ? `<span class="badge info">${svg('check')}<span>${g.everyone_accepted ? 'Everyone accepted' : 'You accepted · waiting for the others'}</span></span>`
-      : `<button class="small primary" data-accept="${t.request}">Accept this group</button>`;
-    body = `<ul class="chips">
-        <li class="chip">${svg('clock')}<span>${fmt(g.departure)}</span></li>
-        <li class="chip">${svg('users')}<span>${g.riders} riders</span></li>
-        <li class="chip">${svg('bag')}<span>${g.suitcases} suitcases, ${g.handbags} handbags in total</span></li>
-      </ul>
-      ${people}
-      <div class="actions">${accept}</div>`;
-  }
-  return `<div class="trip">
-    ${badge}
-    <div class="where">${svg('pin')} ${esc(placeName(t.destination))} <span class="muted">· ${dir}</span></div>
-    <p class="muted" style="margin:0 0 8px">${luggage}</p>
-    ${body}
-    <div class="actions">${cancelButton(t)}</div>
-  </div>`;
-}
-
 async function refresh(){
   if (!session) return;
   try{
-    const [me, out] = await Promise.all([call('GET','/me'), call('GET','/requests')]);
-    showSignedIn(me);
-    const list = out.requests;
-    const box = $('#trips');
-    box.innerHTML = list.length ? list.map(renderTrip).join('')
-      : `<p class="muted" style="margin:0">No trips yet. Post one above.</p>`;
-    box.querySelectorAll('[data-accept]').forEach(b =>
-      b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
-    box.querySelectorAll('[data-cancel]').forEach(b =>
-      b.addEventListener('click', () => {
-        if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
-        act(b.dataset.cancel, 'cancel', 'Trip cancelled');
-      }));
-  }catch(e){ /* a refresh failing should not wipe the screen */ }
+    const [m, out] = await Promise.all([call('GET', '/me'), call('GET', '/requests')]);
+    showSignedIn(m); trips = out.requests; renderTrips();
+  }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 
-async function act(id, what, done){
-  try{ await call('POST',`/requests/${id}/${what}`,{}); say(done,'good'); await refresh(); }
-  catch(e){ if (e.message !== 'signed out') say(e.message,'bad'); }
-}
-
-/* ---- wiring ------------------------------------------------------------- */
+/* ---- wiring ---------------------------------------------------------------- */
+$('#tab-find').addEventListener('click', () => showTab('find'));
+$('#tab-trips').addEventListener('click', () => showTab('trips'));
+$('#back').addEventListener('click', () => showStep(step - 1));
+$('#primary').addEventListener('click', () => {
+  if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }
+  if (step === 4) return postTrip();
+  showStep(step + 1);
+});
+$('#secondary').addEventListener('click', () => showStep(4));
+$$('[data-dir]').forEach(b => b.addEventListener('click', () => {
+  draft.direction = b.dataset.dir;
+  $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
+}));
+$$('[data-more]').forEach(b => b.addEventListener('click', () => bump(b.dataset.more, +1)));
+$$('[data-less]').forEach(b => b.addEventListener('click', () => bump(b.dataset.less, -1)));
+$('#me-btn').addEventListener('click', () => $('#sheet').showModal());
+$('#sheet-close').addEventListener('click', () => $('#sheet').close());
+$('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) $('#sheet').close(); });
 $('#signout').addEventListener('click', signOut);
-$('#post-btn').addEventListener('click', postTrip);
-$('#add-slot').addEventListener('click', () => {
-  const inputs = document.querySelectorAll('#slot-list input');
-  const last = inputs.length ? new Date(inputs[inputs.length-1].value) : new Date();
-  addSlot(localInput(new Date((isNaN(last) ? Date.now() : last.getTime()) + 2*3600*1000)));
-});
-$('#theme').addEventListener('click', () => {
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  const now = document.documentElement.getAttribute('data-theme') || (dark ? 'dark' : 'light');
-  document.documentElement.setAttribute('data-theme', now === 'dark' ? 'light' : 'dark');
-});
+$$('[data-theme-set]').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.themeSet)));
+addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 40), {passive: true});
+bump('cases', 0); bump('bags', 0);
+applyTheme(store.get(THEME) || 'auto');
+showStep(1, false);
 
 (async function start(){
-  try { config = await call('GET','/config'); } catch (_) { config = {}; }
+  try { config = await call('GET', '/config'); } catch (_) { config = {}; }
   setupGoogle();
   session = store.get();
   if (session){
-    try { showSignedIn(await call('GET','/me')); await loadPlaces(); await refresh(); }
-    catch (_) { signedOut(); }
+    try { showSignedIn(await call('GET', '/me')); await loadPlaces(); await refresh(); }
+    catch (_){ signedOut(); }
   }
-  timer = setInterval(refresh, 15000);
+  setInterval(refresh, 15000);
 })();
 </script>
 </body>

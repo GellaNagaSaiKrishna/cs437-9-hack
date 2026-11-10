@@ -1400,5 +1400,49 @@ class Deploy_BareDomainRedirectsToWww(unittest.TestCase):
         self.assertEqual(code, 200)
 
 
+class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
+    """T5: "Never: a student is in two groups at once." Two requests from one
+    student offering the same time were grouped into the same cab, so one
+    person filled two seats, the cab showed riders who did not exist, and
+    after the ride they could confirm both requests and earn the T17 +2
+    twice without sharing a cab with anyone (score farming, as in #17)."""
+
+    def test_a_second_trip_at_a_time_you_already_offered_is_refused(self):
+        s = fresh(A)
+        post(s, A, slots=(SLOT, SLOT + HOUR))
+        with self.assertRaises(Error):
+            post(s, A, slots=(SLOT + HOUR,))
+        with self.assertRaises(Error):          # another place, same time
+            post(s, A, slots=(SLOT,), destination="gift_city")
+        self.assertEqual(count(s, "requests"), 1)
+
+    def test_a_different_time_or_a_cancelled_trip_is_fine(self):
+        s = fresh(A)
+        first = post(s, A)
+        post(s, A, slots=(SLOT + 3 * HOUR,))
+        s.cancel(A, first)
+        post(s, A)                              # the cancelled one is gone
+
+    def test_joining_an_open_time_you_already_offered_is_refused(self):
+        s = fresh(A, B)
+        post(s, B)
+        post(s, A, slots=(SLOT,), destination="gift_city")
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", SLOT)
+
+    def test_placing_never_puts_one_student_in_a_cab_twice(self):
+        # bypass the posting check, as a displaced request placed again could
+        s = fresh(A, B)
+        with s.lock:
+            one = s._insert_and_place(A, "kudasan", "from_campus", [SLOT], 0, 0)
+            two = s._insert_and_place(A, "kudasan", "from_campus", [SLOT], 0, 0)
+        self.assertEqual(s.view(A, one)["state"], "waiting")
+        self.assertEqual(s.view(A, two)["state"], "waiting")
+        b = post(s, B)
+        cab = s._row(b)["cab_id"]
+        emails = [s._row(m.id)["email"] for m in s._members(cab)]
+        self.assertEqual(sorted(emails), [A, B])
+
+
 if __name__ == "__main__":
     unittest.main()

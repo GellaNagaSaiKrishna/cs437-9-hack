@@ -213,6 +213,15 @@ def schema(db):
             body TEXT NOT NULL, created {real} NOT NULL)""",
         # every change to a score, with its reason, so the account can show
         # how the score was worked out (#54); free cancels are kept too
+        # road distance campus <-> each stop, from the maps service (T19)
+        f"""CREATE TABLE IF NOT EXISTS routes (
+            place TEXT PRIMARY KEY, km {real} NOT NULL,
+            source TEXT NOT NULL)""",
+        # the one regroup at the freeze has run for this departure (T20)
+        f"""CREATE TABLE IF NOT EXISTS regroups (
+            destination TEXT NOT NULL, direction TEXT NOT NULL,
+            departure {real} NOT NULL,
+            PRIMARY KEY (destination, direction, departure))""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

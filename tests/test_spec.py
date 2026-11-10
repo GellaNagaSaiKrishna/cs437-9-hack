@@ -815,6 +815,42 @@ class T22_VehicleAndPeopleTravelling(unittest.TestCase):
         waiting = s.my_trips(C)["requests"][0]
         self.assertEqual((waiting["vehicle"], waiting["party"]), ("cab", 1))
 
+    def test_a_party_pays_a_share_for_each_person(self):
+        """T19's split counts people: a rider with a friend pays two shares,
+        and every share still adds up to the fare."""
+        from app import fares
+        s = fresh(A, B)
+        a = self.post(s, A, party=2)
+        b = self.post(s, B)
+        fa = s.my_trips(A)["trips"][0]["fare"]
+        fb = s.my_trips(B)["trips"][0]["fare"]
+        each = fares.split(fa["total"], 3)
+        self.assertEqual(fa["riders"], 3)
+        self.assertEqual(fa["your_share"] + fb["your_share"], fa["total"])
+        self.assertEqual(sorted([fa["your_share"], fb["your_share"]]),
+                         sorted([each[0] + each[1], each[2]]))
+
+    def test_a_waiting_auto_shows_the_share_in_a_full_auto(self):
+        from app import fares
+        s = fresh(A)
+        self.post(s, A, vehicle="auto")
+        f = s.my_trips(A)["requests"][0]["fare"]
+        self.assertEqual(f["full_cab_share"], fares.split(f["total"], 3)[-1])
+
+    def test_the_final_regroup_keeps_vehicles_apart_and_counts_people(self):
+        """T20 regroups everyone at the freeze; it must still obey T22."""
+        s = fresh(A, B, C)
+        a = self.post(s, A, vehicle="auto")
+        b = self.post(s, B, vehicle="cab")
+        c = self.post(s, C, party=3, vehicle="cab", slots=(SLOT,))
+        at(s, SLOT, 15)
+        s.my_trips(A)                          # the regroup runs on a read
+        states = {e: s.view(e, r)["state"] for e, r in ((A, a), (B, b), (C, c))}
+        self.assertEqual(states[A], "waiting")  # no other auto
+        # B (1) + C (3) = 4 people: exactly one cab; never with the auto
+        self.assertEqual((states[B], states[C]), ("grouped", "grouped"))
+        self.assertEqual(s.view(B, b)["group"]["riders"], 4)
+
     def test_the_page_asks_for_vehicle_and_people(self):
         page = (pathlib.Path(__file__).resolve().parent.parent
                 / "index.html").read_text(encoding="utf-8")
@@ -849,6 +885,8 @@ class T7_HighCredibilityTogether(unittest.TestCase):
         they cannot share a cab with one another (6 > MAX_SUITCASES) while
         either one still fits beside the empty-handed four (T7)."""
         s = fresh(A, B, C, D, E, F)
+        for e in (A, B, C, D):                  # T21: the start is no longer 100
+            set_score(s, e, 100)
         ids = {e: post(s, e) for e in (A, B, C, D)}       # four 100s, no bags
         set_score(s, E, 50)
         set_score(s, F, 90)
@@ -1109,7 +1147,8 @@ class T12_NeverActOnAnothersRequest(unittest.TestCase):
 
 
 class T13_NeverMoney(unittest.TestCase):
-    WORDS = ("fare", "price", "cost", "payment", "amount", "₹", "rupee")
+    # T13 amended: an estimated fare is shown (T19), payment never is
+    WORDS = ("payment", "upi", "wallet", "checkout", "pay_url")
 
     def test_no_money_in_any_response(self):
         s = fresh()
@@ -1563,7 +1602,7 @@ class T17_SettledOnceEvenWhenTwoReadsRace(unittest.TestCase):
         for t in threads:
             t.join()
         s.score = real
-        self.assertEqual(s.score(B), 75)      # -25 once, not -50
+        self.assertEqual(s.score(B), credibility.START - 25)  # once, not twice
         self.assertEqual(s.score(A), 52)      # +2 once, not +4
 
 
@@ -2012,6 +2051,7 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
 
     def test_a_reward_at_the_maximum_shows_as_zero(self):
         s = fresh(A, B)
+        set_score(s, A, credibility.HIGH)       # T21: nobody starts there now
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
@@ -2037,8 +2077,9 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.confirm_ride(A, a)
         s.box["t"] = slot + 3 * HOUR
         s.my_requests(A)
-        self.assertEqual(s.score(A), credibility.START - 30 + 2)
         cred = s.profile(A)["credibility"]
+        # T21: over these six days part of the -30 has faded back
+        self.assertEqual(s.score(A), credibility.START - 30 + 2 + cred["faded"])
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))
         self.assertEqual(cred["score"], s.score(A))
@@ -2070,6 +2111,324 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         self.assertIn('id="sheet-history"', page)
         self.assertIn("renderCredibility(m.credibility)", page)
         self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
+
+
+
+class T19_EstimatedFareAndShare(unittest.TestCase):
+    def test_split_adds_up_and_differs_by_at_most_a_rupee(self):
+        from app import fares
+        self.assertEqual(fares.split(403, 4), [101, 101, 101, 100])
+        for amount in (50, 99, 403, 1000):
+            for n in (1, 2, 3, 4):
+                shares = fares.split(amount, n)
+                self.assertEqual(sum(shares), amount)
+                self.assertLessEqual(max(shares) - min(shares), 1)
+        with self.assertRaises(ValueError):
+            fares.split(100, 0)
+
+    def test_fare_is_base_plus_per_km(self):
+        from app import fares
+        self.assertEqual(fares.total(10), round(fares.BASE + 10 * fares.PER_KM))
+
+    def test_a_trip_of_two_shows_half_each_and_the_saving(self):
+        from app import fares
+        s = fresh(A, B)
+        a = post(s, A, destination="airport")
+        post(s, B, destination="airport")
+        fare = s.my_trips(A)["trips"][0]["fare"]
+        self.assertEqual(fare["riders"], 2)
+        self.assertEqual(fare["your_share"] + fares.split(fare["total"], 2)[1],
+                         fare["total"])
+        self.assertEqual(fare["you_save"], fare["total"] - fare["your_share"])
+        self.assertGreater(fare["you_save"], 0)
+        self.assertEqual(s.request(a).destination, "airport")
+
+    def test_waiting_rider_sees_solo_fare_and_full_cab_share(self):
+        from app import fares
+        s = fresh(A)
+        post(s, A, destination="gift_city")
+        fare = s.my_trips(A)["requests"][0]["fare"]
+        self.assertEqual(fare["your_share"], fare["total"])
+        self.assertEqual(fare["full_cab_share"],
+                         fares.split(fare["total"], matching.MAX_SEATS)[-1])
+
+    def test_maps_answer_replaces_the_estimate_and_a_failure_keeps_it(self):
+        s = fresh()
+        km, source = s.route_km("airport")
+        self.assertEqual(source, "estimate")
+        self.assertGreater(km, 0)
+        s.warm_routes(lambda a, b: None)              # maps service down
+        self.assertEqual(s.route_km("airport")[1], "estimate")
+        s.warm_routes(lambda a, b: 31.4)
+        self.assertEqual(s.route_km("airport"), (31.4, "maps"))
+        s.warm_routes(lambda a, b: 30.0)              # refreshed, not doubled
+        self.assertEqual(s.route_km("airport"), (30.0, "maps"))
+        self.assertEqual(count(s, "routes"), len(places_list()))
+
+    def test_the_place_list_carries_the_solo_fare(self):
+        s = fresh()
+        app = live(self, s)
+        body = json.loads(app.call("GET", "/places")[1])["places"]
+        self.assertTrue(all(p["fare"]["total"] > 0 for p in body))
+
+
+def places_list():
+    from app import places
+    return [p for p in places.PLACES if p != places.CAMPUS]
+
+
+
+class T18_GpsCheckInAtThePickup(unittest.TestCase):
+    def setUp(self):
+        from app import checkin
+        self.checkin = checkin
+        self.s = fresh(A, B, C)
+        self.a, self.b = post(self.s, A), post(self.s, B)
+        self.here = checkin.campus_point()
+        # about 1 km north of the pickup point
+        self.far = (self.here[0] + 0.009, self.here[1])
+
+    def test_window_is_ten_minutes_either_side(self):
+        at(self.s, SLOT, 11)
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, -11)
+        with self.assertRaises(Error):
+            self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, 10)
+        self.assertEqual(self.s.check_in(A, self.a, *self.here), "checked in")
+
+    def test_outside_the_radius_says_how_far(self):
+        at(self.s, SLOT, 5)
+        with self.assertRaises(Error) as e:
+            self.s.check_in(A, self.a, *self.far)
+        self.assertIn(" m from the pickup point", str(e.exception))
+        self.assertFalse(self.s._row(self.a)["checked_in"])
+
+    def test_not_a_real_position(self):
+        at(self.s, SLOT, 5)
+        for lat, lng in ((None, 1), ("x", 2), (91, 0), (0, 181),
+                         (float("nan"), 0), (True, False)):
+            with self.assertRaises(Error):
+                self.s.check_in(A, self.a, lat, lng)
+
+    def test_counts_as_riding_and_cannot_be_reported(self):
+        at(self.s, SLOT, 5)
+        self.s.check_in(A, self.a, *self.here)
+        at(self.s, SLOT, -1)
+        with self.assertRaises(Error):
+            self.s.report_no_show(B, self.b, self.s._handle(A))
+        before = self.s.score(A)
+        at(self.s, SLOT, -3 * 60)
+        self.s.settle_due()
+        self.assertEqual(self.s.score(A), credibility.after_rode(before))
+
+    def test_a_report_made_before_the_check_in_does_not_count(self):
+        at(self.s, SLOT, -1)
+        self.s.report_no_show(B, self.b, self.s._handle(A))
+        self.s.check_in(A, self.a, *self.here)
+        before = self.s.score(A)
+        at(self.s, SLOT, -3 * 60)
+        self.s.settle_due()
+        self.assertEqual(self.s.score(A), credibility.after_rode(before))
+
+    def test_waiting_rider_and_other_student_cannot(self):
+        c = post(self.s, C, slots=(LATER,))
+        at(self.s, LATER, 5)
+        with self.assertRaises(Error):
+            self.s.check_in(C, c, *self.here)
+        at(self.s, SLOT, 5)
+        with self.assertRaises(NotYours):
+            self.s.check_in(C, self.a, *self.here)
+
+    def test_coming_back_the_pickup_is_the_stop(self):
+        from app import places
+        s = fresh(A, B)
+        a = post(s, A, direction="to_campus")
+        post(s, B, direction="to_campus")
+        at(s, SLOT, 5)
+        with self.assertRaises(Error):
+            s.check_in(A, a, *self.here)                 # campus is not it
+        self.assertEqual(s.check_in(A, a, *places.coords("kudasan")), "checked in")
+
+    def test_the_page_is_allowed_to_ask_for_location(self):
+        # the security headers once blocked geolocation for every page,
+        # which made check-in impossible in a real browser
+        app = live(self, fresh())
+        req = urllib.request.Request(app.base + "/")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            policy = r.headers["Permissions-Policy"]
+        self.assertIn("geolocation=(self)", policy)
+        self.assertIn("camera=()", policy)
+
+    def test_the_pickup_point_and_radius_come_from_settings(self):
+        with mock.patch.dict("os.environ", {"CHECKIN_LAT": "23.0",
+                                            "CHECKIN_LNG": "72.0",
+                                            "CHECKIN_RADIUS_M": "40"}):
+            self.assertEqual(self.checkin.campus_point(), (23.0, 72.0))
+            self.assertEqual(self.checkin.radius_m(), 40.0)
+
+    def test_over_http_and_in_my_trips(self):
+        app = live(self, self.s)
+        sa = app.sign_in(A)
+        at(self.s, SLOT, 5)
+        card = self.s.my_trips(A)["trips"][0]["checkin"]
+        self.assertTrue(card["open"])
+        self.assertFalse(card["done"])
+        code, _ = app.call("POST", f"/requests/{self.a}/checkin",
+                           {"lat": self.far[0], "lng": self.far[1]}, sa)
+        self.assertEqual(code, 400)
+        code, _ = app.call("POST", f"/requests/{self.a}/checkin",
+                           {"lat": self.here[0], "lng": self.here[1]}, sa)
+        self.assertEqual(code, 200)
+        self.assertTrue(self.s.my_trips(A)["trips"][0]["checkin"]["done"])
+        self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
+
+
+
+class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
+    def reqs(self, *scores):
+        return [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
+                             created=i) for i, sc in enumerate(scores)]
+
+    def test_nobody_left_out_for_their_score(self):
+        groups, alone = matching.regroup(self.reqs(100, 100, 100, 100, 60))
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(len(g) for g in groups), [2, 3])
+
+    def test_similar_scores_ride_together(self):
+        groups, alone = matching.regroup(
+            self.reqs(25, 100, 40, 95, 30, 90, 35, 85))
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(sorted(r.score for r in g) for g in groups),
+                         [[25, 30, 35, 40], [85, 90, 95, 100]])
+
+    def test_luggage_still_fits_and_a_lone_rider_is_unmatched(self):
+        groups, alone = matching.regroup(self.reqs(100))
+        self.assertEqual((groups, len(alone)), ([], 1))
+        rs = self.reqs(100, 90, 80)
+        for r in rs:
+            r.suitcases = 2                   # no two fit in one cab
+        groups, alone = matching.regroup(rs)
+        self.assertEqual((groups, len(alone)), ([], 3))
+        rs = self.reqs(100, 90, 80, 70, 60)
+        rs[0].suitcases = 3
+        groups, alone = matching.regroup(rs)
+        for g in groups:
+            self.assertTrue(matching.fits(g))
+
+    def test_the_rider_pushed_out_earlier_rides_after_all(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 60)
+        ids = {e: post(s, e) for e in (E, A, B, C)}
+        at(s, SLOT, 60)
+        ids[D] = post(s, D)                       # T8: the 60 is pushed out
+        self.assertEqual(s.view(E, ids[E])["state"], "waiting")
+        at(s, SLOT, 15)
+        s.regroup_due()
+        self.assertEqual(s.view(E, ids[E])["state"], "grouped")
+        sizes = sorted(len(g) for g in s.groups())
+        self.assertEqual(sizes, [2, 3])
+        self.assertEqual(len(s.group_of(ids[E])), 2)
+
+    def eight(self):
+        more = [f"r{i}@iitgn.ac.in" for i in range(8)]
+        s = fresh(*more)
+        scores = (25, 100, 40, 95, 30, 90, 35, 85)
+        for e, sc in zip(more, scores):
+            set_score(s, e, sc)
+        ids = {e: post(s, e) for e in more}
+        return s, more, scores, ids
+
+    def test_eight_riders_end_up_by_score(self):
+        s, more, scores, ids = self.eight()
+        at(s, SLOT, 14)
+        s.my_trips(more[0])                       # any read runs it
+        by_cab = {}
+        for e, sc in zip(more, scores):
+            by_cab.setdefault(s._row(ids[e])["cab_id"], []).append(sc)
+        self.assertEqual(sorted(sorted(v) for v in by_cab.values()),
+                         [[25, 30, 35, 40], [85, 90, 95, 100]])
+
+    def test_runs_once_keeps_acceptance_and_tells_who_moved(self):
+        s, more, scores, ids = self.eight()
+        before = {e: s._row(ids[e])["cab_id"] for e in more}
+        for e in more:
+            s.accept(e, ids[e])
+        at(s, SLOT, 15)
+        s.regroup_due()
+        after = {e: s._row(ids[e])["cab_id"] for e in more}
+        self.assertTrue(all(s._row(ids[e])["accepted"] for e in more))
+        moved = [e for e in more if s._row(ids[e])["notice"] == "regrouped"]
+        self.assertTrue(moved)
+        self.assertNotEqual(before, after)
+        set_score(s, more[0], 100)                # too late to matter
+        at(s, SLOT, 10)
+        self.assertEqual(s.regroup_due(), 0)
+        self.assertEqual({e: s._row(ids[e])["cab_id"] for e in more}, after)
+
+    def test_before_the_freeze_nothing_regroups(self):
+        s, more, scores, ids = self.eight()
+        before = {e: s._row(ids[e])["cab_id"] for e in more}
+        at(s, SLOT, 16)
+        self.assertEqual(s.regroup_due(), 0)
+        self.assertEqual({e: s._row(ids[e])["cab_id"] for e in more}, before)
+
+    def test_a_cab_keeps_its_thread(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(A, a, "mess gate")
+        at(s, SLOT, 15)
+        s.regroup_due()
+        self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
+
+
+
+class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
+    def test_a_new_student_starts_at_seventy(self):
+        s = fresh(A)
+        self.assertEqual(credibility.START, 70)
+        self.assertEqual(s.score(A), 70)
+
+    def no_show(self, s):
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.report_no_show(B, b, s._handle(A))
+        s.box["t"] = SLOT + 3 * HOUR
+        s.settle_due()
+        self.assertEqual(s.score(A), credibility.START - 25)
+        return SLOT + 3 * HOUR
+
+    def test_half_the_gap_back_every_thirty_days(self):
+        s = fresh(A, B)
+        when = self.no_show(s)
+        s.box["t"] = when + 30 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START - 25 + 12)
+        hist = s.profile(A)["credibility"]["history"]
+        self.assertEqual((hist[0]["reason"], hist[0]["change"]), ("fading", 12))
+        s.box["t"] = when + 400 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START)    # never past it
+        s.box["t"] = when + 800 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START)
+        cred = s.profile(A)["credibility"]
+        self.assertEqual(credibility.START + sum(
+            h["change"] for h in cred["history"]), s.score(A))
+
+    def test_a_good_score_does_not_fade(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = SLOT + 3 * HOUR
+        s.settle_due()
+        self.assertEqual(s.score(A), credibility.START + 2)
+        s.box["t"] += 365 * credibility.DAY
+        self.assertEqual(s.score(A), credibility.START + 2)
+
+    def test_the_fade_rule(self):
+        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 57.5)
+        self.assertEqual(credibility.faded(90, 999 * credibility.DAY), 90)
+        self.assertEqual(credibility.faded(45, 0), 45)
 
 
 if __name__ == "__main__":

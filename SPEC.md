@@ -152,7 +152,7 @@ push a group over any limit goes to another group or keeps waiting.
   form groups of at most four.
 
 ### T7 — Higher-credibility students are grouped together
-Each student has a credibility score (starts at 100). When there are more
+Each student has a credibility score (starts at 70, see T21). When there are more
 compatible requests than fit in one cab, the system fills groups starting from
 the highest credibility, so reliable riders end up together.
 - *Test:* five compatible requests with credibility 100, 100, 100, 100, 60;
@@ -206,11 +206,13 @@ is not theirs.
 - *Test:* a second student's attempt to view, accept, or cancel the first
   student's request is refused and the request is unchanged.
 
-### T13 — Never: the app handles or shows money
-The app shows no fare, no per-person cost, and takes no payment. How the group
-pays and splits the fare is left to them once they meet.
-- *Test:* no request, group, or reveal response contains any fare, price, cost
-  or payment field; there is no payment endpoint.
+### T13 — Never: the app takes payment
+*Amended: it used to say the app shows no money at all. Riders asked what
+sharing saves them, so the app now shows an estimate (T19), but it still
+never handles money.* There is no payment, wallet or checkout anywhere: how
+the group pays the driver is left to them once they meet.
+- *Test:* no response carries a payment, UPI, wallet or checkout field; there
+  is no payment endpoint.
 
 ### T14 — Trust comes from the institute, not from the app alone
 A student's name, and the fact that they are a current IITGN member, come from
@@ -252,6 +254,67 @@ twice, and nothing can be confirmed or reported before the cab leaves.
   is unchanged, one who was reported but never confirmed drops 25, one who
   confirmed and was not reported gains 2, and settling again changes nothing.
 
+### T18 — A rider checks in by GPS at the pickup point
+From 10 minutes before departure until 10 minutes after, a grouped rider can
+check in from their phone. It is accepted only within `CHECKIN_RADIUS_M` of the
+pickup point: the campus pickup (`CHECKIN_LAT`, `CHECKIN_LNG`) when leaving
+campus, the stop when coming back. A check-in counts as confirming the ride
+(T17), and a rider who checked in can never be reported as a no-show nor lose
+points for one, even if a report came first.
+- *Test:* checking in 11 minutes before, or 11 minutes after, is refused; from
+  outside the radius it is refused and says how far away you are; a position
+  that is not a real one is refused; inside the window and radius it is
+  accepted and counts as riding; reporting a checked-in rider is refused; a
+  rider reported before checking in still gains 2 at settlement; a waiting
+  rider and another student cannot check in.
+
+### T19 — Each trip shows an estimated fare and each rider's share
+Every stop has map coordinates. The road distance from campus comes from a
+maps service (OSRM); until it answers, or if it cannot be reached, a
+straight-line distance × 1.3 stands in, and the estimate says which it is. A
+cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. It is split
+among the riders so the shares add up to the fare exactly and differ by at
+most one rupee. A grouped rider sees the fare, their share and what they save
+against riding alone; a waiting rider sees the solo fare and the share in a
+full cab.
+- *Test:* the split of 403 among 4 is 101, 101, 101, 100; shares always add up
+  to the fare; a trip of two shows half the fare each and the saving; with no
+  maps answer the source is `estimate`, and after a maps answer it is `maps`
+  with that distance; a failing maps service leaves the estimate in place.
+
+### T20 — One final regroup at the freeze, then fixed
+Until `REVEAL_BEFORE` (15 minutes) before a departure, groups are provisional
+(T7, T8). At that moment the system regroups everyone leaving for the same
+place in the same direction at that time, once: every rider in a cab at that
+time and every waiting rider who offered it. First it seats as many riders as
+it can, so nobody is left out because of their score while there is room;
+then, among those riders, similar scores ride together. A rider who would be
+alone joins a cab with room or swaps with the closest-scored member of a cab
+of three or more; only if neither fits do they stay unmatched. A rider still
+at that time keeps their acceptance (they accepted the time, not the people,
+T4); one whose co-riders changed sees "Your group changed". A cab keeps its
+message thread with the group that shares most of its riders. After this the
+group never changes (T8).
+- *Test:* four at 100 and one at 60, where the 60 was pushed back to waiting
+  earlier, are all seated at the freeze in cabs of three and two. Eight
+  riders posted in mixed order end up as the four highest together and the
+  four lowest together. The regroup runs once: a later score change moves
+  nobody. A rider whose co-riders changed gets a notice and keeps their
+  acceptance; a lone rider stays waiting.
+
+### T21 — Everyone starts in the middle, and old mistakes fade
+A new student starts at 70 (`credibility.START`), not at the maximum of 100,
+so a reliable record can rise above a newcomer's. A score below the start
+recovers on its own: the gap halves every 30 days
+(`FADE_HALF_LIFE_DAYS`), in whole points, and each recovery is recorded in
+the score history as "Old mistakes fading", so the start plus every
+recorded change is still the score. A score at or above the start never
+fades, and nothing fades past the start.
+- *Test:* a new student is at 70; 25 below the start, after 30 days the
+  score is 12.5 back (12 whole points), recorded as `fading`; after a
+  further long wait it reaches 70 and stops; a score of 90 is unchanged
+  after a year; the history still adds up to the score.
+
 ### T22 — A rider says the vehicle and how many people are travelling
 A request names a vehicle, **cab** (up to 4 people, 3 suitcases, 4 handbags) or
 **auto** (up to 3 people, 1 suitcase, 3 handbags), and how many people travel
@@ -259,13 +322,15 @@ on it, the poster included (default 1, so a rider with a friend says 2).
 Requests are grouped only with requests for the same vehicle, and a group's
 **people**, not its requests, never exceed the vehicle's seats. A party must
 leave at least one seat to share. The limits are `VEHICLES` in
-`app/matching.py`.
+`app/matching.py`. The fare (T19) is split among people, so a rider with a
+friend pays two shares, and the final regroup (T20) obeys the same limits.
 - *Test:* a cab and an auto at the same place and time are not grouped; two
   parties of 2 fill one cab and a fifth person waits; a party of 3 and a party
   of 2 are not grouped in a cab; an auto takes 3 people and 1 suitcase; a party
   of 0 or of the whole vehicle, a fraction, an unknown vehicle, and luggage
   over the vehicle's limit are refused; open times and joining count people
-  and match the vehicle.
+  and match the vehicle; a party of 2 pays two of three shares and the shares
+  add up to the fare; the regroup at the freeze never mixes vehicles.
 
 ## Future scope (not in this version)
 
@@ -273,8 +338,7 @@ leave at least one seat to share. The limits are `VEHICLES` in
   app once the reveal happens.
 - **Blinkit integration** — the same "group nearby people, split the
   delivery" idea applied to orders.
-- Multi-stop routes with shared distance, a GPS check-in at the pickup point,
-  booking as a fixed group of friends, preference filters, a
+- Multi-stop routes with shared distance, booking as a fixed group of friends, preference filters, a
   natural-language assistant for flexible timing, scooter rental.
 
 ---

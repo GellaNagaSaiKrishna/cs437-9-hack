@@ -57,6 +57,28 @@ LEG_KM = {
 }
 
 
+# (lat, lng) of each stop, given by the team. Road distances and fares are
+# worked out from these (T19); the campus point is also the default pickup
+# point for GPS check-in until CHECKIN_LAT/CHECKIN_LNG are set (T18).
+COORDS = {
+    "iitgn": (23.210934, 72.683313),
+    "gift_city": (23.1651, 72.6758),
+    "dholakuva_metro": (23.1859, 72.6434),
+    "rakshashakti": (23.1859, 72.6388),
+    "kudasan": (23.1796, 72.6347),
+    "sargasan": (23.1929, 72.6156),
+    "gandhinagar_capital": (23.2348, 72.6303),
+    "airport": (23.0764, 72.6310),
+    "sabarmati": (23.0771, 72.5888),
+    "ahmedabad_jn": (23.0264, 72.6010),
+    "maninagar": (22.9985, 72.6115),
+}
+
+
+def coords(place):
+    return COORDS[check(place)]
+
+
 class UnknownPlace(Exception):
     """A place that is not in PLACES was asked for."""
 

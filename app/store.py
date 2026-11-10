@@ -188,8 +188,33 @@ class Store:
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
         with self.lock:
+            self._refuse_busy_times(email, slots)
             return self._insert_and_place(email, destination, direction,
                                           slots, handbags, suitcases)
+
+    def _busy_times(self, email):
+        """Departure times this student already holds on a live trip: the cab's
+        time once grouped, every offered time while waiting."""
+        busy = set()
+        for r in self.db.query(
+                "SELECT id, state, cab_id FROM requests WHERE email=? "
+                "AND state IN ('waiting','grouped')", (email,)):
+            if r["state"] == "grouped":
+                busy.add(self._cab(r["cab_id"])["departure"])
+            else:
+                busy.update(self._offered(r["id"]))
+        return busy
+
+    def _refuse_busy_times(self, email, slots):
+        """T5: one student is never in two groups at once. Two of their trips
+        offering the same time could be grouped together - one person in two
+        seats, earning the T17 reward twice for one ride - or into two cabs
+        leaving at the same moment. A cab has one departure time, so trips
+        with no time in common can never meet."""
+        clash = self._busy_times(email) & set(slots)
+        if clash:
+            raise Error("you already have a trip at that time; cancel it "
+                        "or pick another time")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases):
@@ -359,6 +384,7 @@ class Store:
                 email, destination, direction, handbags, suitcases)}
             if departure not in still_open:
                 raise Error("That ride just filled. Pick another time.")
+            self._refuse_busy_times(email, [departure])
             return self._insert_and_place(email, destination, direction,
                                           [departure], handbags, suitcases)
 
@@ -372,13 +398,17 @@ class Store:
         if row["state"] != "waiting":
             return False
         me = self._as_req(row)
+        mine = row["email"]
         for slot in me.slots:
             if self._fixed(slot):
                 continue
+            # never a cab this student is already in (T5); the posting check
+            # stops this, but a displaced request is placed again from here
             cabs = [c["id"] for c in self.db.query(
                 "SELECT id FROM cabs WHERE destination=? AND direction=? "
                 "AND departure=? ORDER BY id",
-                (me.destination, me.direction, slot))]
+                (me.destination, me.direction, slot))
+                if mine not in self._member_emails(c["id"])]
             for cab_id in cabs:
                 members = self._members(cab_id)
                 if members and matching.fits(members + [me]):
@@ -396,8 +426,13 @@ class Store:
                     self._place(out.id)
                     self._tell(out.id, "displaced")
                     return True
-            others = [r for r in self._waiting(me.destination, me.direction)
-                      if r.id != rid and slot in r.slots]
+            others, seen = [], {mine}
+            for r in matching.by_credibility(
+                    self._waiting(me.destination, me.direction)):
+                email = self._row(r.id)["email"]
+                if r.id != rid and slot in r.slots and email not in seen:
+                    others.append(r)
+                    seen.add(email)
             group = matching.fill(me, others)
             if len(group) >= 2:
                 cab_id = self.db.insert_returning_id(
@@ -421,11 +456,16 @@ class Store:
                 self._tell(m.id, "partner_left")
             return
         cab = self._cab(cab_id)
+        aboard = set(self._member_emails(cab_id))
         for cand in matching.by_credibility(
                 self._waiting(cab["destination"], cab["direction"])):
+            email = self._row(cand.id)["email"]
+            if email in aboard:
+                continue
             if cab["departure"] in cand.slots and matching.fits(members + [cand]):
                 self._seat(cand.id, cab_id)
                 members.append(cand)
+                aboard.add(email)
 
     # --- messages between the members of one cab (T16) ----------------
     MESSAGE_MAX = 500

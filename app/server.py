@@ -154,7 +154,9 @@ def make_handler(store, verifier=None):
                         {"id": p, "name": n,
                          "km_from_campus": places.km_from_campus(p),
                          "fare": store.fare(p, 1)}
-                        for p, n in places.PLACES.items() if p != places.CAMPUS]}
+                        for p, n in places.PLACES.items() if p != places.CAMPUS],
+                        # where the distances came from (T19)
+                        "routing": store.routing_status()}
 
                 if method == "POST" and parts == ["signin"]:
                     # only a Google ID token, checked by app.auth (T1, #14)

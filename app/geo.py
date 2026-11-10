@@ -1,7 +1,9 @@
 """Distances on the map: straight-line, and by road from a maps service.
 
 Road distance comes from OSRM (OpenStreetMap routing), which needs no API key.
-`ROUTING_URL` points at another OSRM server; `ROUTING=off` turns lookups off.
+Two public servers are tried in turn; `ROUTING_URL` (comma-separated) replaces
+them, and `ROUTING=off` turns lookups off. `STATUS` records the last attempt,
+so /config can show why distances are still estimates.
 When the service cannot be reached the caller falls back to `estimate_km`,
 a straight-line distance stretched by a typical road factor, so a fare can
 always be shown and the app never waits on the network to answer a request.
@@ -15,6 +17,16 @@ import urllib.request
 EARTH_KM = 6371.0
 ROAD_FACTOR = 1.3          # roads are rarely straight; a common rule of thumb
 OSRM = "https://router.project-osrm.org"
+OSRM_DE = "https://routing.openstreetmap.de/routed-car"   # same API, FOSSGIS
+
+STATUS = {"started": False, "server": None, "last_error": None}
+
+
+def servers():
+    custom = os.environ.get("ROUTING_URL")
+    if custom:
+        return [u.strip().rstrip("/") for u in custom.split(",") if u.strip()]
+    return [OSRM, OSRM_DE]
 
 
 def straight_km(a, b):
@@ -35,19 +47,24 @@ def estimate_km(a, b):
     return round(straight_km(a, b) * ROAD_FACTOR, 1)
 
 
-def road_km(a, b, timeout=4.0):
-    """Driving distance in km from the routing service, or None."""
+def road_km(a, b, timeout=6.0):
+    """Driving distance in km from the first routing server that answers,
+    or None if none does."""
     if os.environ.get("ROUTING", "on") == "off":
         return None
-    base = os.environ.get("ROUTING_URL", OSRM).rstrip("/")
-    url = (f"{base}/route/v1/driving/{a[1]},{a[0]};{b[1]},{b[0]}"
-           "?overview=false")
-    req = urllib.request.Request(url, headers={"User-Agent": "cabshare-iitgn"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = json.loads(r.read())
-        return round(body["routes"][0]["distance"] / 1000, 1)
-    except Exception as e:                  # offline, slow, or a bad answer
-        print(f"routing: no road distance ({type(e).__name__}: {e})",
-              file=sys.stderr, flush=True)
-        return None
+    for base in servers():
+        url = (f"{base}/route/v1/driving/{a[1]},{a[0]};{b[1]},{b[0]}"
+               "?overview=false")
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "cabshare-iitgn (campus cab sharing)"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = json.loads(r.read())
+            km = round(body["routes"][0]["distance"] / 1000, 1)
+        except Exception as e:              # offline, refused, or a bad answer
+            STATUS["last_error"] = f"{base}: {type(e).__name__}: {e}"[:300]
+            print(f"routing: {STATUS['last_error']}", file=sys.stderr, flush=True)
+            continue
+        STATUS["server"] = base
+        return km
+    return None

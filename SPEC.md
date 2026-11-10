@@ -244,15 +244,15 @@ read or post, and a rider still waiting has no thread.
 ### T17 — Not turning up costs credibility, and riding earns it back
 After the cab has left, each member may confirm they took the ride, and may
 report a co-rider, by relay handle, as not having turned up. Two hours after
-departure the ride is settled once. A member loses 25 points only if they both
+departure the ride is settled once. A member loses 20 points only if they both
 never confirmed and were reported by at least one other member; a member who
-confirmed and was reported by nobody gains 2 back. A ride is never settled
+confirmed and was reported by nobody gains 10 back. A ride is never settled
 twice, and nothing can be confirmed or reported before the cab leaves.
 - *Test:* confirming or reporting before departure is refused; reporting
   yourself or a handle outside your cab is refused; settling before the two
   hours is refused; after it, a member who neither confirmed nor was reported
-  is unchanged, one who was reported but never confirmed drops 25, one who
-  confirmed and was not reported gains 2, and settling again changes nothing.
+  is unchanged, one who was reported but never confirmed drops 20, one who
+  confirmed and was not reported gains 10, and settling again changes nothing.
 
 ### T18 — A rider checks in by GPS at the pickup point
 From 10 minutes before departure until 10 minutes after, a grouped rider can
@@ -265,7 +265,7 @@ points for one, even if a report came first.
   outside the radius it is refused and says how far away you are; a position
   that is not a real one is refused; inside the window and radius it is
   accepted and counts as riding; reporting a checked-in rider is refused; a
-  rider reported before checking in still gains 2 at settlement; a waiting
+  rider reported before checking in still gains 10 at settlement; a waiting
   rider and another student cannot check in.
 
 ### T19 — Each trip shows an estimated fare and each rider's share
@@ -331,6 +331,20 @@ friend pays two shares, and the final regroup (T20) obeys the same limits.
   over the vehicle's limit are refused; open times and joining count people
   and match the vehicle; a party of 2 pays two of three shares and the shares
   add up to the fare; the regroup at the freeze never mixes vehicles.
+
+### T23 — Past trips can be cleared, and every cancel asks first
+A student can clear their finished trips from My trips: requests whose every
+time passed with nobody to share, and rides whose cab has left and been
+settled. A ride that has left but is not yet settled stays, so the rider can
+still confirm it or report a no-show (T17). Clearing never touches upcoming or
+waiting trips, another student's trips, the score, or its history. Every
+cancel asks for confirmation first, saying whether it is free or costs
+credibility (T11), so a stray tap never cancels a trip.
+- *Test:* after a settled ride and an expired request, clearing hides both and
+  they stay hidden; an unsettled ride is kept and can still be confirmed;
+  upcoming and waiting trips are kept; the score and its history are
+  unchanged and another student's past is untouched; `POST /history/clear`
+  needs a session; the page has a Clear button and confirms every cancel.
 
 ## Future scope (not in this version)
 

@@ -239,6 +239,7 @@ dialog::backdrop{background:var(--scrim)}
 .trip-top .s{font-size:15px;color:var(--secondary)}
 .locked{color:var(--secondary);font-size:15px}
 .sect{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:22px 0 10px}
+.sect-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .dhead{margin-bottom:6px}
 .dhead .large{margin-bottom:2px}
 .dhead .sub{margin-bottom:8px}
@@ -913,7 +914,9 @@ function pastCard(t){
     : t.rode
     ? `<li><div class="row"><span class="grow"><span class="pill good">${svg('check')}You took this ride</span></span></div></li>`
     : `<li><button class="row tint" data-rode="${t.request}" style="justify-content:center">I took this ride</button></li>`;
-  const note = t.settled ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns +2. You lose 25 only if you didn’t confirm and someone reported you.</p>`;
+  // the numbers come from the server's rule (app/credibility.py), never typed here
+  const rule = (me && me.credibility && me.credibility.rule) || null;
+  const note = t.settled || !rule ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</p>`;
   const pill = t.settled ? `<span class="pill info">Settled</span>`
     : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
   return card('p' + t.trip, t, esc(fmt(t.departure) + ' · ' + vehicleName(t.vehicle) + ' · ' + plural(t.people, 'person', 'people')), pill,
@@ -962,7 +965,9 @@ function renderTrips(){
   $('#trip-list').innerHTML = live || mine.past.length
     ? updates + section('Upcoming', mine.trips, tripCard)
       + section('Waiting for a group', mine.requests, requestCard)
-      + section('Past rides', mine.past, x => x.trip ? pastCard(x) : requestCard(x))
+      + (mine.past.length ? `<h2 class="sect sect-row">Past rides
+          <button type="button" class="cap" data-clear-history>Clear</button></h2>
+          <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>` : '')
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
   renderDetail();
   $$('#trips .compose').forEach(f => {
@@ -983,8 +988,19 @@ function renderTrips(){
     catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
   $$('#trips [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
+  $$('#trips [data-clear-history]').forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('Clear your past rides from this list? Rides still waiting to be settled stay. Your score is not affected.')) return;
+    try {
+      const out = await call('POST', '/history/clear', {});
+      say(out.cleared ? `Cleared ${plural(out.cleared, 'past trip')}` : 'Nothing to clear yet', 'good');
+      await refresh();
+    } catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+  }));
   $$('#trips [data-cancel]').forEach(b => b.addEventListener('click', () => {
-    if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
+    // every cancel asks first, so a stray tap never cancels a trip (T23)
+    if (!confirm(b.dataset.late
+        ? 'Cancelling now lowers your credibility by 10. Cancel this trip anyway?'
+        : 'Cancel this trip? It’s free now, but it can’t be undone.')) return;
     act(b.dataset.cancel, 'cancel', 'Cancelled');
   }));
   const active = mine.trips[0] || mine.requests[0];

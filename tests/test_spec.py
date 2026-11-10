@@ -901,6 +901,81 @@ class T7_HighCredibilityTogether(unittest.TestCase):
         self.assertNotIn(ids[E], group, "the 50 should still be waiting")
 
 
+class T23_ClearPastTripsAndConfirmCancel(unittest.TestCase):
+    """T23 (asked for by the SeshX testers): My trips kept every past ride and
+    every unmatched request for ever, and one tap on Cancel cancelled at once.
+    A student can clear their finished history, and every cancel asks first."""
+
+    def setUp(self):
+        self.s = fresh(A, B, C)
+
+    def past_ids(self, email):
+        return [x["request"] for x in self.s.my_trips(email)["past"]]
+
+    def ride(self, slot):
+        a = post(self.s, A, slots=(slot,))
+        b = post(self.s, B, slots=(slot,))
+        return a, b
+
+    def test_clearing_hides_finished_rides_and_expired_requests(self):
+        s = self.s
+        a, b = self.ride(SLOT)                       # a ride that settles
+        lone = post(s, A, slots=(SLOT + 2 * HOUR,))  # nobody joins: expires
+        s.box["t"] = SLOT + 5 * HOUR                 # both over; ride settled
+        self.assertEqual(sorted(self.past_ids(A)), sorted([a, lone]))
+        self.assertEqual(s.clear_history(A), 2)
+        self.assertEqual(self.past_ids(A), [])
+        self.assertEqual(self.past_ids(A), [])       # stays cleared on reload
+
+    def test_a_ride_still_to_settle_is_kept(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        s.box["t"] = SLOT + MIN                      # left, not yet settled
+        self.assertEqual(s.clear_history(A), 0)
+        self.assertEqual(self.past_ids(A), [a])      # can still confirm/report
+        s.confirm_ride(A, a)
+
+    def test_upcoming_and_waiting_trips_are_never_cleared(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        w = post(s, C, slots=(SLOT + HOUR,))
+        s.clear_history(A)
+        s.clear_history(C)
+        self.assertEqual([t["request"] for t in s.my_trips(A)["trips"]], [a])
+        self.assertEqual([r["request"] for r in s.my_trips(C)["requests"]], [w])
+
+    def test_only_your_own_history_and_never_your_score(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                               # late cancel: -10
+        score = s.score(A)
+        log = s.profile(A)["credibility"]["history"]
+        s.box["t"] = SLOT + 5 * HOUR
+        s.clear_history(A)
+        self.assertEqual(s.score(A), score)
+        self.assertEqual(s.profile(A)["credibility"]["history"], log)
+        self.assertNotEqual(self.past_ids(B), [])    # B's no-match is still B's
+
+    def test_http_needs_a_session(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        self.assertEqual(server.call("POST", "/history/clear", {})[0], 401)
+        code, text = server.call("POST", "/history/clear", {}, a)
+        self.assertEqual((code, json.loads(text)), (200, {"cleared": 0}))
+
+    def test_the_page_offers_clear_and_confirms_every_cancel(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn("data-clear-history", page)
+        self.assertIn("'/history/clear'", page)
+        handler = page[page.index("$$('#trips [data-cancel]')"):]
+        handler = handler[:handler.index("}));")]
+        # a confirm on every cancel, not only behind the late-cancel check
+        self.assertRegex(handler, r"if \(!confirm\(")
+        self.assertNotRegex(handler, r"b\.dataset\.late && !confirm")
+
+
 class T8_RearrangeUntilReveal(unittest.TestCase):
     def full_group_with_a_60(self):
         s = fresh(A, B, C, D, E)
@@ -1293,7 +1368,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.report_no_show(A, a, s._handle(B))
         s.box["t"] = SLOT + s.SETTLE_AFTER + 60
         self.assertEqual(s.settle(s._row(a)["cab_id"]), "settled")
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_nothing_before_the_cab_leaves(self):
         s, a, _ = self.grouped()
@@ -1318,7 +1393,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.confirm_ride(A, a)
         s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
         """A report alone must not cost anyone anything - otherwise one rider
@@ -1343,7 +1418,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         self.after_departure(s)
         s.confirm_ride(A, a)
         self.settled(s, a)
-        self.assertEqual(s.score(A), 62)
+        self.assertEqual(s.score(A), 60 + credibility.RODE_REWARD)
 
     def test_settling_is_once_only(self):
         s, a, _ = self.grouped()
@@ -1366,7 +1441,7 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         s.box["t"] = SLOT + s.SETTLE_AFTER + 60
         self.assertEqual(s.score(B), credibility.START)   # not yet read
         s.my_requests(A)                                  # a normal page load
-        self.assertEqual(s.score(B), credibility.START - 25)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_over_http(self):
         s = fresh()
@@ -1450,6 +1525,52 @@ class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
         # since #64 the server leaves finished waits out of `trips` and
         # `requests` (they go to `past`), so the badge counts just those two
         self.assertIn("mine.trips.length + mine.requests.length", page)
+
+
+class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
+    """T17 as amended: riding earns 10 back and a reported no-show costs 20.
+    +2 was too small to notice and made recovering from a late cancel take
+    five rides; with +10 one good ride undoes one late cancel."""
+
+    def settle(self, s, a_rode, report_b):
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        if a_rode:
+            s.confirm_ride(A, a)
+        if report_b:
+            s.report_no_show(A, a, s._handle(B))
+        s.box["t"] = SLOT + 3 * HOUR
+        s.my_requests(A)
+
+    def test_the_numbers(self):
+        self.assertEqual(credibility.RODE_REWARD, 10)
+        self.assertEqual(credibility.NO_SHOW_PENALTY, -20)
+
+    def test_a_confirmed_ride_earns_10(self):
+        s = fresh(A, B)
+        set_score(s, A, 60)
+        self.settle(s, a_rode=True, report_b=False)
+        self.assertEqual(s.score(A), 70)
+
+    def test_a_reported_no_show_costs_20(self):
+        s = fresh(A, B)
+        self.settle(s, a_rode=True, report_b=True)
+        self.assertEqual(s.score(B), credibility.START - 20)
+
+    def test_one_ride_undoes_one_late_cancel(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                                  # 100 -> 90
+        s.cancel(B, b)
+        s.box["t"] = NOW + 24 * HOUR
+        slot = SLOT + 24 * HOUR
+        a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+        s.box["t"] = slot + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = slot + 3 * HOUR
+        s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.START)  # 90 -> 100
 
 
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
@@ -1602,8 +1723,9 @@ class T17_SettledOnceEvenWhenTwoReadsRace(unittest.TestCase):
         for t in threads:
             t.join()
         s.score = real
-        self.assertEqual(s.score(B), credibility.START - 25)  # once, not twice
-        self.assertEqual(s.score(A), 52)      # +2 once, not +4
+        # the penalty and the reward applied once each, not twice
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
+        self.assertEqual(s.score(A), 50 + credibility.RODE_REWARD)
 
 
 class Run_DocumentedStartCommandListens(unittest.TestCase):
@@ -1831,7 +1953,6 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         self.assertEqual(sorted(emails), [A, B])
 
 
-
 class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
     """T4-T6 asked of one object. `Trip.refusal` is the single answer to
     "can this request take a seat here?", used by placing, joining and
@@ -1880,7 +2001,6 @@ class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
             s.trip(999)
 
 
-
 class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
     """T5 backed by the database: even a write that skips the code's checks
     cannot give one student two seats in one cab."""
@@ -1922,7 +2042,6 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
             s = Store("sqlite://" + path)           # warns, does not crash
         self.assertEqual(count(s, "requests"), 2)
         self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
-
 
 
 class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
@@ -2044,8 +2163,8 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.report_no_show(A, a, s._handle(B))
         s.box["t"] = SLOT + 3 * HOUR
         s.my_requests(A)
-        self.assertEqual(self.history(s, A), [("rode", 2)])
-        self.assertEqual(self.history(s, B), [("no_show", -25)])
+        self.assertEqual(self.history(s, A), [("rode", credibility.RODE_REWARD)])
+        self.assertEqual(self.history(s, B), [("no_show", credibility.NO_SHOW_PENALTY)])
         self.assertEqual(s.profile(A)["credibility"]["rides"], 1)
         self.assertEqual(s.profile(B)["credibility"]["no_shows"], 1)
 
@@ -2079,7 +2198,8 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         s.my_requests(A)
         cred = s.profile(A)["credibility"]
         # T21: over these six days part of the -30 has faded back
-        self.assertEqual(s.score(A), credibility.START - 30 + 2 + cred["faded"])
+        self.assertEqual(s.score(A), credibility.START - 30
+                         + credibility.RODE_REWARD + cred["faded"])
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))
         self.assertEqual(cred["score"], s.score(A))
@@ -2111,7 +2231,6 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         self.assertIn('id="sheet-history"', page)
         self.assertIn("renderCredibility(m.credibility)", page)
         self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
-
 
 
 class T19_EstimatedFareAndShare(unittest.TestCase):
@@ -2241,7 +2360,6 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
-
 class T18_GpsCheckInAtThePickup(unittest.TestCase):
     def setUp(self):
         from app import checkin
@@ -2349,7 +2467,6 @@ class T18_GpsCheckInAtThePickup(unittest.TestCase):
         self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
 
 
-
 class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
     def reqs(self, *scores):
         return [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
@@ -2447,7 +2564,6 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
 
 
-
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
     def test_a_new_student_starts_at_seventy(self):
         s = fresh(A)
@@ -2460,16 +2576,18 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         s.report_no_show(B, b, s._handle(A))
         s.box["t"] = SLOT + 3 * HOUR
         s.settle_due()
-        self.assertEqual(s.score(A), credibility.START - 25)
+        self.assertEqual(s.score(A), credibility.START + credibility.NO_SHOW_PENALTY)
         return SLOT + 3 * HOUR
 
     def test_half_the_gap_back_every_thirty_days(self):
         s = fresh(A, B)
         when = self.no_show(s)
         s.box["t"] = when + 30 * credibility.DAY
-        self.assertEqual(s.score(A), credibility.START - 25 + 12)
+        back = -credibility.NO_SHOW_PENALTY // 2          # half the gap
+        self.assertEqual(s.score(A),
+                         credibility.START + credibility.NO_SHOW_PENALTY + back)
         hist = s.profile(A)["credibility"]["history"]
-        self.assertEqual((hist[0]["reason"], hist[0]["change"]), ("fading", 12))
+        self.assertEqual((hist[0]["reason"], hist[0]["change"]), ("fading", back))
         s.box["t"] = when + 400 * credibility.DAY
         self.assertEqual(s.score(A), credibility.START)    # never past it
         s.box["t"] = when + 800 * credibility.DAY
@@ -2485,9 +2603,9 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         s.confirm_ride(A, a)
         s.box["t"] = SLOT + 3 * HOUR
         s.settle_due()
-        self.assertEqual(s.score(A), credibility.START + 2)
+        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
         s.box["t"] += 365 * credibility.DAY
-        self.assertEqual(s.score(A), credibility.START + 2)
+        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
 
     def test_the_fade_rule(self):
         self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 57.5)

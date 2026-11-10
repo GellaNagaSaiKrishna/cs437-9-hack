@@ -118,6 +118,8 @@ class Store:
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        self.db.add_column_if_missing("requests", "cleared",
+                                      "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "rode",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("cabs", "settled",
@@ -732,7 +734,7 @@ class Store:
         Reporting is by handle so a reporter never needs to know, or reveal, an
         address. A report alone does nothing: it only counts against someone who
         also never confirmed the ride themselves (see `settle`). That is
-        deliberate - one rider should not be able to cost another 25 points on
+        deliberate - one rider should not be able to cost another points on
         their word alone.
         """
         row = self._own(email, rid)
@@ -1088,7 +1090,11 @@ class Store:
         self.settle_due()
         self._user(email)
         trips, waiting, past = [], [], []
+        cleared = {r["id"] for r in self.db.query(
+            "SELECT id FROM requests WHERE email=? AND cleared=1", (email,))}
         for req in self.requests_of(email):
+            if req.id in cleared:          # the student cleared it (T23)
+                continue
             if req.is_waiting:
                 card = self._request_card(req)
                 # every offered time has passed: history, not a trip (#65)
@@ -1099,6 +1105,34 @@ class Store:
         trips.sort(key=lambda t: t["departure"])
         past.sort(key=lambda t: -t.get("departure", max(t.get("slots") or [0])))
         return {"trips": trips, "requests": waiting, "past": past}
+
+    def clear_history(self, email):
+        """Hide this student's finished trips from My trips (T23).
+
+        Finished means: a request whose every time passed with nobody to
+        share, or a ride whose cab has left and been settled. A ride that has
+        left but not settled stays, because the rider may still need to
+        confirm it or report a no-show (T17). Upcoming and waiting trips are
+        never touched, nor the score or its history: only the list is tidied.
+        Returns how many were cleared."""
+        self._user(email)
+        now = self.clock()
+        with self.lock:
+            done = []
+            for req in self.requests_of(email):
+                if self._row(req.id)["cleared"]:
+                    continue
+                if req.is_waiting and all(s <= now for s in req.slots):
+                    done.append(req.id)
+                elif req.is_grouped:
+                    cab = self._cab(req.trip_id)
+                    if now >= cab["departure"] and cab["settled"]:
+                        done.append(req.id)
+            for rid in done:
+                self.db.execute("UPDATE requests SET cleared=1 WHERE id=?",
+                                (rid,))
+            self.db.commit()
+        return len(done)
 
     def _request_card(self, req):
         alone = self.fare(req.destination, 1)

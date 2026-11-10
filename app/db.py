@@ -92,6 +92,23 @@ class Database:
                 self.execute(statement)
         self.commit()
 
+    def add_column_if_missing(self, table, column, decl):
+        """Add a column to a table that already exists.
+
+        CREATE TABLE IF NOT EXISTS does nothing to a table the live database
+        already has, so a column added to the schema later would be missing
+        in production and every query naming it would fail on deploy.
+        """
+        if self.engine == "sqlite":
+            have = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+        else:
+            have = {r["column_name"] for r in self.query(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = ?", (table,))}
+        if column not in have:
+            self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            self.commit()
+
     def commit(self):
         if self.engine == "sqlite":
             self.conn.commit()

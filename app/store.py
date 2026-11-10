@@ -47,6 +47,8 @@ class Store:
         self.lock = self.db.lock
         self.clock = clock
         self.db.script(schema(self.db))
+        # columns added after the live database was created (see db.py)
+        self.db.add_column_if_missing("users", "handle", "TEXT")
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):

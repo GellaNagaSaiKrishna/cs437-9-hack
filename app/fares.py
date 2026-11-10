@@ -38,4 +38,5 @@ def estimate(km, riders, source, seat=0, people=1):
     fare = total(km)
     share = sum(split(fare, riders)[seat:seat + people])
     return {"km": km, "source": source, "total": fare, "riders": riders,
-            "your_share": share, "you_save": fare - share}
+            "your_share": share, "you_save": fare - share,
+            "base": BASE, "per_km": PER_KM}         # so the page can show the sum

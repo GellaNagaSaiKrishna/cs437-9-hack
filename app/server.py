@@ -219,9 +219,31 @@ def make_handler(store, verifier=None):
                 traceback.print_exc()
                 return 500, {"error": "something went wrong on our side"}
 
+        def _redirected(self):
+            """Send the bare domain to the www address (issue #33).
+
+            Google sign-in only works from the origins listed for our client
+            ID, so the app has one address, CANONICAL_HOST. A request for the
+            same name without "www." is redirected there, path and query kept;
+            301 for reads, 308 for a POST so the method and body survive.
+            Every other host (Azure's own name, localhost) is served as before.
+            """
+            canonical = os.environ.get("CANONICAL_HOST", "").strip().lower()
+            host = self.headers.get("Host", "").split(":")[0].strip().lower()
+            if not canonical.startswith("www.") or host != canonical[4:]:
+                return False
+            self.send_response(308 if self.command == "POST" else 301)
+            self._secure()
+            self.send_header("Location", f"https://{canonical}{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def do_HEAD(self):
             """Same as GET without a body. BaseHTTPRequestHandler answers 501
             otherwise, which uptime checks and link checkers trip over."""
+            if self._redirected():
+                return
             out = self._route("GET")
             if out is not None:
                 code, payload = out
@@ -243,12 +265,16 @@ def make_handler(store, verifier=None):
 
         def do_GET(self):
             self._drain()
+            if self._redirected():
+                return
             out = self._route("GET")
             if out is not None:
                 self._send(*out)
 
         def do_POST(self):
             self._drain()
+            if self._redirected():
+                return
             self._send(*self._route("POST"))
 
     return Handler

@@ -1345,5 +1345,60 @@ class Run_DocumentedStartCommandListens(unittest.TestCase):
         self.assertIn("listening", line)
 
 
+class Deploy_BareDomainRedirectsToWww(unittest.TestCase):
+    """Issue #33: cabshare-iitgn.live (no www.) did not load. Once its DNS
+    points at the app, it must send people to the www address rather than
+    serve a second copy: Google sign-in only works from the origins listed
+    for our client ID, so a page on the bare domain would show a sign-in
+    button that fails. CANONICAL_HOST names the one address to use."""
+
+    def raw(self, server, method, path, host):
+        import http.client
+        port = int(server.base.rsplit(":", 1)[1])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request(method, path, body=b"{}" if method == "POST" else None,
+                     headers={"Host": host,
+                              "Content-Type": "application/json"})
+        r = conn.getresponse()
+        r.read()
+        return r.status, r.getheader("Location")
+
+    def setUp(self):
+        env = mock.patch.dict("os.environ",
+                              {"CANONICAL_HOST": "www.cabshare-iitgn.live"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.server = live(self, fresh())
+
+    def test_the_bare_domain_redirects_keeping_the_path(self):
+        code, where = self.raw(self.server, "GET", "/places?x=1",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 301)
+        self.assertEqual(where, "https://www.cabshare-iitgn.live/places?x=1")
+        code, where = self.raw(self.server, "HEAD", "/", "CabShare-IITGN.live:443")
+        self.assertEqual((code, where), (301, "https://www.cabshare-iitgn.live/"))
+
+    def test_a_post_keeps_its_method_and_body(self):
+        code, where = self.raw(self.server, "POST", "/signout",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 308)
+        self.assertEqual(where, "https://www.cabshare-iitgn.live/signout")
+
+    def test_other_hosts_are_served_as_before(self):
+        for host in ("www.cabshare-iitgn.live",
+                     "cabsharing.azurewebsites.net", "localhost:8000",
+                     "evil.example"):
+            with self.subTest(host=host):
+                code, where = self.raw(self.server, "GET", "/places", host)
+                self.assertEqual((code, where), (200, None))
+
+    def test_without_the_setting_nothing_redirects(self):
+        with mock.patch.dict("os.environ", {"CANONICAL_HOST": ""}):
+            code, _ = self.raw(self.server, "GET", "/places",
+                               "cabshare-iitgn.live")
+        self.assertEqual(code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

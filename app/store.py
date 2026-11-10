@@ -976,20 +976,49 @@ class Store:
         return geo.estimate_km(places.coords(places.CAMPUS),
                                places.coords(place)), "estimate"
 
-    def warm_routes(self, lookup=geo.road_km):
+    def warm_routes(self, lookup=geo.road_km, pause=0.0, only_missing=False):
         """Ask the maps service for each stop's road distance and keep it.
-        Run once in the background at start-up; safe to run again."""
+        Returns how many stops still have no answer. `pause` spaces the
+        requests out: the public OSRM server allows about one a second."""
         campus = places.coords(places.CAMPUS)
+        have = {r["place"] for r in self.db.query("SELECT place FROM routes")}
+        missing = 0
         for place in places.PLACES:
-            if place == places.CAMPUS:
+            if place == places.CAMPUS or (only_missing and place in have):
                 continue
+            if pause:
+                time.sleep(pause)
             km = lookup(campus, places.coords(place))
             if km is None:
+                missing += 1
                 continue
             with self.lock:
                 self.db.execute("DELETE FROM routes WHERE place=?", (place,))
                 self.db.execute("INSERT INTO routes(place, km, source) "
                                 "VALUES (?, ?, 'maps')", (place, km))
+        return missing
+
+    def keep_routes_warm(self, tries=12, every=600, sleep=time.sleep):
+        """Start-up job: fetch every road distance, then retry whichever
+        stops the maps service did not answer, every `every` seconds."""
+        geo.STATUS["started"] = True
+        missing = self.warm_routes(pause=1.1)
+        for _ in range(tries):
+            if not missing:
+                return 0
+            sleep(every)
+            missing = self.warm_routes(pause=1.1, only_missing=True)
+        return missing
+
+    def routing_status(self):
+        """How many stops have a road distance, and the last lookup error:
+        public, so a deployment can be checked from outside."""
+        have = self.db.one("SELECT COUNT(*) AS n FROM routes")["n"]
+        return {"road_distances": have,
+                "stops": len([p for p in places.PLACES if p != places.CAMPUS]),
+                "lookup_started": geo.STATUS["started"],
+                "server": geo.STATUS["server"],
+                "last_error": geo.STATUS["last_error"]}
 
     def fare(self, place, riders, seat=0):
         km, source = self.route_km(place)

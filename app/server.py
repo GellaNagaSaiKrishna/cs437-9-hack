@@ -154,7 +154,9 @@ def make_handler(store, verifier=None):
                         {"id": p, "name": n,
                          "km_from_campus": places.km_from_campus(p),
                          "fare": store.fare(p, 1)}
-                        for p, n in places.PLACES.items() if p != places.CAMPUS]}
+                        for p, n in places.PLACES.items() if p != places.CAMPUS],
+                        # where the distances came from (T19)
+                        "routing": store.routing_status()}
 
                 if method == "POST" and parts == ["signin"]:
                     # only a Google ID token, checked by app.auth (T1, #14)
@@ -329,7 +331,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
-    threading.Thread(target=store.warm_routes, daemon=True).start()
+    threading.Thread(target=store.keep_routes_warm, daemon=True).start()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

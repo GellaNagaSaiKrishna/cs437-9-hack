@@ -1944,6 +1944,12 @@ class T19_EstimatedFareAndShare(unittest.TestCase):
         from app import fares
         self.assertEqual(fares.total(10), round(fares.BASE + 10 * fares.PER_KM))
 
+    def test_the_estimate_carries_its_rates_so_the_page_can_show_the_sum(self):
+        from app import fares
+        f = fares.estimate(10, 2, "maps")
+        self.assertEqual((f["base"], f["per_km"]), (fares.BASE, fares.PER_KM))
+        self.assertEqual(f["total"], round(f["base"] + f["per_km"] * f["km"]))
+
     def test_a_trip_of_two_shows_half_each_and_the_saving(self):
         from app import fares
         s = fresh(A, B)

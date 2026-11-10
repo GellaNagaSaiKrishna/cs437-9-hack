@@ -775,7 +775,11 @@ class T10_NeverRawPhone(unittest.TestCase):
         partner in under a millisecond. The handle must carry no information
         about the account, so the same address gets different handles in
         different deployments."""
-        one, two = fresh(A), fresh(A)
+        # two separate databases, i.e. two deployments; fresh() would share
+        # one database when DATABASE_URL points at Postgres
+        one, two = (Store("sqlite://:memory:", clock=lambda: NOW) for _ in range(2))
+        for s in (one, two):
+            s.sign_in("t", lambda t: claims(A))
         self.assertNotEqual(one._handle(A), two._handle(A))
         self.assertNotIn("asha", one._handle(A))
 

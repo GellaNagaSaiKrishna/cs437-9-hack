@@ -715,6 +715,81 @@ class T7_HighCredibilityTogether(unittest.TestCase):
         self.assertNotIn(ids[E], group, "the 50 should still be waiting")
 
 
+class T23_ClearPastTripsAndConfirmCancel(unittest.TestCase):
+    """T23 (asked for by the SeshX testers): My trips kept every past ride and
+    every unmatched request for ever, and one tap on Cancel cancelled at once.
+    A student can clear their finished history, and every cancel asks first."""
+
+    def setUp(self):
+        self.s = fresh(A, B, C)
+
+    def past_ids(self, email):
+        return [x["request"] for x in self.s.my_trips(email)["past"]]
+
+    def ride(self, slot):
+        a = post(self.s, A, slots=(slot,))
+        b = post(self.s, B, slots=(slot,))
+        return a, b
+
+    def test_clearing_hides_finished_rides_and_expired_requests(self):
+        s = self.s
+        a, b = self.ride(SLOT)                       # a ride that settles
+        lone = post(s, A, slots=(SLOT + 2 * HOUR,))  # nobody joins: expires
+        s.box["t"] = SLOT + 5 * HOUR                 # both over; ride settled
+        self.assertEqual(sorted(self.past_ids(A)), sorted([a, lone]))
+        self.assertEqual(s.clear_history(A), 2)
+        self.assertEqual(self.past_ids(A), [])
+        self.assertEqual(self.past_ids(A), [])       # stays cleared on reload
+
+    def test_a_ride_still_to_settle_is_kept(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        s.box["t"] = SLOT + MIN                      # left, not yet settled
+        self.assertEqual(s.clear_history(A), 0)
+        self.assertEqual(self.past_ids(A), [a])      # can still confirm/report
+        s.confirm_ride(A, a)
+
+    def test_upcoming_and_waiting_trips_are_never_cleared(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        w = post(s, C, slots=(SLOT + HOUR,))
+        s.clear_history(A)
+        s.clear_history(C)
+        self.assertEqual([t["request"] for t in s.my_trips(A)["trips"]], [a])
+        self.assertEqual([r["request"] for r in s.my_trips(C)["requests"]], [w])
+
+    def test_only_your_own_history_and_never_your_score(self):
+        s = self.s
+        a, b = self.ride(SLOT)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                               # late cancel: -10
+        score = s.score(A)
+        log = s.profile(A)["credibility"]["history"]
+        s.box["t"] = SLOT + 5 * HOUR
+        s.clear_history(A)
+        self.assertEqual(s.score(A), score)
+        self.assertEqual(s.profile(A)["credibility"]["history"], log)
+        self.assertNotEqual(self.past_ids(B), [])    # B's no-match is still B's
+
+    def test_http_needs_a_session(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        self.assertEqual(server.call("POST", "/history/clear", {})[0], 401)
+        code, text = server.call("POST", "/history/clear", {}, a)
+        self.assertEqual((code, json.loads(text)), (200, {"cleared": 0}))
+
+    def test_the_page_offers_clear_and_confirms_every_cancel(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn("data-clear-history", page)
+        self.assertIn("'/history/clear'", page)
+        handler = page[page.index("$$('#trips [data-cancel]')"):]
+        handler = handler[:handler.index("}));")]
+        # a confirm on every cancel, not only behind the late-cancel check
+        self.assertRegex(handler, r"if \(!confirm\(")
+        self.assertNotRegex(handler, r"b\.dataset\.late && !confirm")
+
+
 class T8_RearrangeUntilReveal(unittest.TestCase):
     def full_group_with_a_60(self):
         s = fresh(A, B, C, D, E)
@@ -1645,7 +1720,6 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         self.assertEqual(sorted(emails), [A, B])
 
 
-
 class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
     """T4-T6 asked of one object. `Trip.refusal` is the single answer to
     "can this request take a seat here?", used by placing, joining and
@@ -1694,7 +1768,6 @@ class T5_TheTripIsTheOneSeatingRule(unittest.TestCase):
             s.trip(999)
 
 
-
 class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
     """T5 backed by the database: even a write that skips the code's checks
     cannot give one student two seats in one cab."""
@@ -1736,7 +1809,6 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
             s = Store("sqlite://" + path)           # warns, does not crash
         self.assertEqual(count(s, "requests"), 2)
         self.assertTrue(s.db.add_index("requests_by_email", "requests", ["email"]))
-
 
 
 class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
@@ -1927,7 +1999,6 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
 
 
-
 class T19_EstimatedFareAndShare(unittest.TestCase):
     def test_split_adds_up_and_differs_by_at_most_a_rupee(self):
         from app import fares
@@ -2055,7 +2126,6 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
-
 class T18_GpsCheckInAtThePickup(unittest.TestCase):
     def setUp(self):
         from app import checkin
@@ -2163,7 +2233,6 @@ class T18_GpsCheckInAtThePickup(unittest.TestCase):
         self.assertTrue(self.s.my_trips(B)["trips"][0]["riders"][1]["checked_in"])
 
 
-
 class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
     def reqs(self, *scores):
         return [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
@@ -2259,7 +2328,6 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         at(s, SLOT, 15)
         s.regroup_due()
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
-
 
 
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):

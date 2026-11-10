@@ -244,6 +244,21 @@ dialog::backdrop{background:var(--scrim)}
 .empty .icon{width:44px;height:44px;margin-bottom:10px;stroke-width:1.5}
 .empty b{display:block;color:var(--label);font-size:20px;margin-bottom:4px}
 
+/* ---- group thread (T16): bubbles, iMessage style -------------------------- */
+.thread{padding:10px 12px 12px;display:flex;flex-direction:column;gap:6px;
+        max-height:42vh;overflow:auto}
+.bubble{max-width:78%;padding:8px 12px;border-radius:18px;font-size:16px;
+        line-height:1.3;overflow-wrap:anywhere}
+.bubble.them{align-self:flex-start;background:var(--fill);color:var(--label);
+             border-bottom-left-radius:6px}
+.bubble.mine{align-self:flex-end;background:var(--tint);color:var(--on-tint);
+             border-bottom-right-radius:6px}
+.bubble .who{display:block;font-size:12px;color:var(--secondary);margin-bottom:2px}
+.thread .none{color:var(--secondary);font-size:15px;text-align:center;padding:6px 0}
+.compose{display:flex;gap:8px;align-items:center;padding:8px 12px 12px}
+.compose input{flex:1;min-width:0;min-height:38px;border:1px solid var(--sep);
+               border-radius:19px;padding:7px 14px;background:var(--cell);font-size:16px}
+
 @media (prefers-reduced-motion: no-preference){
   #toast{transition:opacity .2s, transform .2s}
   .chip,.seg button,.cap{transition:background .15s, color .15s}
@@ -706,16 +721,62 @@ function renderTrip(t){
             <span class="end">${g.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
         : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`);
   }
+  const thread = t.state === 'grouped' ? `
+    <p class="hdr">Message your group</p>
+    <ul class="list"><li>
+      <div class="thread" id="thread-${t.request}" aria-live="polite">
+        <p class="none">Loading…</p></div>
+      <form class="compose" data-send="${t.request}" autocomplete="off">
+        <label class="sr" for="say-${t.request}">Message your group</label>
+        <input id="say-${t.request}" maxlength="500" placeholder="e.g. at the mess gate in 5">
+        <button class="cap solid" type="submit">Send</button>
+      </form>
+    </li></ul>
+    <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>` : '';
   return `<p class="hdr">${t.state === 'grouped' ? 'Upcoming' : t.state === 'waiting' ? 'Looking for company' : 'Past'}</p>
-    <ul class="list">${head}${rows}${actionRow(t)}</ul>`;
+    <ul class="list">${head}${rows}${actionRow(t)}</ul>${thread}`;
+}
+const drafts = {};
+async function loadThread(rid){
+  const box = document.getElementById('thread-' + rid);
+  if (!box) return;
+  try{
+    const msgs = (await call('GET', `/requests/${rid}/messages`)).messages;
+    const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = msgs.length ? msgs.map(m => `<div class="bubble ${m.mine ? 'mine' : 'them'}">
+        ${m.mine ? '' : `<span class="who">${esc(m.from.split('@')[0])}</span>`}${esc(m.body)}</div>`).join('')
+      : '<p class="none">No messages yet. Agree where to meet.</p>';
+    if (nearEnd) box.scrollTop = box.scrollHeight;   // don't yank someone reading back
+  }catch (_){ }
+}
+async function sendInThread(rid, input){
+  const body = input.value.trim();
+  if (!body) return;
+  input.disabled = true;
+  try{
+    await call('POST', `/requests/${rid}/messages`, {body});
+    input.value = ''; delete drafts[rid];
+    await loadThread(rid);
+  }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+  finally{ input.disabled = false; input.focus(); }
 }
 function renderTrips(){
   const live = trips.filter(t => t.state !== 'cancelled');
   $('#trips-n').hidden = !live.length;
   $('#trips-n').textContent = live.length;
+  const focused = document.activeElement && document.activeElement.id;
+  $$('#trip-list .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
   $('#trip-list').innerHTML = trips.length
     ? trips.map(renderTrip).join('')
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
+  $$('#trip-list .compose').forEach(f => {
+    const rid = f.dataset.send, input = f.querySelector('input');
+    if (drafts[rid]) input.value = drafts[rid];
+    input.addEventListener('input', () => { drafts[rid] = input.value; });
+    f.addEventListener('submit', (e) => { e.preventDefault(); sendInThread(rid, input); });
+    loadThread(rid);
+  });
+  if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
   $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
   $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {

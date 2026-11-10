@@ -395,6 +395,50 @@ class Store:
                 self._seat(cand.id, cab_id)
                 members.append(cand)
 
+    # --- messages between the members of one cab (T16) ----------------
+    MESSAGE_MAX = 500
+
+    def send_message(self, email, rid, body):
+        """Post a message to this rider's group.
+
+        Senders appear as their relay handle, never their address. Because the
+        handle carries no information about the account, members can coordinate
+        a pickup before the reveal without learning who anyone is - which is
+        what makes this safe to allow from the moment a group forms rather than
+        only at T-15 (T9, T10, T16).
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            raise Error("you are not in a group yet")
+        if not isinstance(body, str) or not body.strip():
+            raise Error("a message cannot be empty")
+        body = body.strip()
+        if len(body) > self.MESSAGE_MAX:
+            raise Error(f"a message cannot be longer than {self.MESSAGE_MAX} characters")
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
+                (row["cab_id"], self._handle(email), body, self.clock()))
+            self.db.commit()
+        return "sent"
+
+    def messages(self, email, rid):
+        """Every message in this rider's group, oldest first.
+
+        Only a member of the cab can read them (T12). Each message says whether
+        the reader sent it, so the page can show it as theirs without the
+        server ever naming an address.
+        """
+        row = self._own(email, rid)
+        if row["state"] != "grouped":
+            return []
+        mine = self._handle(email)
+        return [{"from": m["sender"], "mine": m["sender"] == mine,
+                 "body": m["body"], "at": m["created"]}
+                for m in self.db.query(
+                    "SELECT sender,body,created FROM messages WHERE cab_id=? "
+                    "ORDER BY created, id", (row["cab_id"],))]
+
     def group_of(self, rid):
         """Request ids sharing this request's cab, or None while waiting."""
         row = self._row(rid)

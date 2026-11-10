@@ -220,6 +220,17 @@ student cannot change the name other riders see at the reveal.
   account; sending a different `name` when posting is ignored, and there is no
   endpoint that sets a display name.
 
+### T16 — Members of one cab can message each other
+Once a group forms, its members can send short messages to each other and read
+the group's messages, so they can agree where and when to meet. A sender is
+shown only as their relay handle, never as an address, so this works before the
+reveal without telling anyone who the others are. Nobody outside the cab can
+read or post, and a rider still waiting has no thread.
+- *Test:* two grouped riders exchange messages and each sees both, marked as
+  theirs or not; the payload contains no email address; a rider in another cab
+  is refused on both reading and posting; a waiting rider has no thread; empty,
+  whitespace-only, non-string and over-long bodies are refused.
+
 ### T15 — Never: a signed-out session keeps working
 A signed-in student can sign out. From then on, that session is refused by
 every endpoint, and the student must sign in with Google again.

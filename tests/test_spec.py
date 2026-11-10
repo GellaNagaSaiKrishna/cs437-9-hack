@@ -957,6 +957,70 @@ class T14_NameFromInstitute(unittest.TestCase):
         self.assertEqual(s.profile(A)["name"], "Asha R.")
 
 
+class T16_MembersCanMessage(unittest.TestCase):
+    def grouped(self):
+        s = fresh(A, B, C)
+        return s, post(s, A), post(s, B)
+
+    def test_exchange_and_ownership(self):
+        s, a, b = self.grouped()
+        s.send_message(A, a, "  at the mess gate in 5  ")
+        s.send_message(B, b, "on my way")
+        seen = s.messages(A, a)
+        self.assertEqual([m["body"] for m in seen],
+                         ["at the mess gate in 5", "on my way"])
+        self.assertEqual([m["mine"] for m in seen], [True, False])
+        self.assertEqual([m["mine"] for m in s.messages(B, b)], [False, True])
+
+    def test_never_reveals_an_address(self):
+        s, a, b = self.grouped()
+        s.send_message(B, b, "hello")
+        payload = repr(s.messages(A, a))
+        self.assertNotIn("@iitgn.ac.in", payload)
+        self.assertIn(s._handle(B), payload)
+
+    def test_outsider_is_refused(self):
+        s, a, _ = self.grouped()
+        c = post(s, C, destination="airport")
+        with self.assertRaises((Error, NotYours)):
+            s.messages(C, a)
+        with self.assertRaises((Error, NotYours)):
+            s.send_message(C, a, "let me in")
+
+    def test_waiting_rider_has_no_thread(self):
+        s = fresh(A)
+        a = post(s, A)
+        self.assertEqual(s.messages(A, a), [])
+        with self.assertRaises(Error):
+            s.send_message(A, a, "anyone there")
+
+    def test_bad_bodies_refused(self):
+        s, a, _ = self.grouped()
+        for bad in ("", "   ", None, 7, "x" * 501):
+            with self.assertRaises(Error):
+                s.send_message(A, a, bad)
+        self.assertEqual(s.messages(A, a), [])
+
+    def test_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        ra = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sa)[1])["request"]
+        rb = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT],
+            "handbags": 0, "suitcases": 0}, sb)[1])["request"]
+        code, text = app.call("POST", f"/requests/{ra}/messages",
+                              {"body": "meeting at the gate"}, sa)
+        self.assertEqual(code, 201, text)
+        body = app.call("GET", f"/requests/{rb}/messages", session=sb)[1]
+        self.assertIn("meeting at the gate", body)
+        self.assertNotIn("@iitgn.ac.in", body)
+        self.assertEqual(app.call("POST", f"/requests/{ra}/messages",
+                                  {"body": ""}, sa)[0], 400)
+
+
 class T15_NeverAfterSignOut(unittest.TestCase):
     def test(self):
         s = fresh()

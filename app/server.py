@@ -4,12 +4,13 @@ Sign-in is "Continue with Google": the page sends Google's ID token to
 /signin, the server checks it with Google and hands back a session token,
 sent back as a Bearer header. Every route except sign-in, the page itself,
 /config and the place list needs a session (SPEC T1), and /signout ends it
-(T15). Nothing here ever shows a fare or takes money (T13).
+(T15). Fares are estimates only; nothing here takes money (T13, T19).
 """
 import json
 import mimetypes
 import os
 import pathlib
+import threading
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,7 +68,8 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Opener-Policy", "same-origin-allow-popups"),
     # Azure terminates TLS in front of this, so the app is reached over HTTPS.
     ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
-    ("Permissions-Policy", "geolocation=(), camera=(), microphone=()"),
+    # the page itself may ask for location, only for check-in (T18)
+    ("Permissions-Policy", "geolocation=(self), camera=(), microphone=()"),
 )
 
 
@@ -150,7 +152,8 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["places"]:
                     return 200, {"places": [
                         {"id": p, "name": n,
-                         "km_from_campus": places.km_from_campus(p)}
+                         "km_from_campus": places.km_from_campus(p),
+                         "fare": store.fare(p, 1)}
                         for p, n in places.PLACES.items() if p != places.CAMPUS]}
 
                 if method == "POST" and parts == ["signin"]:
@@ -224,6 +227,10 @@ def make_handler(store, verifier=None):
                             return 201, {"messages": store.messages(who, rid)}
                     if method == "POST" and tail == "rode":
                         store.confirm_ride(who, rid)
+                        return 200, store.view(who, rid)
+                    if method == "POST" and tail == "checkin":
+                        b = self._body()
+                        store.check_in(who, rid, b.get("lat"), b.get("lng"))
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "no-show":
                         store.report_no_show(who, rid,
@@ -321,6 +328,8 @@ def main():  # pragma: no cover - entrypoint
     host = os.environ.get("HOST", "127.0.0.1")
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
+    # road distances from the maps service, without delaying start-up (T19)
+    threading.Thread(target=store.warm_routes, daemon=True).start()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

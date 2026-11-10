@@ -460,7 +460,8 @@ const ICON = {
   cal:  'M4 6h16v15H4z|M4 10h16M9 3v4M15 3v4',
   car:  'M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z',
   phone:'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z',
-  chev: 'M9 6l6 6-6 6'
+  chev: 'M9 6l6 6-6 6',
+  rupee:'M6 4h12M6 9h12M6 4h4a5 5 0 0 1 0 10H6l8 7'
 };
 function svg(name, cls = 'icon'){
   const paths = (ICON[name] || '').split('|').map(d => `<path d="${d}"/>`).join('');
@@ -562,8 +563,9 @@ function showStep(n, focus = true){
 function renderPlaces(){
   $('#places').innerHTML = places.map(p => `
     <li><button type="button" class="row" role="radio" aria-checked="${p.id === draft.destination}" data-place="${esc(p.id)}">
-      <span class="grow"><span class="t">${esc(p.name)}</span></span>
-      <span class="end">${p.km_from_campus} km</span>
+      <span class="grow"><span class="t">${esc(p.name)}</span>
+        <span class="s">About ₹${p.fare.total} alone · ₹${Math.ceil(p.fare.total / 4)} each in a full cab</span></span>
+      <span class="end">${p.fare.km} km</span>
       ${svg('check', 'icon check')}
     </button></li>`).join('');
   $$('[data-place]').forEach(b => b.addEventListener('click', () => {
@@ -700,7 +702,8 @@ function resetDraft(){
 const NOTICE = {
   partner_left: ['You’re back to waiting', 'The person you were riding with cancelled. Anyone who joins one of your times will be grouped with you.'],
   displaced: ['You’re back to waiting', 'A more reliable rider took your seat. You’re back to waiting for your times.'],
-  moved: ['Your group changed', 'Check your new departure time below.']
+  moved: ['Your group changed', 'Check your new departure time below.'],
+  regrouped: ['Final groups are set', 'At 15 minutes to go we regrouped everyone leaving at this time, so you’re riding with different people.']
 };
 function noticeRow(x){
   const n = x.notice && NOTICE[x.notice];
@@ -720,6 +723,36 @@ function card(key, x, sub, pill, body){
       <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
         <span class="s">${sub}</span></span>${pill}${svg('chev', 'icon chev')}</button></li></ul>
     ${open ? `<div class="body"><p class="hdr">${esc(dirName(x.direction))}</p>${body}</div>` : ''}</div>`;
+}
+/* estimated fare and your share (T19); the app never takes payment (T13) */
+function fareRow(f){
+  const how = f.source === 'maps' ? `${f.km} km by road` : `about ${f.km} km (rough estimate)`;
+  return `<li><div class="row ico"><span class="glyph">${svg('rupee')}</span>
+      <span class="grow"><span class="t">₹${f.your_share} your share</span>
+      <span class="s">Cab about ₹${f.total} for ${how}${f.you_save ? ` · you save ₹${f.you_save}` : ''}</span></span></div></li>`;
+}
+/* GPS check-in at the pickup point (T18) */
+function checkinRow(t){
+  const c = t.checkin;
+  if (!c) return '';
+  if (c.done) return `<li><div class="row ico"><span class="glyph">${svg('pin')}</span>
+      <span class="grow"><span class="pill good">${svg('check')}Checked in at the pickup</span></span></div></li>`;
+  if (c.open) return `<li><button class="row tint" data-checkin="${t.request}" style="justify-content:center">${svg('pin')} I’m at the pickup · check in</button></li>`;
+  if (Date.now()/1000 < c.opens) return `<li><div class="row ico"><span class="glyph">${svg('pin')}</span>
+      <span class="grow"><span class="t">Check in at the pickup</span>
+      <span class="s">Opens ${esc(fmt(c.opens))}, within ${Math.round(c.radius_m)} m of the pickup point</span></span></div></li>`;
+  return '';
+}
+async function checkIn(rid, btn){
+  if (!navigator.geolocation){ say('This phone can’t share its location', 'bad'); return; }
+  btn.disabled = true;
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    try{
+      await call('POST', `/requests/${rid}/checkin`, {lat: pos.coords.latitude, lng: pos.coords.longitude});
+      say('Checked in', 'good'); await refresh();
+    }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); btn.disabled = false; }
+  }, () => { say('Allow location to check in', 'bad'); btn.disabled = false; },
+  {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
 }
 function luggage(r){
   if (!r.suitcases && !r.handbags) return 'No luggage';
@@ -747,7 +780,7 @@ function riderRow(t, r){
   } else {
     end = r.accepted ? `<span class="end ok" title="Accepted">${svg('check')}</span>` : '<span class="end">Not yet</span>';
   }
-  const sub = [luggage(r), !r.you && r.contact && r.name ? r.contact : ''].filter(Boolean).join(' · ');
+  const sub = [luggage(r), !r.you && r.contact && r.name ? r.contact : '', r.checked_in ? 'checked in' : ''].filter(Boolean).join(' · ');
   return `<li><div class="row ico rider">
       <span class="face${r.you ? ' you' : ''}" aria-hidden="true">${esc(initial)}</span>
       <span class="grow"><span class="t">${esc(who)}</span><span class="s">${esc(sub)}</span></span>${end}</div></li>`;
@@ -777,15 +810,16 @@ function tripCard(t){
   const lock = t.revealed ? '' : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
       <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`;
   const status = !t.accepted ? `<span class="pill warn">Accept</span>` : pill;
-  return card('t' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}`, status,
+  return card('t' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}${t.fare ? ` · ₹${t.fare.your_share} each` : ''}`, status,
     `<ul class="list trip" data-trip="${t.trip}">${noticeRow(t)}
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(t.departure))}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(t.riders.length, 'rider')} · ${seats}</span>
         <span class="s">${plural(t.suitcases, 'suitcase')}, ${plural(t.handbags, 'handbag')} in the cab</span></span></div></li>
+      ${t.fare ? fareRow(t.fare) : ''}
     </ul>
     <p class="hdr">Riders</p>
     <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
-    <ul class="list">${accept}${cancelRow(t)}</ul>${threadBlock(t)}`);
+    <ul class="list">${checkinRow(t)}${accept}${cancelRow(t)}</ul>${threadBlock(t)}`);
 }
 /* a request nobody has matched yet: the times it offers */
 function requestCard(q){
@@ -797,6 +831,8 @@ function requestCard(q){
       ${q.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
         <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('')}
       <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${luggage(q)}</span></span></div></li>
+      ${q.fare ? `<li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">About ₹${q.fare.total} alone</span>
+        <span class="s">₹${q.fare.full_cab_share} each if the cab fills up</span></span></div></li>` : ''}
       <li><div class="row"><span class="grow s">${q.over
         ? 'Nobody else was going at these times.'
         : 'We’ll group you with students going there at one of these times.'}</span></div></li>
@@ -814,7 +850,7 @@ function pastCard(t){
     : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
   return card('p' + t.trip, t, `${esc(fmt(t.departure))} · ${plural(t.riders.length, 'rider')}`, pill,
     `<ul class="list trip past" data-trip="${t.trip}">
-      ${t.riders.map(r => riderRow(t, r)).join('')}${yours}</ul>${note}${threadBlock(t)}`);
+      ${t.riders.map(r => riderRow(t, r)).join('')}${checkinRow(t)}${yours}</ul>${note}${threadBlock(t)}`);
 }
 const drafts = {};
 async function loadThread(rid){
@@ -869,6 +905,7 @@ function renderTrips(){
     if (again){ again.focus({preventScroll: true});
       if (opened.has(k)) again.closest('.card').scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
   }));
+  $$('#trip-list [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
   $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trip-list [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
   $$('#trip-list [data-noshow]').forEach(b => b.addEventListener('click', async () => {
@@ -914,7 +951,8 @@ const WHY = {
   late_cancel:    ['Cancelled late',                      'Between 2 hours and 15 minutes before'],
   no_show:        ['Reported as not turning up',          'You didn’t confirm, and a co-rider reported you'],
   cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
-  cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free']
+  cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free'],
+  fading:         ['Old mistakes fading',                 'Below the starting score, half the gap comes back every month']
 };
 function renderCredibility(c){
   const r = c.rule;
@@ -926,6 +964,7 @@ function renderCredibility(c){
     row(`Each late cancel: ${signed(r.late_cancel)}`, `${plural(c.late_cancels, 'late cancel')} so far`, signed(r.late_cancel * c.late_cancels)) +
     row(`Each no-show: ${signed(r.no_show)}`, `${plural(c.no_shows, 'no-show')} so far`, signed(r.no_show * c.no_shows)) +
     row('Free', 'Cancelling before anyone joins you, or more than 2 hours ahead', '0') +
+    row('Old mistakes fade', `Below ${r.start}, half the gap comes back every ${c.fade_half_life_days} days`, signed(c.faded || 0)) +
     `<li><div class="row"><span class="grow s">Kept between ${esc(r.min)} and ${esc(r.max)}, so a ride at ${esc(r.max)} adds nothing until you’ve lost points.</span></div></li>`;
   $('#sheet-history').innerHTML = c.history.length
     ? c.history.map(h => {
@@ -933,7 +972,7 @@ function renderCredibility(c){
         const end = h.change ? signed(h.change)
           : (h.reason === 'rode' ? `+0 (at ${r.max})` : 'Free');
         // plain strings: row() escapes them
-        return row(what + ' · ' + placeName(h.destination), fmt(h.at) + ' · ' + why, end);
+        return row(h.destination ? what + ' · ' + placeName(h.destination) : what, fmt(h.at) + ' · ' + why, end);
       }).join('')
     : `<li><div class="row"><span class="grow s">Nothing yet. Your score changes after a ride, a late cancel, or a no-show.</span></div></li>`;
 }

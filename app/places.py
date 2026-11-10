@@ -57,6 +57,27 @@ LEG_KM = {
 }
 
 
+# PLACEHOLDER (lat, lng) for each stop: rough positions read off a map, good
+# enough to estimate a road distance and a fare. Replace with surveyed points.
+COORDS = {
+    "iitgn": (23.2156, 72.6842),
+    "gift_city": (23.1586, 72.6838),
+    "dholakuva_metro": (23.2045, 72.6421),
+    "rakshashakti": (23.1905, 72.6290),
+    "kudasan": (23.1868, 72.6366),
+    "sargasan": (23.1925, 72.6505),
+    "gandhinagar_capital": (23.2236, 72.6563),
+    "airport": (23.0734, 72.6266),
+    "sabarmati": (23.0865, 72.5885),
+    "ahmedabad_jn": (23.0258, 72.6010),
+    "maninagar": (22.9968, 72.6038),
+}
+
+
+def coords(place):
+    return COORDS[check(place)]
+
+
 class UnknownPlace(Exception):
     """A place that is not in PLACES was asked for."""
 

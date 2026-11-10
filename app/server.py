@@ -136,6 +136,12 @@ def make_handler(store, verifier=None):
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
                         return 200, store.view(who, rid)
+                    if tail == "messages":
+                        if method == "GET":
+                            return 200, {"messages": store.messages(who, rid)}
+                        if method == "POST":
+                            store.send_message(who, rid, self._body().get("body"))
+                            return 201, {"messages": store.messages(who, rid)}
 
                 return 404, {"error": "no such route"}
             except AuthError as e:

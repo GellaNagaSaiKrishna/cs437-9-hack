@@ -115,6 +115,10 @@ def schema(db):
             id {db.serial_pk},
             destination TEXT NOT NULL, direction TEXT NOT NULL,
             departure {real} NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS messages (
+            id {db.serial_pk},
+            cab_id INTEGER NOT NULL, sender TEXT NOT NULL,
+            body TEXT NOT NULL, created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS requests (
             id {db.serial_pk},
             email TEXT NOT NULL, destination TEXT NOT NULL,

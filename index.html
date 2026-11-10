@@ -143,6 +143,18 @@ button[disabled]{opacity:.55;cursor:not-allowed}
 #msg{margin:0 0 12px;min-height:0}
 #msg:empty{display:none}
 
+.thread{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.msgs{display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow:auto}
+.msg{max-width:80%;padding:8px 11px;border-radius:14px;font-size:.92rem;
+     overflow-wrap:anywhere}
+.msg.them{align-self:flex-start;background:var(--surface-2);
+          border-bottom-left-radius:5px}
+.msg.mine{align-self:flex-end;background:var(--accent-weak);color:var(--accent);
+          border-bottom-right-radius:5px}
+.msg .who{display:block;font-size:.7rem;opacity:.75;margin-bottom:2px}
+.say{display:flex;gap:8px;margin-top:10px}
+.say input{flex:1;min-width:0}
+
 @media (prefers-reduced-motion: no-preference){
   .card{transition:border-color .15s ease}
 }
@@ -439,7 +451,16 @@ function renderTrip(t){
         <li class="chip">${svg('bag')}<span>${g.suitcases} suitcases, ${g.handbags} handbags in total</span></li>
       </ul>
       ${people}
-      <div class="actions">${accept}</div>`;
+      <div class="actions">${accept}</div>
+      <div class="thread" data-thread="${t.request}">
+        <div class="msgs" id="msgs-${t.request}"></div>
+        <form class="say" data-say="${t.request}" autocomplete="off">
+          <label class="sr" for="say-${t.request}">Message your group</label>
+          <input id="say-${t.request}" name="body" maxlength="500"
+                 placeholder="Message your group, e.g. at the mess gate">
+          <button class="small primary" type="submit">Send</button>
+        </form>
+      </div>`;
   }
   return `<div class="trip">
     ${badge}
@@ -448,6 +469,33 @@ function renderTrip(t){
     ${body}
     <div class="actions">${cancelButton(t)}</div>
   </div>`;
+}
+
+async function loadMessages(rid){
+  const box = document.getElementById('msgs-' + rid);
+  if (!box) return;
+  try{
+    const out = await call('GET', `/requests/${rid}/messages`);
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = out.messages.length
+      ? out.messages.map(m => `<div class="msg ${m.mine ? 'mine' : 'them'}">
+          ${m.mine ? '' : `<span class="who">${esc(m.from.split('@')[0])}</span>`}
+          ${esc(m.body)}</div>`).join('')
+      : `<p class="muted" style="margin:0">No messages yet. Agree where to meet.</p>`;
+    if (atBottom) box.scrollTop = box.scrollHeight;   // don't yank while reading
+  }catch(_){ }
+}
+
+async function sendMessage(rid, input){
+  const body = input.value.trim();
+  if (!body) return;
+  input.disabled = true;
+  try{
+    await call('POST', `/requests/${rid}/messages`, {body});
+    input.value = '';
+    await loadMessages(rid);
+  }catch(e){ say(e.message, 'bad'); }
+  finally{ input.disabled = false; input.focus(); }
 }
 
 async function refresh(){
@@ -466,6 +514,13 @@ async function refresh(){
         if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
         act(b.dataset.cancel, 'cancel', 'Trip cancelled');
       }));
+    box.querySelectorAll('[data-say]').forEach(f =>
+      f.addEventListener('submit', ev => {
+        ev.preventDefault();
+        sendMessage(f.dataset.say, f.querySelector('input'));
+      }));
+    box.querySelectorAll('[data-thread]').forEach(t =>
+      loadMessages(t.dataset.thread));
   }catch(e){ /* a refresh failing should not wipe the screen */ }
 }
 

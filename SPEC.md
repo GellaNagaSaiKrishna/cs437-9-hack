@@ -315,6 +315,23 @@ fades, and nothing fades past the start.
   further long wait it reaches 70 and stops; a score of 90 is unchanged
   after a year; the history still adds up to the score.
 
+### T22 — A rider says the vehicle and how many people are travelling
+A request names a vehicle, **cab** (up to 4 people, 3 suitcases, 4 handbags) or
+**auto** (up to 3 people, 1 suitcase, 3 handbags), and how many people travel
+on it, the poster included (default 1, so a rider with a friend says 2).
+Requests are grouped only with requests for the same vehicle, and a group's
+**people**, not its requests, never exceed the vehicle's seats. A party must
+leave at least one seat to share. The limits are `VEHICLES` in
+`app/matching.py`. The fare (T19) is split among people, so a rider with a
+friend pays two shares, and the final regroup (T20) obeys the same limits.
+- *Test:* a cab and an auto at the same place and time are not grouped; two
+  parties of 2 fill one cab and a fifth person waits; a party of 3 and a party
+  of 2 are not grouped in a cab; an auto takes 3 people and 1 suitcase; a party
+  of 0 or of the whole vehicle, a fraction, an unknown vehicle, and luggage
+  over the vehicle's limit are refused; open times and joining count people
+  and match the vehicle; a party of 2 pays two of three shares and the shares
+  add up to the fare; the regroup at the freeze never mixes vehicles.
+
 ### T23 — Past trips can be cleared, and every cancel asks first
 A student can clear their finished trips from My trips: requests whose every
 time passed with nobody to share, and rides whose cab has left and been

@@ -240,6 +240,8 @@ def schema(db):
             cleared INTEGER NOT NULL DEFAULT 0,
             cab_id INTEGER, accepted INTEGER NOT NULL DEFAULT 0,
             rode INTEGER NOT NULL DEFAULT 0,
+            party INTEGER NOT NULL DEFAULT 1,
+            vehicle TEXT NOT NULL DEFAULT 'cab',
             created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS request_slots (
             request_id INTEGER NOT NULL, departure {real} NOT NULL,

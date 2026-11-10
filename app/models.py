@@ -54,6 +54,8 @@ class Request:
     notice: Optional[str] = None
     created: float = 0.0
     score: float = 100.0              # the owner's credibility, for ordering (T7)
+    party: int = 1                    # people on this request, owner included (T22)
+    vehicle: str = "cab"              # cab | auto (T22)
 
     @property
     def is_live(self):
@@ -79,8 +81,15 @@ class Trip:
     members: list = field(default_factory=list)     # grouped Requests, by id
 
     @property
+    def vehicle(self):
+        """Every member asked for the same vehicle (T22); an empty trip has
+        none yet."""
+        return self.members[0].vehicle if self.members else None
+
+    @property
     def riders(self):
-        return len(self.members)
+        """People aboard, not requests: a rider with a friend is two (T22)."""
+        return matching.people(self.members)
 
     @property
     def suitcases(self):
@@ -92,7 +101,8 @@ class Trip:
 
     @property
     def seats_left(self):
-        return matching.MAX_SEATS - self.riders
+        cap = matching.VEHICLES[self.vehicle or "cab"]
+        return cap["seats"] - self.riders
 
     @property
     def everyone_accepted(self):
@@ -117,8 +127,10 @@ class Trip:
             return "leaves at a time this request did not offer"
         if self.has_student(request.email):
             return "this student already has a seat in this trip"
+        if self.vehicle and request.vehicle != self.vehicle:
+            return "wants a different vehicle"
         if not matching.fits(self.members + [request]):
-            return "no room for one more rider and their luggage"
+            return "no room for these riders and their luggage"
         return None
 
     def can_take(self, request):

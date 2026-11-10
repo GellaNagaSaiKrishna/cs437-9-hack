@@ -21,8 +21,36 @@ SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 DIRECTIONS = ("from_campus", "to_campus")
 
 
-def luggage_counts(handbags, suitcases):
-    """Both counts as whole numbers a single cab could carry (T3, #22, #23).
+def whole_number(value, what):
+    """A whole number from 2, 2.0 or "2"; never a bool, 2.7, NaN or inf."""
+    if isinstance(value, bool):
+        raise Error(f"{what} must be a whole number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise Error(f"{what} must be a whole number")
+    if not math.isfinite(number) or number != int(number):
+        raise Error(f"{what} must be a whole number")
+    return int(number)
+
+
+def trip_shape(party, vehicle):
+    """Which vehicle, and how many people travel on this request (T22).
+
+    The poster counts, so a rider with one friend says 2. A party must leave
+    at least one seat, or there is nobody to share with."""
+    if vehicle not in matching.VEHICLES:
+        raise Error(f"unknown vehicle: {vehicle}")
+    party = whole_number(party, "the number of people")
+    most = matching.VEHICLES[vehicle]["seats"] - 1
+    if not 1 <= party <= most:
+        raise Error(f"by {vehicle}, 1 to {most} people can travel together, "
+                    f"so there is a seat left to share")
+    return party, vehicle
+
+
+def luggage_counts(handbags, suitcases, vehicle="cab"):
+    """Both counts as whole numbers a single vehicle could carry (T3, #22, #23).
 
     Accepts 2, 2.0 and "2" (query strings arrive as text). Refuses anything
     else - booleans, 2.7, NaN, infinity, and numbers too big for one cab,
@@ -30,8 +58,9 @@ def luggage_counts(handbags, suitcases):
     request instead of being refused.
     """
     out = []
-    for value, limit, what in ((handbags, matching.MAX_HANDBAGS, "handbags"),
-                               (suitcases, matching.MAX_SUITCASES, "suitcases")):
+    cap = matching.VEHICLES.get(vehicle, matching.VEHICLES["cab"])
+    for value, limit, what in ((handbags, cap["handbags"], "handbags"),
+                               (suitcases, cap["suitcases"], "suitcases")):
         if isinstance(value, bool):
             raise Error("luggage counts must be whole numbers")
         try:
@@ -44,7 +73,7 @@ def luggage_counts(handbags, suitcases):
         if number < 0:
             raise Error("luggage counts cannot be negative")
         if number > limit:
-            raise Error(f"one cab carries at most {limit} {what}")
+            raise Error(f"one {vehicle} carries at most {limit} {what}")
         out.append(number)
     return tuple(out)
 
@@ -84,6 +113,10 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("requests", "party",
+                                      "INTEGER NOT NULL DEFAULT 1")
+        self.db.add_column_if_missing("requests", "vehicle",
+                                      "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
@@ -247,8 +280,9 @@ class Store:
 
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,
-                     handbags=None, suitcases=None):
-        """A trip with one or more departure slots (T2) and its luggage (T3)."""
+                     handbags=None, suitcases=None, party=1, vehicle="cab"):
+        """A trip with one or more departure slots (T2), its luggage (T3), its
+        vehicle and how many people travel on it (T22)."""
         self._user(email)
         self.regroup_due()
         if destination == places.CAMPUS or destination not in places.PLACES:
@@ -257,7 +291,8 @@ class Store:
             raise Error(f"unknown direction: {direction}")
         if handbags is None or suitcases is None:
             raise Error("say how many suitcases and handbags you are carrying")
-        handbags, suitcases = luggage_counts(handbags, suitcases)
+        party, vehicle = trip_shape(party, vehicle)
+        handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
         try:
             slots = sorted({float(s) for s in (slots or [])})
         except (TypeError, ValueError):
@@ -278,7 +313,8 @@ class Store:
         with self.lock:
             self._refuse_busy_times(email, slots)
             return self._insert_and_place(email, destination, direction,
-                                          slots, handbags, suitcases)
+                                          slots, handbags, suitcases,
+                                          party, vehicle)
 
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
@@ -305,13 +341,13 @@ class Store:
                         "or pick another time")
 
     def _insert_and_place(self, email, destination, direction, slots,
-                          handbags, suitcases):
+                          handbags, suitcases, party=1, vehicle="cab"):
         """Write a validated request and place it. Caller holds the lock."""
         rid = self.db.insert_returning_id(
             "INSERT INTO requests(email,destination,direction,handbags,"
-            "suitcases,created) VALUES(?,?,?,?,?,?)",
-            (email, destination, direction, handbags, suitcases,
-             self.clock()))
+            "suitcases,party,vehicle,created) VALUES(?,?,?,?,?,?,?,?)",
+            (email, destination, direction, handbags, suitcases, party,
+             vehicle, self.clock()))
         for s in slots:
             self.db.execute(
                 "INSERT INTO request_slots(request_id,departure) VALUES(?,?)",
@@ -353,7 +389,8 @@ class Store:
             state=row["state"], trip_id=row["cab_id"],
             accepted=bool(row["accepted"]), rode=bool(row["rode"]),
             notice=row["notice"], created=row["created"],
-            score=self.score(row["email"]))
+            score=self.score(row["email"]),
+            party=row["party"], vehicle=row["vehicle"])
 
     # --- loading the domain objects -----------------------------------
     def student(self, email):
@@ -430,7 +467,7 @@ class Store:
             self.db.commit()
 
     def open_slots(self, email, destination, direction,
-                   handbags=0, suitcases=0):
+                   handbags=0, suitcases=0, party=1, vehicle="cab"):
         """Departure times this student could join right now (T4).
 
         A time is open when someone else is already going there at that time -
@@ -448,8 +485,11 @@ class Store:
             raise Error(f"unknown destination: {destination}")
         if direction not in DIRECTIONS:
             raise Error(f"unknown direction: {direction}")
-        handbags, suitcases = luggage_counts(handbags, suitcases)
-        me = matching.Req(0, destination, direction, (), handbags, suitcases)
+        party, vehicle = trip_shape(party, vehicle)
+        handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
+        me = matching.Req(0, destination, direction, (), handbags, suitcases,
+                          party=party, vehicle=vehicle)
+        cap = matching.VEHICLES[vehicle]
         found = {}
         # cabs with a seat left
         for c in self.db.query(
@@ -476,16 +516,17 @@ class Store:
         for d, members in sorted(found.items()):
             out.append({
                 "departure": d,
-                "riders": len(members),
-                "seats_left": matching.MAX_SEATS - len(members) - 1,
-                "suitcases_left": matching.MAX_SUITCASES
+                "riders": matching.people(members),      # people, not requests
+                "vehicle": vehicle,
+                "seats_left": cap["seats"] - matching.people(members) - party,
+                "suitcases_left": cap["suitcases"]
                     - sum(m.suitcases for m in members) - suitcases,
-                "handbags_left": matching.MAX_HANDBAGS
+                "handbags_left": cap["handbags"]
                     - sum(m.handbags for m in members) - handbags})
         return out
 
     def join_time(self, email, destination, direction, departure,
-                  handbags=0, suitcases=0):
+                  handbags=0, suitcases=0, party=1, vehicle="cab"):
         """Join a time from `open_slots`, but only if it is still open.
 
         The list a student sees can be stale: between loading it and pressing
@@ -499,15 +540,18 @@ class Store:
             departure = float(departure)
         except (TypeError, ValueError):
             raise Error("that is not a time")
-        handbags, suitcases = luggage_counts(handbags, suitcases)
+        party, vehicle = trip_shape(party, vehicle)
+        handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
         with self.lock:
             still_open = {o["departure"] for o in self.open_slots(
-                email, destination, direction, handbags, suitcases)}
+                email, destination, direction, handbags, suitcases,
+                party, vehicle)}
             if departure not in still_open:
                 raise Error("That ride just filled. Pick another time.")
             self._refuse_busy_times(email, [departure])
             return self._insert_and_place(email, destination, direction,
-                                          [departure], handbags, suitcases)
+                                          [departure], handbags, suitcases,
+                                          party, vehicle)
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
@@ -919,6 +963,7 @@ class Store:
                "direction": row["direction"], "slots": self._offered(rid),
                "handbags": row["handbags"], "suitcases": row["suitcases"],
                "accepted": bool(row["accepted"]), "group": None,
+               "party": row["party"], "vehicle": row["vehicle"],
                "notice": row["notice"]}
         # history rather than an upcoming trip: cancelled, or every offered
         # time has passed (the page must not call it "your trip" any more)
@@ -933,7 +978,9 @@ class Store:
             (row["cab_id"],))
         everyone = all(r["accepted"] for r in rows)
         soon = self._fixed(cab["departure"])
-        group = {"departure": cab["departure"], "riders": len(rows),
+        group = {"departure": cab["departure"],
+                 "riders": sum(r["party"] for r in rows),   # people (T22)
+                 "vehicle": row["vehicle"],
                  "handbags": sum(r["handbags"] for r in rows),
                  "suitcases": sum(r["suitcases"] for r in rows),
                  "everyone_accepted": everyone, "fixed": soon,
@@ -1022,9 +1069,9 @@ class Store:
                 "server": geo.STATUS["server"],
                 "last_error": geo.STATUS["last_error"]}
 
-    def fare(self, place, riders, seat=0):
+    def fare(self, place, riders, seat=0, people=1):
         km, source = self.route_km(place)
-        return fares.estimate(km, riders, source, seat)
+        return fares.estimate(km, riders, source, seat, people)
 
     # --- my trips, as objects -----------------------------------------
     def my_trips(self, email):
@@ -1091,10 +1138,12 @@ class Store:
         alone = self.fare(req.destination, 1)
         return {"request": req.id, "destination": req.destination,
                 "fare": {**alone, "full_cab_share": fares.split(
-                    alone["total"], matching.MAX_SEATS)[-1]},
+                    alone["total"],
+                    matching.VEHICLES[req.vehicle]["seats"])[-1]},
                 "direction": req.direction, "slots": list(req.slots),
                 "over": all(s <= self.clock() for s in req.slots),
                 "handbags": req.handbags, "suitcases": req.suitcases,
+                "party": req.party, "vehicle": req.vehicle,
                 "notice": req.notice}
 
     def _trip_card(self, email, mine):
@@ -1114,7 +1163,7 @@ class Store:
                 n += 1
             rider = {"you": you, "label": "You" if you else f"Rider {n}",
                      "handbags": m.handbags, "suitcases": m.suitcases,
-                     "accepted": m.accepted}
+                     "party": m.party, "accepted": m.accepted}
             if not you and (revealed or departed):
                 rider["contact"] = self._handle(m.email)
             if not you and revealed:
@@ -1123,13 +1172,16 @@ class Store:
                 rider["reported"] = rider["contact"] in reported
             rider["checked_in"] = bool(self._row(m.id)["checked_in"])
             riders.append(rider)
-        seat = [m.id for m in sorted(trip.members, key=lambda m: m.id)].index(mine.id)
+        # seats are people (T22): mine start after everyone posted before me
+        seat = sum(m.party for m in trip.members if m.id < mine.id)
         return {"trip": trip.id, "request": mine.id,
-                "fare": self.fare(trip.destination, trip.riders, seat),
+                "fare": self.fare(trip.destination, trip.riders, seat,
+                                  mine.party),
                 "checkin": self._checkin_card(self._row(mine.id),
                                               self._cab(trip.id)),
                 "destination": trip.destination, "direction": trip.direction,
                 "departure": trip.departure, "riders": riders,
+                "vehicle": trip.vehicle, "people": trip.riders,   # T22
                 "seats_left": trip.seats_left, "handbags": trip.handbags,
                 "suitcases": trip.suitcases, "accepted": mine.accepted,
                 "everyone_accepted": trip.everyone_accepted, "fixed": fixed,

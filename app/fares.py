@@ -29,11 +29,14 @@ def split(amount, riders):
     return [each + (1 if i < extra else 0) for i in range(riders)]
 
 
-def estimate(km, riders, source, seat=0):
-    """What the rider in position `seat` sees: the cab's fare, their share,
-    and what they save against taking the cab alone."""
+def estimate(km, riders, source, seat=0, people=1):
+    """What the request whose people sit from position `seat` sees: the cab's
+    fare, their share, and what they save against taking the cab alone.
+
+    `riders` counts people, and a request travelling as `people` pays one
+    share for each of them (T22), so every share still adds up to the fare."""
     fare = total(km)
-    share = split(fare, riders)[seat]
+    share = sum(split(fare, riders)[seat:seat + people])
     return {"km": km, "source": source, "total": fare, "riders": riders,
             "your_share": share, "you_save": fare - share,
             "base": BASE, "per_km": PER_KM}         # so the page can show the sum

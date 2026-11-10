@@ -206,11 +206,13 @@ is not theirs.
 - *Test:* a second student's attempt to view, accept, or cancel the first
   student's request is refused and the request is unchanged.
 
-### T13 — Never: the app handles or shows money
-The app shows no fare, no per-person cost, and takes no payment. How the group
-pays and splits the fare is left to them once they meet.
-- *Test:* no request, group, or reveal response contains any fare, price, cost
-  or payment field; there is no payment endpoint.
+### T13 — Never: the app takes payment
+*Amended: it used to say the app shows no money at all. Riders asked what
+sharing saves them, so the app now shows an estimate (T19), but it still
+never handles money.* There is no payment, wallet or checkout anywhere: how
+the group pays the driver is left to them once they meet.
+- *Test:* no response carries a payment, UPI, wallet or checkout field; there
+  is no payment endpoint.
 
 ### T14 — Trust comes from the institute, not from the app alone
 A student's name, and the fact that they are a current IITGN member, come from
@@ -251,6 +253,20 @@ twice, and nothing can be confirmed or reported before the cab leaves.
   hours is refused; after it, a member who neither confirmed nor was reported
   is unchanged, one who was reported but never confirmed drops 25, one who
   confirmed and was not reported gains 2, and settling again changes nothing.
+
+### T19 — Each trip shows an estimated fare and each rider's share
+Every stop has map coordinates. The road distance from campus comes from a
+maps service (OSRM); until it answers, or if it cannot be reached, a
+straight-line distance × 1.3 stands in, and the estimate says which it is. A
+cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. It is split
+among the riders so the shares add up to the fare exactly and differ by at
+most one rupee. A grouped rider sees the fare, their share and what they save
+against riding alone; a waiting rider sees the solo fare and the share in a
+full cab.
+- *Test:* the split of 403 among 4 is 101, 101, 101, 100; shares always add up
+  to the fare; a trip of two shows half the fare each and the saving; with no
+  maps answer the source is `estimate`, and after a maps answer it is `maps`
+  with that distance; a failing maps service leaves the estimate in place.
 
 ## Future scope (not in this version)
 

@@ -4,12 +4,13 @@ Sign-in is "Continue with Google": the page sends Google's ID token to
 /signin, the server checks it with Google and hands back a session token,
 sent back as a Bearer header. Every route except sign-in, the page itself,
 /config and the place list needs a session (SPEC T1), and /signout ends it
-(T15). Nothing here ever shows a fare or takes money (T13).
+(T15). Fares are estimates only; nothing here takes money (T13, T19).
 """
 import json
 import mimetypes
 import os
 import pathlib
+import threading
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -128,7 +129,8 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["places"]:
                     return 200, {"places": [
                         {"id": p, "name": n,
-                         "km_from_campus": places.km_from_campus(p)}
+                         "km_from_campus": places.km_from_campus(p),
+                         "fare": store.fare(p, 1)}
                         for p, n in places.PLACES.items() if p != places.CAMPUS]}
 
                 if method == "POST" and parts == ["signin"]:
@@ -273,6 +275,8 @@ def main():  # pragma: no cover - entrypoint
     host = os.environ.get("HOST", "127.0.0.1")
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
+    # road distances from the maps service, without delaying start-up (T19)
+    threading.Thread(target=store.warm_routes, daemon=True).start()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

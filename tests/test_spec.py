@@ -904,7 +904,8 @@ class T12_NeverActOnAnothersRequest(unittest.TestCase):
 
 
 class T13_NeverMoney(unittest.TestCase):
-    WORDS = ("fare", "price", "cost", "payment", "amount", "₹", "rupee")
+    # T13 amended: an estimated fare is shown (T19), payment never is
+    WORDS = ("payment", "upi", "wallet", "checkout", "pay_url")
 
     def test_no_money_in_any_response(self):
         s = fresh()
@@ -1658,6 +1659,70 @@ class T17_TheScoreExplainsItself(unittest.TestCase):
         self.assertIn('id="sheet-history"', page)
         self.assertIn("renderCredibility(m.credibility)", page)
         self.assertNotIn("Cancelling late costs 10", page)   # rule from the server
+
+
+
+class T19_EstimatedFareAndShare(unittest.TestCase):
+    def test_split_adds_up_and_differs_by_at_most_a_rupee(self):
+        from app import fares
+        self.assertEqual(fares.split(403, 4), [101, 101, 101, 100])
+        for amount in (50, 99, 403, 1000):
+            for n in (1, 2, 3, 4):
+                shares = fares.split(amount, n)
+                self.assertEqual(sum(shares), amount)
+                self.assertLessEqual(max(shares) - min(shares), 1)
+        with self.assertRaises(ValueError):
+            fares.split(100, 0)
+
+    def test_fare_is_base_plus_per_km(self):
+        from app import fares
+        self.assertEqual(fares.total(10), round(fares.BASE + 10 * fares.PER_KM))
+
+    def test_a_trip_of_two_shows_half_each_and_the_saving(self):
+        from app import fares
+        s = fresh(A, B)
+        a = post(s, A, destination="airport")
+        post(s, B, destination="airport")
+        fare = s.my_trips(A)["trips"][0]["fare"]
+        self.assertEqual(fare["riders"], 2)
+        self.assertEqual(fare["your_share"] + fares.split(fare["total"], 2)[1],
+                         fare["total"])
+        self.assertEqual(fare["you_save"], fare["total"] - fare["your_share"])
+        self.assertGreater(fare["you_save"], 0)
+        self.assertEqual(s.request(a).destination, "airport")
+
+    def test_waiting_rider_sees_solo_fare_and_full_cab_share(self):
+        from app import fares
+        s = fresh(A)
+        post(s, A, destination="gift_city")
+        fare = s.my_trips(A)["requests"][0]["fare"]
+        self.assertEqual(fare["your_share"], fare["total"])
+        self.assertEqual(fare["full_cab_share"],
+                         fares.split(fare["total"], matching.MAX_SEATS)[-1])
+
+    def test_maps_answer_replaces_the_estimate_and_a_failure_keeps_it(self):
+        s = fresh()
+        km, source = s.route_km("airport")
+        self.assertEqual(source, "estimate")
+        self.assertGreater(km, 0)
+        s.warm_routes(lambda a, b: None)              # maps service down
+        self.assertEqual(s.route_km("airport")[1], "estimate")
+        s.warm_routes(lambda a, b: 31.4)
+        self.assertEqual(s.route_km("airport"), (31.4, "maps"))
+        s.warm_routes(lambda a, b: 30.0)              # refreshed, not doubled
+        self.assertEqual(s.route_km("airport"), (30.0, "maps"))
+        self.assertEqual(count(s, "routes"), len(places_list()))
+
+    def test_the_place_list_carries_the_solo_fare(self):
+        s = fresh()
+        app = live(self, s)
+        body = json.loads(app.call("GET", "/places")[1])["places"]
+        self.assertTrue(all(p["fare"]["total"] > 0 for p in body))
+
+
+def places_list():
+    from app import places
+    return [p for p in places.PLACES if p != places.CAMPUS]
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import math
 import secrets
 import time
 
-from app import auth, credibility, matching, models, places
+from app import fares, geo, auth, credibility, matching, models, places
 from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
@@ -783,6 +783,40 @@ class Store:
         out["group"] = group
         return out
 
+    # --- distance and fare estimates (T19) -----------------------------
+    def route_km(self, place):
+        """(road km between campus and `place`, where the number came from).
+
+        The maps service's answer once `warm_routes` has fetched it; until
+        then, or if it never answers, a straight-line estimate. A request is
+        never kept waiting on the network.
+        """
+        row = self.db.one("SELECT km, source FROM routes WHERE place=?",
+                          (place,))
+        if row:
+            return row["km"], row["source"]
+        return geo.estimate_km(places.coords(places.CAMPUS),
+                               places.coords(place)), "estimate"
+
+    def warm_routes(self, lookup=geo.road_km):
+        """Ask the maps service for each stop's road distance and keep it.
+        Run once in the background at start-up; safe to run again."""
+        campus = places.coords(places.CAMPUS)
+        for place in places.PLACES:
+            if place == places.CAMPUS:
+                continue
+            km = lookup(campus, places.coords(place))
+            if km is None:
+                continue
+            with self.lock:
+                self.db.execute("DELETE FROM routes WHERE place=?", (place,))
+                self.db.execute("INSERT INTO routes(place, km, source) "
+                                "VALUES (?, ?, 'maps')", (place, km))
+
+    def fare(self, place, riders, seat=0):
+        km, source = self.route_km(place)
+        return fares.estimate(km, riders, source, seat)
+
     # --- my trips, as objects -----------------------------------------
     def my_trips(self, email):
         """Everything one student has going on, shaped like the domain:
@@ -809,9 +843,11 @@ class Store:
         past.sort(key=lambda t: -t["departure"])
         return {"trips": trips, "requests": waiting, "past": past}
 
-    @staticmethod
-    def _request_card(req):
+    def _request_card(self, req):
+        alone = self.fare(req.destination, 1)
         return {"request": req.id, "destination": req.destination,
+                "fare": {**alone, "full_cab_share": fares.split(
+                    alone["total"], matching.MAX_SEATS)[-1]},
                 "direction": req.direction, "slots": list(req.slots),
                 "handbags": req.handbags, "suitcases": req.suitcases,
                 "notice": req.notice}
@@ -841,7 +877,9 @@ class Store:
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
             riders.append(rider)
+        seat = [m.id for m in sorted(trip.members, key=lambda m: m.id)].index(mine.id)
         return {"trip": trip.id, "request": mine.id,
+                "fare": self.fare(trip.destination, trip.riders, seat),
                 "destination": trip.destination, "direction": trip.direction,
                 "departure": trip.departure, "riders": riders,
                 "seats_left": trip.seats_left, "handbags": trip.handbags,

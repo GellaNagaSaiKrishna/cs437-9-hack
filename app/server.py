@@ -329,7 +329,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
-    threading.Thread(target=store.warm_routes, daemon=True).start()
+    threading.Thread(target=store.keep_routes_warm, daemon=True).start()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

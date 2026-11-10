@@ -239,6 +239,13 @@ dialog::backdrop{background:var(--scrim)}
 .trip-top .s{font-size:15px;color:var(--secondary)}
 .locked{color:var(--secondary);font-size:15px}
 .sect{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:22px 0 10px}
+.dhead{margin-bottom:6px}
+.dhead .large{margin-bottom:2px}
+.dhead .sub{margin-bottom:8px}
+.hero{display:flex;flex-direction:column;align-items:center;padding:18px 0 4px;text-align:center}
+.hero .big{font-size:46px;font-weight:700;letter-spacing:-.02em;line-height:1.1}
+.hero .s{color:var(--secondary);font-size:15px;margin-top:2px}
+.end.save{color:var(--good);font-weight:600}
 .card{margin-bottom:10px}
 .card > .list{margin:0}
 .card.open > .list{border-bottom-left-radius:0;border-bottom-right-radius:0}
@@ -376,8 +383,9 @@ dialog::backdrop{background:var(--scrim)}
 
   <!-- my trips -->
   <section id="trips" hidden>
-    <h1 class="large">My trips</h1>
+    <h1 class="large" id="trips-h1">My trips</h1>
     <div id="trip-list"></div>
+    <div id="trip-detail" hidden></div>
   </section>
 </main>
 
@@ -435,6 +443,8 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const KEY = 'cabshare.session', THEME = 'cabshare.theme';
 let session = null, config = {}, places = [], mine = {trips: [], requests: [], past: []}, me = null;
+// the trip open on its own screen, from #trip/<key> so a reload keeps it
+let openKey = (/^#trip\/([tpr]\d+)$/.exec(location.hash) || [])[1] || null, cards = {};
 let step = 1, tab = 'find';
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0};
@@ -526,14 +536,16 @@ function showTab(which){
   $('#trips').hidden = which !== 'trips';
   $('#tab-find').setAttribute('aria-selected', which === 'find');
   $('#tab-trips').setAttribute('aria-selected', which === 'trips');
-  $('#nav-title').textContent = which === 'find' ? 'Find a ride' : 'My trips';
+  $('#nav-title').textContent = which === 'find' ? 'Find a ride'
+    : openKey && cards[openKey] ? placeName(cards[openKey].x.destination) : 'My trips';
   updateChrome();
   window.scrollTo(0, 0);
 }
 
 function updateChrome(){
   const finding = tab === 'find';
-  $('#back').hidden = !(finding && step > 1);
+  $('#back').hidden = !((finding && step > 1) || (tab === 'trips' && openKey));
+  $('#back').setAttribute('aria-label', finding ? 'Back to the previous question' : 'Back to My trips');
   $('#actions').hidden = !finding;
   const p = $('#primary'), s = $('#secondary');
   s.hidden = true; p.hidden = false; p.disabled = false;
@@ -712,24 +724,14 @@ function noticeRow(x){
       <span class="grow"><span class="t">${esc(n[0])}</span><span class="s">${esc(n[1])}</span></span>
       <button type="button" class="cap" data-seen="${x.request}">OK</button></div></li>` : '';
 }
-/* every card is one row until tapped: place, time, status. Tapping opens
-   the riders, the buttons and the chat. What is open survives refreshes. */
-const opened = new Set(), noticed = new Set();
-function card(key, x, sub, pill, body){
-  if (x.notice && !noticed.has(key + x.notice)){ noticed.add(key + x.notice); opened.add(key); }
-  const open = opened.has(key);
-  return `<div class="card${open ? ' open' : ''}" data-key="${key}">
-    <ul class="list"><li><button type="button" class="row sum" data-toggle="${key}" aria-expanded="${open}">
+/* My trips is a list of rows. Tapping one opens that trip on its own screen
+   (#trip/<key>), with Back in the bar and the phone's back gesture. */
+function card(key, x, sub, pill, html){
+  cards[key] = {x, pill, html};       // html: markup built here, server text escaped
+  const flag = x.notice ? `<span class="pill warn">${svg('alert')}Update</span>` : pill;
+  return `<li><button type="button" class="row sum" data-open="${key}">
       <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
-        <span class="s">${sub}</span></span>${pill}${svg('chev', 'icon chev')}</button></li></ul>
-    ${open ? `<div class="body"><p class="hdr">${esc(dirName(x.direction))}</p>${body}</div>` : ''}</div>`;
-}
-/* estimated fare and your share (T19); the app never takes payment (T13) */
-function fareRow(f){
-  const how = f.source === 'maps' ? `${f.km} km by road` : `about ${f.km} km (rough estimate)`;
-  return `<li><div class="row ico"><span class="glyph">${svg('rupee')}</span>
-      <span class="grow"><span class="t">₹${f.your_share} your share</span>
-      <span class="s">Cab about ₹${f.total} for ${how}${f.you_save ? ` · you save ₹${f.you_save}` : ''}</span></span></div></li>`;
+        <span class="s">${sub}</span></span>${flag}${svg('chev', 'icon chev')}</button></li>`;
 }
 /* GPS check-in at the pickup point (T18) */
 function checkinRow(t){
@@ -753,6 +755,30 @@ async function checkIn(rid, btn){
     }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); btn.disabled = false; }
   }, () => { say('Allow location to check in', 'bad'); btn.disabled = false; },
   {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
+}
+function fareBlock(x){
+  const f = x.fare;
+  if (!f) return '';
+  const km = f.source === 'maps' ? 'by road (OpenStreetMap)' : 'rough estimate: straight line × 1.3';
+  const grouped = !!x.trip;
+  const each = grouped ? f.your_share : f.full_cab_share;
+  const save = grouped ? f.you_save : f.total - f.full_cab_share;
+  return `<div class="hero">
+      <span class="big">₹${each}</span>
+      <span class="s">${grouped ? `your share of the cab · ${plural(f.riders, 'rider')}` : 'each, if the cab fills up'}</span>
+    </div>
+    <p class="hdr">Fare estimate</p>
+    <ul class="list">
+      <li><div class="row ico"><span class="glyph">${svg('pin')}</span><span class="grow"><span class="t">Distance</span>
+        <span class="s">${km}</span></span><span class="end">${f.km} km</span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('car')}</span><span class="grow"><span class="t">Whole cab</span>
+        <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km</span></span><span class="end">₹${f.total}</span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${grouped ? 'Split between' : 'In a full cab'}</span>
+        <span class="s">${grouped ? plural(f.riders, 'rider') : plural(4, 'rider')}</span></span><span class="end">₹${each} each</span></div></li>
+      <li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">You save</span>
+        <span class="s">against taking the cab alone</span></span><span class="end save">₹${save}</span></div></li>
+    </ul>
+    <p class="ftr">An estimate to help you plan. The app never takes payment: pay the driver together.</p>`;
 }
 function luggage(r){
   if (!r.suitcases && !r.handbags) return 'No luggage';
@@ -815,7 +841,6 @@ function tripCard(t){
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(t.departure))}</span></span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${plural(t.riders.length, 'rider')} · ${seats}</span>
         <span class="s">${plural(t.suitcases, 'suitcase')}, ${plural(t.handbags, 'handbag')} in the cab</span></span></div></li>
-      ${t.fare ? fareRow(t.fare) : ''}
     </ul>
     <p class="hdr">Riders</p>
     <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
@@ -831,8 +856,6 @@ function requestCard(q){
       ${q.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
         <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('')}
       <li><div class="row ico"><span class="glyph">${svg('bag')}</span><span class="grow"><span class="t">${luggage(q)}</span></span></div></li>
-      ${q.fare ? `<li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">About ₹${q.fare.total} alone</span>
-        <span class="s">₹${q.fare.full_cab_share} each if the cab fills up</span></span></div></li>` : ''}
       <li><div class="row"><span class="grow s">${q.over
         ? 'Nobody else was going at these times.'
         : 'We’ll group you with students going there at one of these times.'}</span></div></li>
@@ -881,15 +904,23 @@ function renderTrips(){
   $('#trips-n').hidden = !live;
   $('#trips-n').textContent = live;
   const focused = document.activeElement && document.activeElement.id;
-  $$('#trip-list .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
+  $$('#trips .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
+  cards = {};
   const section = (title, items, draw) => items.length
-    ? `<h2 class="sect">${title}</h2>${items.map(draw).join('')}` : '';
+    ? `<h2 class="sect">${title}</h2><ul class="list">${items.map(draw).join('')}</ul>` : '';
+  // notices (group changed, back to waiting) show on the list too, so
+  // nobody has to open a trip to learn that it changed
+  const changed = [...mine.trips, ...mine.requests].filter(x => x.notice && NOTICE[x.notice]);
+  const updates = changed.length ? `<h2 class="sect">Updates</h2><ul class="list">${changed.map(x =>
+      noticeRow(x) + `<li><button type="button" class="row tint" data-open="${x.trip ? 't' + x.trip : 'r' + x.request}"
+        style="justify-content:center">View ${esc(placeName(x.destination))} trip</button></li>`).join('')}</ul>` : '';
   $('#trip-list').innerHTML = live || mine.past.length
-    ? section('Upcoming', mine.trips, tripCard)
+    ? updates + section('Upcoming', mine.trips, tripCard)
       + section('Waiting for a group', mine.requests, requestCard)
       + section('Past rides', mine.past, x => x.trip ? pastCard(x) : requestCard(x))
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
-  $$('#trip-list .compose').forEach(f => {
+  renderDetail();
+  $$('#trips .compose').forEach(f => {
     const rid = f.dataset.send, input = f.querySelector('input');
     if (drafts[rid]) input.value = drafts[rid];
     input.addEventListener('input', () => { drafts[rid] = input.value; });
@@ -897,24 +928,17 @@ function renderTrips(){
     loadThread(rid);
   });
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
-  $$('#trip-list [data-toggle]').forEach(b => b.addEventListener('click', () => {
-    const k = b.dataset.toggle;
-    if (opened.has(k)) opened.delete(k); else opened.add(k);
-    renderTrips();
-    const again = document.querySelector(`[data-toggle="${k}"]`);
-    if (again){ again.focus({preventScroll: true});
-      if (opened.has(k)) again.closest('.card').scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
-  }));
-  $$('#trip-list [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
-  $$('#trip-list [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
-  $$('#trip-list [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
-  $$('#trip-list [data-noshow]').forEach(b => b.addEventListener('click', async () => {
+  $$('#trip-list [data-open]').forEach(b => b.addEventListener('click', () => openTrip(b.dataset.open)));
+  $$('#trips [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
+  $$('#trips [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
+  $$('#trips [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
+  $$('#trips [data-noshow]').forEach(b => b.addEventListener('click', async () => {
     if (!confirm('Report this rider as not turning up? It only counts if they also never confirm the ride.')) return;
     try { await call('POST', `/requests/${b.dataset.noshow}/no-show`, {handle: b.dataset.handle}); say('Reported', 'good'); await refresh(); }
     catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
-  $$('#trip-list [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
-  $$('#trip-list [data-cancel]').forEach(b => b.addEventListener('click', () => {
+  $$('#trips [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
+  $$('#trips [data-cancel]').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.late && !confirm('Cancelling now lowers your credibility by 10. Cancel anyway?')) return;
     act(b.dataset.cancel, 'cancel', 'Cancelled');
   }));
@@ -927,14 +951,51 @@ function renderTrips(){
       ${svg('chev')}</button></li></ul>`;
   const go = $('#go-trips');
   if (go) go.addEventListener('click', () => {
-    opened.add(active.trip ? 't' + active.trip : 'r' + active.request);
-    renderTrips(); showTab('trips');
+    showTab('trips'); openTrip(active.trip ? 't' + active.trip : 'r' + active.request);
   });
 }
+/* one trip on its own screen */
+function renderDetail(){
+  const c = openKey && cards[openKey];
+  if (openKey && !c && mine.loaded) openKey = null;      // cancelled or gone
+  $('#trip-detail').hidden = !c;
+  $('#trip-list').hidden = !!c;
+  $('#trips-h1').hidden = !!c;
+  if (tab === 'trips') $('#nav-title').textContent = c ? placeName(c.x.destination) : 'My trips';
+  updateChrome();
+  if (!c) return;
+  const x = c.x, when = x.departure || (x.slots && x.slots[0]);
+  $('#trip-detail').innerHTML = `<header class="dhead">
+      <h1 class="large">${esc(placeName(x.destination))}</h1>
+      <p class="sub">${esc(dirName(x.direction))}${when ? ' · ' + esc(fmt(when)) : ''}</p>${c.pill}
+    </header>
+    ${fareBlock(x)}
+    <p class="hdr">${x.trip ? 'Your trip' : 'Your request'}</p>
+    ${c.html}`;
+}
+function openTrip(key){
+  openKey = key;
+  try { history.pushState({trip: key}, '', '#trip/' + key); } catch (_) {}
+  renderTrips();
+  window.scrollTo(0, 0);
+}
+function closeTrip(){
+  if (history.state && history.state.trip) { history.back(); return; }   // popstate renders
+  openKey = null;
+  try { history.replaceState(null, '', location.pathname); } catch (_) {}
+  renderTrips();
+  window.scrollTo(0, 0);
+}
+addEventListener('popstate', () => {
+  const m = /^#trip\/([tpr]\d+)$/.exec(location.hash);
+  openKey = m ? m[1] : null;
+  if (openKey && tab !== 'trips') showTab('trips');
+  renderTrips();
+});
 // new messages appear without a reload while My trips is on screen (T16)
 setInterval(() => {
   if (document.hidden || tab !== 'trips') return;
-  $$('#trip-list .thread').forEach(box => loadThread(box.id.slice('thread-'.length)));
+  $$('#trips .thread').forEach(box => loadThread(box.id.slice('thread-'.length)));
 }, 8000);
 async function act(id, what, done){
   try { await call('POST', `/requests/${id}/${what}`, {}); say(done, 'good'); await refresh(); }
@@ -1041,14 +1102,20 @@ async function refresh(){
   if (!session) return;
   try{
     const [m, out] = await Promise.all([call('GET', '/me'), call('GET', '/trips')]);
-    showSignedIn(m); mine = out; renderTrips();
+    showSignedIn(m); mine = {...out, loaded: true};
+    if (openKey && tab !== 'trips') showTab('trips');   // reloaded on a trip
+    renderTrips();
   }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 
 /* ---- wiring ---------------------------------------------------------------- */
 $('#tab-find').addEventListener('click', () => showTab('find'));
-$('#tab-trips').addEventListener('click', () => showTab('trips'));
-$('#back').addEventListener('click', () => showStep(step - 1));
+$('#tab-trips').addEventListener('click', () => {
+  if (tab === 'trips' && openKey) closeTrip(); else showTab('trips');   // like iOS
+});
+$('#back').addEventListener('click', () => {
+  if (tab === 'trips' && openKey) closeTrip(); else showStep(step - 1);
+});
 $('#primary').addEventListener('click', () => {
   if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }
   if (step === 4) return postTrip();

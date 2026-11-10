@@ -9,6 +9,7 @@ always be shown and the app never waits on the network to answer a request.
 import json
 import math
 import os
+import sys
 import urllib.request
 
 EARTH_KM = 6371.0
@@ -46,5 +47,7 @@ def road_km(a, b, timeout=4.0):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.loads(r.read())
         return round(body["routes"][0]["distance"] / 1000, 1)
-    except Exception:                       # offline, slow, or a bad answer
+    except Exception as e:                  # offline, slow, or a bad answer
+        print(f"routing: no road distance ({type(e).__name__}: {e})",
+              file=sys.stderr, flush=True)
         return None

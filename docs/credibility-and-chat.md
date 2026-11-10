@@ -1,0 +1,101 @@
+# Credibility score and group chat
+
+A short guide for riders and for anyone working on the app. The exact rules
+are in [`SPEC.md`](../SPEC.md) (T7, T8, T11, T16, T17); the numbers live in
+[`app/credibility.py`](../app/credibility.py).
+
+---
+
+## Credibility score
+
+### What it is
+
+Every student has a **credibility score** between **0 and 100**. Everyone
+starts at **100**. It is a measure of how reliably you turn up for rides you
+signed up for. There is no money involved anywhere.
+
+### What changes it
+
+| What happened | Change |
+| --- | --- |
+| You cancel a trip that has **no group yet** | no change |
+| You cancel **more than 2 hours** before departure | no change |
+| You cancel **between 2 hours and 15 minutes** before departure | **−10** |
+| You try to cancel **less than 15 minutes** before departure | not allowed in the app |
+| You **took the ride** (pressed *I took this ride*) and nobody reported you | **+2** |
+| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−25** |
+| Anything else (for example you forgot to confirm, but nobody reported you) | no change |
+
+The score never goes below 0 or above 100.
+
+### How a ride is settled
+
+1. After the cab's departure time, everyone in that cab sees two things on
+   *My trips*: **I took this ride**, and next to each co-rider,
+   **Didn't turn up**.
+2. **Two hours after departure**, the ride is settled **once**, using the
+   table above.
+3. Both conditions are needed for the −25: you didn't confirm **and** someone
+   else reported you. So one person cannot cost you points on their word
+   alone, and simply forgetting to press the button does not cost you
+   anything.
+
+### Why the score matters
+
+The score only decides **who rides with whom**. It is never shown to
+other students.
+
+- **Reliable riders are grouped together.** When more people want the same
+  time than one cab holds, the highest scores fill the cab first. On a tie,
+  whoever posted first goes first. (T7)
+- **A more reliable rider can take a seat, until 15 minutes before
+  departure.** If someone with a higher score asks for the same time, they
+  can take the seat of the lowest-scored member. That person goes back to
+  *waiting* and is matched again if possible. Nobody's name is shown before
+  then, so nobody can tell this happened. **From 15 minutes before departure
+  the group is fixed.** (T8)
+
+### Examples
+
+- Asha is at 100 and cancels 3 hours before → still **100**.
+- Bhav is at 100 and cancels 1 hour before → **90**.
+- Chit is at 90, rides, and confirms → **92**. After five such rides she is
+  back at **100**.
+- Dev is at 100, never confirms, and Asha reports him → **75**.
+- Esha forgets to confirm, but nobody reports her → stays the same.
+
+---
+
+## Group chat
+
+### Who can use it
+
+As soon as you are **placed in a group**, your trip card on *My trips* shows
+**Message your group**. Only the people in that same cab can read or write
+there. If your trip is still *waiting*, there is no chat yet. (T16)
+
+### What others see
+
+- In chat you appear as a **relay handle** such as
+  `relay-3f9a1c0b2d@share.iitgn`, **never your email or phone number**.
+- The handle is random. It is not made from your email, so nobody can work
+  out who you are from it.
+- This means you can agree on a meeting point **before** names are revealed.
+  Names appear only when everyone in the group has pressed **Accept this
+  group** and departure is 15 minutes away (T9).
+- The same handle is what appears next to a co-rider for **Didn't turn up**.
+
+### Rules
+
+- A message must be **1 to 500 characters**. Spaces at the start and end are
+  trimmed. Empty messages are refused.
+- New messages show up by themselves every few seconds while *My trips* is
+  open.
+- If you **cancel**, or are **moved to another cab** before the 15-minute
+  mark, you leave that chat. The messages stay with the cab, not with you.
+
+### Tips
+
+- Use it to agree on **where and when** to meet, e.g. "Main gate at 5:20?"
+- You don't have to share a phone number. Only share personal details if you
+  want to.

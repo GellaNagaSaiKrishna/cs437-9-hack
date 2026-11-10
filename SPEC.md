@@ -259,14 +259,14 @@ twice, and nothing can be confirmed or reported before the cab leaves.
 - **Blinkit integration** — the same "group nearby people, split the
   delivery" idea applied to orders.
 - Multi-stop routes with shared distance, a GPS check-in at the pickup point,
-  booking as a fixed group of friends, preference filters, in-app chat, a
+  booking as a fixed group of friends, preference filters, a
   natural-language assistant for flexible timing, scooter rental.
 
 ---
 
 ## Open decisions
 
-1. **Masked contact relay.** The handle exists (T10) but nothing relays calls
-   or messages through it yet.
+1. **Masked contact relay.** Settled by T16: messages are relayed in the app,
+   addressed by handle. Phone calls are still not relayed.
 2. **Statement history.** S1–S25 (the previous version) are in git history;
    `spec_10.md` is the design record T1–T14 came from.

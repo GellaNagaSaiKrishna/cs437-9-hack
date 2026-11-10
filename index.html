@@ -675,6 +675,7 @@ function resetDraft(){
 /* ---- my trips -------------------------------------------------------------- */
 function actionRow(t){
   if (t.state === 'cancelled') return '';
+  if (t.state === 'waiting' && t.over) return '';       // nothing left to cancel
   if (t.state === 'waiting')
     return `<li><button class="row danger" data-cancel="${t.request}" style="justify-content:center">Cancel trip</button></li>`;
   if (t.group.departed) return '';
@@ -687,6 +688,7 @@ function actionRow(t){
 }
 function renderTrip(t){
   const status = t.state === 'cancelled' ? `<span class="pill bad">${svg('x')}Cancelled</span>`
+    : t.state === 'waiting' && t.over ? `<span class="pill bad">${svg('x')}No match</span>`
     : t.state === 'waiting' ? `<span class="pill warn">${svg('clock')}Waiting</span>`
     : `<span class="pill good">${svg('check')}Grouped</span>`;
   const head = `<li><div class="trip-top">
@@ -705,7 +707,9 @@ function renderTrip(t){
   if (t.state === 'waiting'){
     rows += t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
       <span class="grow"><span class="t">${esc(fmt(s))}</span></span></div></li>`).join('') +
-      `<li><div class="row"><span class="grow s">We’ll group you with students going there at one of these times.</span></div></li>`;
+      `<li><div class="row"><span class="grow s">${t.over
+        ? 'Nobody else was going at these times.'
+        : 'We’ll group you with students going there at one of these times.'}</span></div></li>`;
   } else if (t.state === 'grouped'){
     const g = t.group;
     rows += `
@@ -727,7 +731,7 @@ function renderTrip(t){
     </li></ul>
     <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>` : '';
   const label = t.state === 'grouped' ? (t.group.departed ? 'Recent ride' : 'Upcoming')
-    : t.state === 'waiting' ? 'Looking for company' : 'Past';
+    : t.state === 'waiting' && !t.over ? 'Looking for company' : 'Past';
   return `<p class="hdr">${label}</p>
     <ul class="list">${head}${rows}${actionRow(t)}</ul>${thread}`;
 }
@@ -787,7 +791,9 @@ async function sendInThread(rid, input){
   finally{ input.disabled = false; input.focus(); }
 }
 function renderTrips(){
-  const live = trips.filter(t => t.state !== 'cancelled');
+  // the badge and "You have a trip" count only trips still to come: not
+  // cancelled, not a cab that has left, not a wait whose times have passed
+  const live = trips.filter(t => !t.over);
   $('#trips-n').hidden = !live.length;
   $('#trips-n').textContent = live.length;
   const focused = document.activeElement && document.activeElement.id;

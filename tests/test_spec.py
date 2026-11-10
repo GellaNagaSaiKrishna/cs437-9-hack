@@ -1389,5 +1389,40 @@ class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
         self.assertEqual(sorted(emails), [A, B])
 
 
+class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
+    """After the cab leaves, or once every time a waiting trip offered has
+    passed, the trip is history. The page kept showing "You have a trip"
+    and counting it in the My trips badge, because it treated every trip
+    that was not cancelled as live. The server owns time, so it says when a
+    trip is over."""
+
+    def test_a_grouped_trip_is_over_once_the_cab_has_left(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 1)
+        self.assertFalse(s.view(A, a)["over"])
+        s.box["t"] = SLOT
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_a_waiting_trip_is_over_when_its_last_time_has_passed(self):
+        s = fresh(A)
+        a = post(s, A, slots=(SLOT, SLOT + HOUR))
+        s.box["t"] = SLOT + MIN
+        self.assertFalse(s.view(A, a)["over"])     # 18:30 still to come
+        s.box["t"] = SLOT + HOUR
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_a_cancelled_trip_is_over(self):
+        s = fresh(A)
+        a = post(s, A)
+        s.cancel(A, a)
+        self.assertTrue(s.view(A, a)["over"])
+
+    def test_the_page_counts_only_trips_that_are_not_over(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn("trips.filter(t => !t.over)", page)
+
+
 if __name__ == "__main__":
     unittest.main()

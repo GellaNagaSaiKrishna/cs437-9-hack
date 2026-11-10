@@ -1171,5 +1171,49 @@ class T15_NeverAfterSignOut(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 0)
 
 
+class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
+    """T17 had an API but the page never called it, so in the running app
+    nobody could confirm a ride or report a no-show and no score ever moved
+    (the shape of #19). The view now tells the page what it needs: whether
+    the cab has left, whether you confirmed, whether it is settled, and the
+    handles you can report - only handles, never an address."""
+
+    def setUp(self):
+        self.s = fresh(A, B)
+        self.a, self.b = post(self.s, A), post(self.s, B)
+
+    def test_before_departure_there_is_nothing_to_confirm_or_report(self):
+        g = self.s.view(A, self.a)["group"]
+        self.assertFalse(g["departed"])
+        self.assertEqual(g["co_riders"], [])
+
+    def test_after_departure_the_view_lists_co_riders_by_handle(self):
+        self.s.box["t"] = SLOT + MIN
+        g = self.s.view(A, self.a)["group"]
+        self.assertTrue(g["departed"])
+        self.assertFalse(g["rode"])
+        self.assertFalse(g["settled"])
+        self.assertEqual([c["contact"] for c in g["co_riders"]],
+                         [self.s._handle(B)])
+        self.assertNotIn(B, json.dumps(g))
+
+    def test_confirming_and_reporting_show_up_and_settling_is_visible(self):
+        self.s.box["t"] = SLOT + MIN
+        self.s.confirm_ride(A, self.a)
+        self.s.report_no_show(A, self.a, self.s._handle(B))
+        g = self.s.view(A, self.a)["group"]
+        self.assertTrue(g["rode"])
+        self.assertEqual([c["reported"] for c in g["co_riders"]], [True])
+        self.s.box["t"] = SLOT + 3 * HOUR
+        self.s.my_requests(A)
+        self.assertTrue(self.s.view(A, self.a)["group"]["settled"])
+
+    def test_the_page_calls_the_confirm_and_report_endpoints(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn("'rode'", page)          # act(id, 'rode', ...)
+        self.assertIn("/no-show", page)
+
+
 if __name__ == "__main__":
     unittest.main()

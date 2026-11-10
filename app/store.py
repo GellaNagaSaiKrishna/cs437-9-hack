@@ -615,7 +615,23 @@ class Store:
                  "handbags": sum(r["handbags"] for r in rows),
                  "suitcases": sum(r["suitcases"] for r in rows),
                  "everyone_accepted": everyone, "fixed": soon,
-                 "revealed": everyone and soon, "partners": []}
+                 "revealed": everyone and soon, "partners": [],
+                 # after the ride (T17): what the page needs to offer
+                 # "I took this ride" and "Didn't turn up"
+                 "departed": self.clock() >= cab["departure"],
+                 "rode": bool(row["rode"]), "settled": bool(cab["settled"]),
+                 "co_riders": []}
+        if group["departed"]:
+            mine = self._handle(email)
+            reported = {r["accused"] for r in self.db.query(
+                "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
+                (row["cab_id"], mine))}
+            # handles only: they carry nothing about the account (T9, T10)
+            for r in rows:
+                if r["id"] != rid:
+                    handle = self._handle(r["email"])
+                    group["co_riders"].append(
+                        {"contact": handle, "reported": handle in reported})
         if group["revealed"]:
             for r in rows:
                 if r["id"] != rid:

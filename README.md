@@ -35,9 +35,9 @@ cd cs437-9-hack
 
 ```bash
 # run the app, then open http://localhost:8000
-GOOGLE_CLIENT_ID=<your OAuth client id> python3 app/server.py
-# PowerShell: $env:GOOGLE_CLIENT_ID="<id>"; python app/server.py
-# a different port:  PORT=8080 python3 app/server.py
+GOOGLE_CLIENT_ID=<your OAuth client id> python3 -m app.server
+# PowerShell: $env:GOOGLE_CLIENT_ID="<id>"; python -m app.server
+# a different port:  PORT=8080 python3 -m app.server
 ```
 
 ```bash

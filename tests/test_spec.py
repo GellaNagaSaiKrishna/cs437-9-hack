@@ -1380,6 +1380,166 @@ class Run_DocumentedStartCommandListens(unittest.TestCase):
         self.assertIn("listening", line)
 
 
+PAGE = pathlib.Path(__file__).resolve().parent.parent / "index.html"
+EVIL = '<img src=x onerror="document.title=1">'
+
+
+def interpolations(text):
+    """Every ${...} in the page's template literals, with its line."""
+    out, i = [], 0
+    while True:
+        i = text.find("${", i)
+        if i < 0:
+            return out
+        depth, j = 0, i + 1
+        while True:
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append((text.count("\n", 0, i) + 1, text[i + 2:j]))
+        i = j
+
+
+def strip_safe(expr):
+    """Drop what cannot inject markup: esc(...) calls and nested template
+    literals (their own ${...} are checked separately)."""
+    import re
+    while "esc(" in expr:
+        k = expr.index("esc(") + 3
+        depth, j = 0, k
+        while True:
+            depth += {"(": 1, ")": -1}.get(expr[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        expr = expr[:k - 3] + expr[j + 1:]
+    return re.sub(r"`[^`]*`", "", expr)
+
+
+class T9_ANameNeverRunsAsCode(unittest.TestCase):
+    """Issues #16 and #61: a rider's name comes from their Google account and
+    is shown to co-riders at the reveal (T9). A name like
+    <img src=x onerror=...> must reach other riders' pages as text, never as
+    markup. Two layers: the page escapes every server string it puts into
+    HTML, and the CSP forbids inline script, so an injected handler would not
+    run even if one place forgot to escape."""
+
+    SERVER_TEXT = (r"\.(name|contact|body|from|email|destination|error|"
+                   r"message|handle|notice|direction)\b|placeName\(")
+
+    def test_the_name_reaches_the_page_only_as_json_data(self):
+        server = live(self, fresh(), names={B: EVIL})
+        a, b = server.sign_in(A), server.sign_in(B)
+        body = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        ra = json.loads(server.call("POST", "/requests", body, a)[1])["request"]
+        rb = json.loads(server.call("POST", "/requests", body, b)[1])["request"]
+        server.call("POST", f"/requests/{ra}/accept", {}, a)
+        server.call("POST", f"/requests/{rb}/accept", {}, b)
+        at(server.store, SLOT, 10)
+        req = urllib.request.Request(server.base + f"/requests/{ra}",
+                                     headers={"Authorization": "Bearer " + a})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            kind = r.headers["Content-Type"]
+            sniff = r.headers["X-Content-Type-Options"]
+            view = json.loads(r.read())
+        self.assertEqual(view["group"]["partners"][0]["name"], EVIL)
+        self.assertEqual(kind, "application/json")   # data, never a page
+        self.assertEqual(sniff, "nosniff")
+
+    def test_the_page_escapes_every_server_string_it_renders(self):
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        unsafe = []
+        for line, expr in interpolations(page):
+            rest = strip_safe(expr)
+            if "===" in rest:              # a comparison renders true/false
+                continue
+            if re.search(self.SERVER_TEXT, rest):
+                unsafe.append((line, expr.strip()[:80]))
+        self.assertEqual(unsafe, [], "server text put into HTML unescaped")
+
+    def test_esc_replaces_all_five_html_characters(self):
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        m = re.search(r"const esc = .*?replace\(/\[([^\]]+)\]/g", page)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(m.group(1)), set("&<>\"'"))
+
+    def test_the_policy_forbids_inline_script_except_the_page_itself(self):
+        import base64, hashlib, re
+        server = live(self, fresh())
+        with urllib.request.urlopen(server.base + "/", timeout=5) as r:
+            csp = r.headers["Content-Security-Policy"]
+            # a browser turns CRLF into LF before hashing a script
+            html = r.read().decode("utf-8").replace("\r\n", "\n")
+        script_src = re.search(r"script-src ([^;]+)", csp).group(1)
+        self.assertNotIn("'unsafe-inline'", script_src)
+        inline = re.findall(r"<script>(.*?)</script>", html, re.S)
+        self.assertEqual(len(inline), 1)
+        digest = base64.b64encode(
+            hashlib.sha256(inline[0].encode("utf-8")).digest()).decode()
+        self.assertIn(f"'sha256-{digest}'", script_src)
+        self.assertNotRegex(html, r"<[^>]+\son[a-z]+\s*=")   # no onclick= etc.
+
+
+class T15_ReloadingKeepsYourTrip(unittest.TestCase):
+    """Issues #20 and #61: reloading the page, reopening the phone browser,
+    or a redeploy must not lose the rider's trip."""
+
+    def setUp(self):
+        import tempfile
+        self.path = tempfile.mktemp(suffix=".db")
+        self.addCleanup(lambda: pathlib.Path(self.path).unlink(missing_ok=True))
+        self.server = self.start()
+        self.session = self.server.sign_in(A)
+        code, text = self.server.call(
+            "POST", "/requests", {"destination": "kudasan", "slots": [SLOT],
+                                  "handbags": 0, "suitcases": 0}, self.session)
+        self.rid = json.loads(text)["request"]
+
+    def start(self):
+        store = Store("sqlite://" + self.path, clock=lambda: NOW)
+        self.addCleanup(store.db.close)
+        return live(self, store)
+
+    def trips(self, server, session):
+        code, text = server.call("GET", "/requests", session=session)
+        self.assertEqual(code, 200, text)
+        return [r["request"] for r in json.loads(text)["requests"]]
+
+    def test_a_reload_with_the_stored_session_finds_the_trip(self):
+        self.assertEqual(self.trips(self.server, self.session), [self.rid])
+
+    def test_signing_in_again_on_another_device_finds_the_trip(self):
+        other = self.server.sign_in(A)
+        self.assertNotEqual(other, self.session)
+        self.assertEqual(self.trips(self.server, other), [self.rid])
+
+    def test_a_restart_or_redeploy_keeps_the_session_and_the_trip(self):
+        self.server.close()
+        again = self.start()
+        self.assertEqual(self.trips(again, self.session), [self.rid])
+
+    def test_the_page_restores_the_session_and_keeps_it_on_a_server_hiccup(self):
+        """Azure answers 502/503 while it restarts the app on every deploy.
+        The page used to treat any failure on load as a lost session: it
+        cleared the stored session and showed the sign-in screen, so a reload
+        at the wrong moment signed the rider out. Only a 401 may do that."""
+        import re
+        page = PAGE.read_text(encoding="utf-8")
+        start = page[page.index("async function restore"):]
+        start = start[:start.index("\n}\n")]
+        self.assertIn("GET', '/requests'", page)
+        self.assertIn("store.get()", page)
+        self.assertNotIn("signedOut(", start)          # 401 is handled in call()
+        self.assertRegex(start, r"setTimeout\(restore")
+
+
 class T5_AStudentNeverSharesACabWithThemselves(unittest.TestCase):
     """T5: "Never: a student is in two groups at once." Two requests from one
     student offering the same time were grouped into the same cab, so one

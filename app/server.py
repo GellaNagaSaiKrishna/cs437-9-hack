@@ -23,12 +23,36 @@ from app.store import Error, NotYours, Store   # noqa: E402
 
 # Google Identity Services is loaded from accounts.google.com and renders its
 # button and prompt in an iframe, so the policy must allow that origin for
-# scripts, frames and connections, or sign-in breaks. The page carries one
-# inline <style> and one inline <script>, hence 'unsafe-inline'; tightening
-# that would mean moving both out to files and is a separate change.
+# scripts, frames and connections, or sign-in breaks.
+#
+# Scripts: the page's one inline <script> is allowed by its SHA-256 hash, not
+# by 'unsafe-inline'. 'unsafe-inline' would also let an injected
+# <img onerror=...> run, so a rider's name that slipped past escaping could
+# act as a co-rider (#16, #61). With a hash, only the page's own script runs.
+# The hash is taken from the index.html this server actually serves, so it
+# cannot drift from the file. Styles keep 'unsafe-inline': CSS cannot run
+# script.
 GOOGLE = "https://accounts.google.com"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def inline_script_hashes(html):
+    """CSP source expressions for each inline <script> in `html`."""
+    import base64
+    import hashlib
+    import re
+    return " ".join(
+        "'sha256-" + base64.b64encode(
+            hashlib.sha256(body.encode("utf-8")).digest()).decode() + "'"
+        for body in re.findall(r"<script>(.*?)</script>", html, re.S))
+
+
+# read_text turns CRLF into LF, as a browser's HTML parser does before it
+# hashes a script, so a Windows checkout still gets the right hash
+PAGE_SCRIPTS = inline_script_hashes(
+    (ROOT / "index.html").read_text(encoding="utf-8"))
 CSP = ("default-src 'self'; "
-       f"script-src 'self' 'unsafe-inline' {GOOGLE} https://apis.google.com; "
+       f"script-src 'self' {PAGE_SCRIPTS} {GOOGLE} https://apis.google.com; "
        "style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: https://*.googleusercontent.com; "
        f"connect-src 'self' {GOOGLE}; "
@@ -45,8 +69,6 @@ SECURITY_HEADERS = (
     ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
     ("Permissions-Policy", "geolocation=(), camera=(), microphone=()"),
 )
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def make_handler(store, verifier=None):

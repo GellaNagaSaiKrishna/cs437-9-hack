@@ -691,7 +691,7 @@ function renderTrip(t){
     : `<span class="pill good">${svg('check')}Grouped</span>`;
   const head = `<li><div class="trip-top">
       <span class="grow"><span class="t">${esc(placeName(t.destination))}</span>
-        <span class="s">${dirName(t.direction)}</span></span>${status}</div></li>`;
+        <span class="s">${esc(dirName(t.direction))}</span></span>${status}</div></li>`;
   const NOTICE = {
     partner_left: 'The person you were riding with cancelled. You’re back to waiting — anyone who joins one of your times will be grouped with you.',
     displaced: 'A more reliable rider took your seat. You’re back to waiting for your times.',
@@ -700,7 +700,7 @@ function renderTrip(t){
   let rows = t.notice && NOTICE[t.notice] ? `<li><div class="row notice ico" role="status">
       <span class="glyph warnglyph">${svg('alert')}</span>
       <span class="grow"><span class="t">${t.notice === 'moved' ? 'Your group changed' : 'You’re back to waiting'}</span>
-        <span class="s">${NOTICE[t.notice]}</span></span>
+        <span class="s">${esc(NOTICE[t.notice])}</span></span>
       <button type="button" class="cap" data-seen="${t.request}">OK</button></div></li>` : '';
   if (t.state === 'waiting'){
     rows += t.slots.map(s => `<li><div class="row ico"><span class="glyph">${svg('clock')}</span>
@@ -930,14 +930,25 @@ bump('cases', 0); bump('bags', 0);
 applyTheme(store.get(THEME) || 'auto');
 showStep(1, false);
 
+/* After a reload, pick up the stored session and the rider's trips (#20).
+   Only a 401 means the session is gone, and call() already signs out on that.
+   Anything else - no network, or Azure answering 502/503 while it restarts
+   the app on a deploy - is temporary: keep the session and try again, rather
+   than throwing it away and showing the sign-in screen (#61). */
+async function restore(){
+  try { showSignedIn(await call('GET', '/me')); await loadPlaces(); await refresh(); }
+  catch (e){
+    if (!session) return;
+    say('Can’t reach the server. Trying again…', 'bad');
+    setTimeout(restore, 5000);
+  }
+}
+
 (async function start(){
   try { config = await call('GET', '/config'); } catch (_) { config = {}; }
   setupGoogle();
   session = store.get();
-  if (session){
-    try { showSignedIn(await call('GET', '/me')); await loadPlaces(); await refresh(); }
-    catch (_){ signedOut(); }
-  }
+  if (session) await restore();
   setInterval(refresh, 15000);
 })();
 </script>

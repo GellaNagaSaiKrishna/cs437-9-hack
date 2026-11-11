@@ -3169,5 +3169,304 @@ class T24_SeveralTimesAreOneRideInTheFeed(unittest.TestCase):
         self.assertNotIn("asha", repr(rides))
 
 
+
+# --- hard cases: invariants that must hold after anything happens -----------
+def assert_invariants(test, s, feeds_of=None):
+    """Every rule that must hold for every cab, request and feed, whatever
+    sequence of posts, joins, cancels, blocks and settlements led here."""
+    from app import places
+    now = s.clock()
+    for c in s.db.query("SELECT * FROM cabs WHERE settled=0"):
+        members = s._members(c["id"])
+        if not members:
+            continue
+        where = f"cab {c['id']}"
+        test.assertGreaterEqual(len(members), 2, where + ": a group of one")
+        if s._fixed(c["departure"]):
+            # a fixed or departed group never changes (T8), so a block made
+            # after that (say, right after the ride) leaves it as it was;
+            # every other rule still holds
+            import copy
+            members = [copy.copy(m) for m in members]
+            for m in members:
+                m.avoid = frozenset()
+        # checked here directly, not through matching.fits, so a bug in
+        # fits cannot hide itself
+        kinds = {m.vehicle for m in members}
+        test.assertEqual(len(kinds), 1, where + ": mixed vehicles")
+        cap = matching.VEHICLES[kinds.pop()]
+        test.assertLessEqual(sum(m.party for m in members), cap["seats"], where + ": seats")
+        test.assertLessEqual(sum(m.suitcases for m in members), cap["suitcases"], where)
+        test.assertLessEqual(sum(m.handbags for m in members), cap["handbags"], where)
+        stops = [m.destination for m in members]
+        far = max(stops, key=lambda p: len(places.path_from_campus(p)))
+        for p in stops:
+            test.assertIn(p, places.path_from_campus(far), where + ": off the route")
+        for m in members:
+            test.assertFalse(m.avoid & {o.email for o in members if o is not m},
+                             where + ": a blocked pair")
+        test.assertTrue(matching.fits(members), where + ": does not fit: " + repr(
+            [(m.email[:3], m.destination, m.vehicle, m.party, m.suitcases,
+              m.handbags, sorted(a[:3] for a in m.avoid)) for m in members]))
+        test.assertEqual(len({m.email for m in members}), len(members),
+                         where + ": a student twice")
+        test.assertEqual(c["destination"],
+                         places.farthest([m.destination for m in members]),
+                         where + ": not the farthest stop")
+        for m in members:
+            test.assertEqual(m.direction, c["direction"], where)
+            test.assertIn(c["departure"], s._offered(m.id),
+                          where + ": a time this rider never offered")
+        shares = sum(s.trip_fare(members, m, c["direction"])["your_share"]
+                     for m in members)
+        test.assertEqual(shares, s.trip_fare(members, members[0],
+                                             c["direction"])["total"],
+                         where + ": shares do not add up")
+    # never two live trips at one time (T5)
+    for u in s.db.query("SELECT email FROM users"):
+        if feeds_of is not None and u["email"] not in feeds_of:
+            continue
+        held = []
+        for r in s.db.query("SELECT * FROM requests WHERE email=? AND "
+                            "state IN ('waiting','grouped')", (u["email"],)):
+            held += ([s._cab(r["cab_id"])["departure"]]
+                     if r["state"] == "grouped" else s._offered(r["id"]))
+        test.assertEqual(len(held), len(set(held)), u["email"] + " twice")
+        # the feed: never your own, never a block, never full or fixed
+        avoid = s._avoid(u["email"])
+        for ride in s.browse(u["email"]):
+            test.assertGreaterEqual(ride["seats_free"], 1)
+            for d in ride["times"]:
+                test.assertGreater(d - now, REVEAL_BEFORE)
+            text = repr(ride)
+            test.assertNotIn("@", text)
+
+
+class Hard_TheScenarioFromTheTeam(unittest.TestCase):
+    """Campus -> Kudasan at three times; riders to the metro (on the way),
+    Sargasan (beyond), the airport (another branch), Kudasan, and a party of
+    two all try to join; then the freeze."""
+
+    def test_it_step_by_step(self):
+        people = [f"u{i}@iitgn.ac.in" for i in range(8)]
+        me, metro, sarg, air, kud, pair, late, other = people
+        s = fresh(*people)
+        t1, t2, t3 = SLOT, SLOT + HOUR, SLOT + 2 * HOUR
+        mine = s.post_request(me, "kudasan", "from_campus", [t1, t2, t3], 0, 0)
+        feed = s.browse(metro)
+        self.assertEqual([(r["destination"], r["times"]) for r in feed],
+                         [("kudasan", [t1, t2, t3])])         # one card
+        # metro joins the first time: my other two times vanish
+        s.join_time(metro, "dholakuva_metro", "from_campus", t1)
+        self.assertEqual(s.request(mine).slots, (t1,))
+        self.assertEqual([r["times"] for r in s.browse(sarg)], [[t1]])
+        with self.assertRaises(Error) as e:
+            s.join_time(sarg, "sargasan", "from_campus", t2)
+        self.assertIn("Nobody is going at that time", str(e.exception))
+        # Sargasan is past Kudasan on the same road: the cab goes on there
+        s.join_time(sarg, "sargasan", "from_campus", t1)
+        cab = s.trip(s._row(mine)["cab_id"])
+        self.assertEqual(cab.destination, "sargasan")
+        # the airport splits off at Rakshashakti: never in this cab
+        with self.assertRaises(Error) as e:
+            s.join_time(air, "airport", "from_campus", t1)
+        self.assertIn("goes your way", str(e.exception))
+        s.join_time(kud, "kudasan", "from_campus", t1)
+        with self.assertRaises(Error) as e:                 # 4 + 2 > 4
+            s.join_time(pair, "kudasan", "from_campus", t1, 0, 0, 2)
+        self.assertIn("Not enough room", str(e.exception))
+        cab = s.trip(cab.id)
+        self.assertEqual(sorted(m.email for m in cab.members),
+                         sorted([me, metro, sarg, kud]))
+        # the fare: earlier stops pay less, and it all adds up
+        share = {m.email: s.trip_fare(cab.members, m, "from_campus")["your_share"]
+                 for m in cab.members}
+        self.assertLess(share[metro], share[me])
+        self.assertLess(share[me], share[sarg])
+        self.assertEqual(share[me], share[kud])
+        self.assertEqual(sum(share.values()),
+                         s.trip_fare(cab.members, cab.members[0], "from_campus")["total"])
+        # the freeze: nobody else gets in, and the group stays
+        at(s, t1, 14)
+        s.regroup_due()
+        with self.assertRaises(Error) as e:
+            s.join_time(late, "kudasan", "from_campus", t1)
+        self.assertIn("under 15 minutes", str(e.exception))
+        self.assertEqual(len(s.trip(cab.id).members), 4)
+        assert_invariants(self, s)
+
+    def test_five_riders_racing_for_three_times(self):
+        """One rider offers three times; five others each go for a different
+        time and place at once. Everyone ends up somewhere legal."""
+        people = [f"r{i}@iitgn.ac.in" for i in range(6)]
+        s = fresh(*people)
+        times = [SLOT, SLOT + HOUR, SLOT + 2 * HOUR]
+        host = s.post_request(people[0], "kudasan", "from_campus", times, 0, 0)
+        plan = [("dholakuva_metro", times[0]), ("kudasan", times[1]),
+                ("sargasan", times[2]), ("airport", times[0]),
+                ("rakshashakti", times[1])]
+        results = []
+
+        def go(email, stop, when):
+            try:
+                results.append(("in", s.join_time(email, stop, "from_campus", when)))
+            except Error as e:
+                results.append(("no", str(e)))
+        threads = [threading.Thread(target=go, args=(e, p, w))
+                   for e, (p, w) in zip(people[1:], plan)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(results), 5)
+        host_cab = s._row(host)["cab_id"]
+        self.assertIsNotNone(host_cab)                   # someone got the host
+        seated = [s._row(rid)["cab_id"] for kind, rid in results if kind == "in"]
+        # whoever got in rode with the host; the host is in one cab only
+        self.assertTrue(all(c == host_cab for c in seated))
+        self.assertEqual(len(s.request(host).slots), 1)
+        assert_invariants(self, s)
+
+
+class Hard_BackToWaitingNeverHoldsATimeTwice(unittest.TestCase):
+    """Found by the random test (seed 8): grouped at 19:00, a student's 18:00
+    was released and they posted another trip at 18:00. When their 19:00
+    co-rider cancelled, the request went back to waiting offering 18:00 and
+    19:00 again - holding 18:00 twice (T5)."""
+
+    def test_a_dissolved_cab_gives_back_only_free_times(self):
+        s2 = fresh(A, B, C)
+        a = post(s2, A, slots=(SLOT, LATER))
+        b = post(s2, B, slots=(LATER,))           # A is seated at LATER
+        self.assertEqual(s2._cab(s2._row(a)["cab_id"])["departure"], LATER)
+        other = post(s2, A, slots=(SLOT,), destination="airport")  # SLOT is free again
+        post(s2, C, slots=(SLOT,), destination="airport")
+        s2.cancel(B, b)                           # A's LATER cab dissolves
+        self.assertEqual(s2._offered(a), [LATER])  # SLOT is not offered again
+        self.assertEqual(s2.view(A, other)["state"], "grouped")
+        assert_invariants(self, s2)
+
+
+class Hard_ManyJoinAtOnce(unittest.TestCase):
+    def test_twelve_students_racing_for_two_seats(self):
+        people = [f"q{i}@iitgn.ac.in" for i in range(14)]
+        s = fresh(*people)
+        a = post(s, people[0])
+        post(s, people[1])                                # 2 of 4 seats taken
+        got, refused = [], []
+
+        def go(e):
+            try:
+                got.append(s.join_time(e, "kudasan", "from_campus", SLOT))
+            except Error:
+                refused.append(e)
+        threads = [threading.Thread(target=go, args=(e,)) for e in people[2:]]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(got), 2)
+        self.assertEqual(len(refused), 10)
+        self.assertEqual(len(s.group_of(a)), matching.MAX_SEATS)
+        assert_invariants(self, s)
+
+
+class Hard_RandomUseKeepsEveryRule(unittest.TestCase):
+    """Hundreds of random posts, joins from the feed, cancels, blocks, clock
+    jumps, check-ins and reports, with every rule checked after each step.
+    Anything the feed lists must be joinable by a student with no luggage."""
+
+    STOPS = ["gift_city", "dholakuva_metro", "rakshashakti", "kudasan",
+             "sargasan", "gandhinagar_capital", "airport", "sabarmati",
+             "ahmedabad_jn", "maninagar"]
+
+    def run_seed(self, seed, steps=220):
+        import os
+        import random
+        if seed > 2 and (os.environ.get("DATABASE_URL") or "").startswith("postgres"):
+            self.skipTest("two seeds cover the Postgres layer; all eight run on SQLite")
+        rnd = random.Random(seed)
+        people = [f"z{i}@iitgn.ac.in" for i in range(16)]
+        s = fresh(*people)
+        grid = [SLOT + k * HOUR for k in range(6)]
+        for step in range(steps):
+            who = rnd.choice(people)
+            op = rnd.random()
+            try:
+                if op < 0.30:                                    # post
+                    pool = [g for g in grid if g - s.clock() > 20 * MIN] or grid
+                    slots = sorted(rnd.sample(pool, min(len(pool), rnd.randint(1, 3))))
+                    s.post_request(who, rnd.choice(self.STOPS),
+                                   rnd.choice(["from_campus", "to_campus"]),
+                                   slots, rnd.randint(0, 1), rnd.randint(0, 1),
+                                   rnd.choice([1, 1, 1, 2]),
+                                   rnd.choice(["cab"] * 4 + ["auto"]))
+                elif op < 0.60:                                  # join from feed
+                    feed = s.browse(who)
+                    if feed:
+                        ride = rnd.choice(feed)
+                        s.join_time(who, ride["destination"], ride["direction"],
+                                    rnd.choice(ride["times"]), 0, 0, 1,
+                                    ride["vehicle"])
+                elif op < 0.70:                                  # cancel
+                    live = [r for r in s.requests_of(who) if r.is_live]
+                    if live:
+                        s.cancel(who, rnd.choice(live).id)
+                elif op < 0.76:                                  # block
+                    s.block(who, rnd.choice([p for p in people if p != who]))
+                elif op < 0.88:                                  # time passes
+                    s.box["t"] += rnd.choice([10, 30, 50]) * MIN
+                    s.regroup_due()
+                    s.settle_due()
+                else:                                            # after a ride
+                    for r in s.requests_of(who):
+                        if r.is_grouped and s._after_departure(r.trip_id):
+                            if rnd.random() < 0.5:
+                                s.confirm_ride(who, r.id)
+                            others = [m for m in s._members(r.trip_id)
+                                      if m.email != who]
+                            if others and rnd.random() < 0.4:
+                                s.report_no_show(who, r.id,
+                                                 s._handle(rnd.choice(others).email))
+            except Error:
+                pass                                   # refusals are fine
+            # every cab each step; every student's feed every 20 steps
+            assert_invariants(self, s, None if step % 20 == 0 else {who})
+            # the feed never lies: a fresh student can join what it lists
+            if step % 25 == 0:
+                fresh_one = f"new{seed}_{step}@iitgn.ac.in"
+                s.sign_in("t", lambda t, e=fresh_one: claims(e))
+                feed = s.browse(fresh_one)
+                if feed:
+                    ride = rnd.choice(feed)
+                    s.join_time(fresh_one, ride["destination"], ride["direction"],
+                                ride["times"][0], 0, 0, 1, ride["vehicle"])
+                    assert_invariants(self, s)
+
+    def test_seed_1(self):
+        self.run_seed(1)
+
+    def test_seed_2(self):
+        self.run_seed(2)
+
+    def test_seed_3(self):
+        self.run_seed(3)
+
+    def test_seed_4(self):
+        self.run_seed(4)
+
+    def test_seed_8(self):
+        self.run_seed(8)
+
+    def test_seed_7(self):
+        self.run_seed(7)
+
+    def test_seed_6(self):
+        self.run_seed(6)
+
+    def test_seed_5(self):
+        self.run_seed(5)
+
+
 if __name__ == "__main__":
     unittest.main()

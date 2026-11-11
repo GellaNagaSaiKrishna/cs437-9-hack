@@ -459,8 +459,25 @@ class Store:
                         "accepted=0 WHERE id=?", (cab_id, rid))
 
     def _unseat(self, rid):
+        """Back to waiting, offering again only the times the student has not
+        since taken on another trip (T5). Once seated, a request's other
+        times were released and the student may have posted another trip at
+        one of them; offering it again would hold one time twice. The time
+        it was seated at is always kept."""
+        row = self._row(rid)
+        seated = self._cab(row["cab_id"])["departure"] if row["cab_id"] else None
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
+        taken = set()
+        for r in self.db.query(
+                "SELECT id, state, cab_id FROM requests WHERE email=? AND id<>? "
+                "AND state IN ('waiting','grouped')", (row["email"], rid)):
+            taken.update([self._cab(r["cab_id"])["departure"]]
+                         if r["state"] == "grouped" else self._offered(r["id"]))
+        for d in self._offered(rid):
+            if d in taken and d != seated:
+                self.db.execute("DELETE FROM request_slots WHERE request_id=? "
+                                "AND departure=?", (rid, d))
 
     def _reroute(self, cab_id):
         """A cab goes as far as its farthest rider: keep its destination the
@@ -666,11 +683,45 @@ class Store:
                 email, destination, direction, handbags, suitcases,
                 party, vehicle)}
             if departure not in still_open:
-                raise Error("That ride just filled. Pick another time.")
+                raise Error(self._why_not_open(email, destination, direction,
+                                               departure, handbags,
+                                               suitcases, party, vehicle))
             self._refuse_busy_times(email, [departure])
             return self._insert_and_place(email, destination, direction,
                                           [departure], handbags, suitcases,
                                           party, vehicle)
+
+    def _why_not_open(self, email, destination, direction, departure,
+                      handbags, suitcases, party, vehicle):
+        """Why a time cannot be joined, in words that never say who (T9,
+        T25): gone, too close to leaving, not on your route, or no room.
+        A ride closed to you only by a block gets the same answer as one
+        that is gone, so a refusal never hints where a blocked student is."""
+        if departure - self.clock() <= REVEAL_BEFORE:
+            return "That ride leaves in under 15 minutes, so its group is fixed."
+        others = [m for c in self.db.query(
+                      "SELECT id FROM cabs WHERE direction=? AND departure=? "
+                      "AND settled=0", (direction, departure))
+                  for m in [self._members(c["id"])] if m
+                  and not any(x.email == email for x in m)]
+        others += [[w] for w in self._waiting(None, direction)
+                   if w.email != email and departure in w.slots]
+        avoid = self._avoid(email)
+        others = [m for m in others if not any(x.email in avoid for x in m)]
+        if not others:
+            return "Nobody is going at that time any more. Pick another time."
+        me = matching.Req(0, destination, direction, (), handbags, suitcases,
+                          party=party, vehicle=vehicle, email=email)
+        on_route = [m for m in others if matching.on_one_route(m + [me])]
+        if not on_route:
+            return ("No ride at that time goes your way: it splits off before "
+                    "your stop. Pick another time or post your own.")
+        if not any(all(x.vehicle == vehicle for x in m) for m in on_route):
+            return f"The ride at that time is not a {vehicle}."
+        return ("Not enough room at that time for you"
+                + (f" and {party - 1} more" if party > 1 else "")
+                + (" with your luggage" if handbags or suitcases else "")
+                + ". Pick another time.")
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).

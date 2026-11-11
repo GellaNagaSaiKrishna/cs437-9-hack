@@ -3804,5 +3804,31 @@ class T17_EnoughReportsAndAFairCap(unittest.TestCase):
         self.assertTrue(ride["departed"] and not ride["rode"] and not ride["settled"])
 
 
+
+class Usability_MessagesSayWhatToDo(unittest.TestCase):
+    def test_joining_a_time_you_already_hold_says_so(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B, slots=(SLOT,), destination="airport")
+        with self.assertRaises(Error) as e:
+            s.join_time(B, "kudasan", "from_campus", SLOT)
+        self.assertIn("already have a trip at that time", str(e.exception).lower())
+        with self.assertRaises(Error) as e:              # your own ride
+            s.join_time(A, "kudasan", "from_campus", SLOT)
+        self.assertIn("already have a trip at that time", str(e.exception).lower())
+
+    def test_one_suitcase_is_singular(self):
+        s = fresh(A)
+        with self.assertRaises(Error) as e:
+            s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 2, 1, "auto")
+        self.assertIn("at most 1 suitcase", str(e.exception))
+        self.assertNotIn("1 suitcases", str(e.exception))
+
+    def test_the_page_never_offers_a_time_too_soon_to_join(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("const SOONEST = 20 * 60 * 1000;", page)
+        self.assertIn('min="${esc(min)}"', page)
+
+
 if __name__ == "__main__":
     unittest.main()

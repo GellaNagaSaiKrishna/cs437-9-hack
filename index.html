@@ -156,6 +156,10 @@ button.row:active{background:var(--fill)}
 .where:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 #feed .sect{font-size:20px;margin:18px 0 8px}
 .chip-group{display:flex;gap:8px;flex:none}
+@media (min-width: 700px){
+  .chips{flex-wrap:wrap;overflow:visible}
+  .chip-group{flex-wrap:wrap}
+}
 #feed-cal{display:inline-flex;align-items:center;gap:6px}
 #feed-cal .icon{width:17px;height:17px}
 #feed-days:not(:empty){padding-right:10px;margin-right:2px;border-right:1px solid var(--sep)}
@@ -702,7 +706,10 @@ function updateChrome(){
   if (step === 0){ p.textContent = 'Post a ride'; }
   if (step === 1){ p.textContent = 'Next'; p.disabled = !draft.destination; }
   if (step === 2){ p.textContent = 'See who’s going'; }
-  if (step === 3){ p.hidden = true; s.hidden = false; s.textContent = 'Post my own times instead'; }
+  if (step === 3){
+    if (openEmpty){ p.textContent = 'Choose my times'; }
+    else { p.hidden = true; s.hidden = false; s.textContent = 'Post my own times instead'; }
+  }
   if (step === 4){ p.textContent = 'Post my trip'; }
 }
 
@@ -713,7 +720,7 @@ function showStep(n, focus = true){
   if (step === 0) loadFeed();
   $('#bar').style.width = `${step / LAST * 100}%`;
   $('#stepno').textContent = `${step} of ${LAST}`;
-  $('#step-sr').textContent = `Step ${step} of ${LAST}`;
+  $('#step-sr').textContent = step === 0 ? 'Rides you can join' : `Step ${step} of ${LAST}`;
   if (step === 3) loadOpen();
   if (step === 4) renderTimes();
   updateChrome();
@@ -895,7 +902,7 @@ function renderFeed(){
       : 'Be the first: post a ride and others can join you.';
     $('#feed').innerHTML = `<div class="feed-empty"><b>${title}</b>
       ${sub}
-      <br><button type="button" class="cap solid" data-feed-post>Post a ride</button></div>${feedMore()}`;
+      ${feed.to ? `<br><button type="button" class="cap solid" data-feed-post>Post a ride to ${esc(placeName(feed.to))}</button>` : ''}</div>${feedMore()}`;
   } else {
     const groups = {};
     shown.forEach((r, i) => (groups[dayKey(r.departure)] ||= []).push(r));
@@ -915,7 +922,14 @@ function renderFeed(){
     b.addEventListener('click', () => { b.disabled = true; loadFeed(true); });
     if (moreOnScroll){ moreOnScroll.disconnect(); moreOnScroll.observe(b); }
   });
-  $$('[data-feed-post]').forEach(b => b.addEventListener('click', () => showStep(1)));
+  $$('[data-feed-post]').forEach(b => b.addEventListener('click', () => {
+    if (feed.to){                       // start the post where the search was
+      draft.destination = feed.to; draft.direction = feed.dir;
+      $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x.dataset.dir === feed.dir));
+      renderPlaces();
+    }
+    showStep(feed.to ? 2 : 1);
+  }));
 }
 /* the ride sheet: what it costs, who you bring, join */
 const pick = {party: 1, cases: 0, bags: 0, time: 0};
@@ -999,8 +1013,9 @@ async function joinRide(){
 }
 
 /* ---- step 3: open times --------------------------------------------------- */
-let open = [], day = '';
+let open = [], day = '', openEmpty = false;
 async function loadOpen(){
+  openEmpty = false;
   $('#open').innerHTML = `<li><div class="row"><span class="grow s">Looking for rides…</span></div></li>`;
   $('#days').innerHTML = '';
   const qs = new URLSearchParams({destination: draft.destination, direction: draft.direction,
@@ -1012,6 +1027,8 @@ async function loadOpen(){
   renderOpen();
 }
 function renderOpen(){
+  openEmpty = !open.length;
+  updateChrome();
   const days = [...new Set(open.map(o => dayKey(o.departure)))];
   $('#days').innerHTML = open.length ? [['', 'Any day'],
       ...days.map(k => [k, dayName(open.find(o => dayKey(o.departure) === k).departure)])]
@@ -1056,13 +1073,18 @@ async function joinTime(departure, btn){
 
 /* ---- step 4: your own times ----------------------------------------------- */
 let times = [];
+/* groups are fixed 15 minutes before leaving (T8), so a time sooner than
+   this could never be joined: the picker starts there */
+const SOONEST = 20 * 60 * 1000;
+function nextQuarter(ms){ const q = 15 * 60 * 1000; return Math.ceil(ms / q) * q; }
 function renderTimes(){
-  if (!times.length) times = [localInput(new Date(Date.now() + 3*3600*1000))];
+  if (!times.length) times = [localInput(new Date(nextQuarter(Date.now() + 3600*1000)))];
+  const min = localInput(new Date(Date.now() + SOONEST));
   $('#times').innerHTML = times.map((v, i) => `
     <li><div class="row">
       ${times.length > 1 ? `<button type="button" class="icobtn" data-drop="${i}" aria-label="Remove this time"><span class="minus" aria-hidden="true">−</span></button>` : ''}
       <label class="sr" for="time-${i}">Departure time ${i + 1}</label>
-      <input class="when" id="time-${i}" type="datetime-local" value="${esc(v)}" data-time="${i}">
+      <input class="when" id="time-${i}" type="datetime-local" value="${esc(v)}" min="${esc(min)}" step="300" data-time="${i}">
     </div></li>`).join('') + `
     <li><button type="button" class="row tint" id="add-time">
       <span class="plus" aria-hidden="true">+</span> Add another time</button></li>`;
@@ -1072,7 +1094,7 @@ function renderTimes(){
     times.splice(+b.dataset.drop, 1); renderTimes(); }));
   $('#add-time').addEventListener('click', () => {
     const last = new Date(times[times.length - 1]);
-    times.push(localInput(new Date((isNaN(last) ? Date.now() : last.getTime()) + 2*3600*1000)));
+    times.push(localInput(new Date(nextQuarter((isNaN(last) ? Date.now() : last.getTime()) + 3600*1000))));
     renderTimes();
     const inp = $(`#time-${times.length - 1}`); if (inp) inp.focus();
   });
@@ -1095,6 +1117,10 @@ async function postTrip(){
   const slots = slotTimes();
   if (!slots.length){ say('Add at least one time you could leave', 'bad'); return; }
   if (slots.every(t => t <= Date.now()/1000)){ say('Those times have already passed', 'bad'); return; }
+  if (slots.some(t => t * 1000 < Date.now() + SOONEST)){
+    say('Pick times at least 20 minutes away: groups are fixed 15 minutes before leaving', 'bad');
+    return;
+  }
   $('#primary').disabled = true;
   try{
     const out = await call('POST', '/requests', {destination: draft.destination,
@@ -1517,7 +1543,7 @@ function renderCredibility(c){
       ${sub ? `<span class="s">${esc(sub)}</span>` : ''}</span><span class="end">${esc(end)}</span></div></li>`;
   $('#sheet-rule').innerHTML =
     row('Everyone starts at', '', String(r.start)) +
-    row(`Each ride you confirm: ${signed(r.rode)}`, `${plural(c.rides, 'ride')} so far`, signed(r.rode * c.rides)) +
+    row(`Each ride you confirm or check in: ${signed(r.rode)}`, `${plural(c.rides, 'ride')} so far`, signed(r.rode * c.rides)) +
     row(`Each late cancel: ${signed(r.late_cancel)}`, `${plural(c.late_cancels, 'late cancel')} so far`, signed(r.late_cancel * c.late_cancels)) +
     row(`Each no-show: ${signed(r.no_show)}`, `${plural(c.no_shows, 'no-show')} so far`, signed(r.no_show * c.no_shows)) +
     row('Free', 'Cancelling before anyone joins you, or more than 2 hours ahead', '0') +
@@ -1637,6 +1663,7 @@ $('#primary').addEventListener('click', () => {
   if (step === 0){ showStep(1); return; }
   if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }
   if (step === 4) return postTrip();
+  if (step === 3){ showStep(4); return; }
   showStep(step + 1);
 });
 $('#secondary').addEventListener('click', () => showStep(4));

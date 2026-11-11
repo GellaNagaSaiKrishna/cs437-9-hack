@@ -88,7 +88,8 @@ def luggage_counts(handbags, suitcases, vehicle="cab"):
         if number < 0:
             raise Error("luggage counts cannot be negative")
         if number > limit:
-            raise Error(f"one {vehicle} carries at most {limit} {what}")
+            noun = what[:-1] if limit == 1 and what.endswith("s") else what
+            raise Error(f"one {vehicle} carries at most {limit} {noun}")
         out.append(number)
     return tuple(out)
 
@@ -932,6 +933,9 @@ class Store:
         T25): gone, too close to leaving, not on your route, or no room.
         A ride closed to you only by a block gets the same answer as one
         that is gone, so a refusal never hints where a blocked student is."""
+        if departure in self._busy_times(email):
+            return ("You already have a trip at that time. Open it in My trips, "
+                    "or cancel it to join this one.")
         if departure - self.clock() <= REVEAL_BEFORE:
             return "That ride leaves in under 15 minutes, so its group is fixed."
         others = [m for c in self.db.query(

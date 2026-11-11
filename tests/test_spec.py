@@ -2801,5 +2801,45 @@ class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
                          {"blocked": []})
 
 
+
+class T19_EachVehicleHasItsOwnRates(unittest.TestCase):
+    def test_cab_and_auto_rate_cards(self):
+        from app import fares
+        self.assertEqual(fares.total(10, "cab"), 60 + 165)          # 60 + 16.5 x 10
+        self.assertEqual(fares.total(1, "auto"), 25)               # inside 1.2 km
+        self.assertEqual(fares.total(1.2, "auto"), 25)
+        self.assertEqual(fares.total(5.2, "auto"), 25 + 80)         # 4 km more at 20
+        self.assertEqual(fares.total(10), fares.total(10, "cab"))   # cab is the default
+
+    def test_an_auto_trip_is_priced_as_an_auto_everywhere(self):
+        from app import fares
+        s = fresh(A, B, C)
+        s.post_request(A, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        b = s.post_request(B, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        km = s.route_km("gift_city")[0]
+        trip = s.my_trips(B)["trips"][0]["fare"]
+        self.assertEqual((trip["vehicle"], trip["total"]),
+                         ("auto", fares.total(km, "auto")))
+        ride = s.browse(C)[0]
+        self.assertEqual(ride["vehicle"], "auto")
+        self.assertEqual(ride["fare"]["total"], fares.total(km, "auto"))
+        c = s.post_request(C, "airport", "from_campus", [LATER], 0, 0, 1, "auto")
+        wait = s.my_trips(C)["requests"][0]["fare"]
+        self.assertEqual(wait["full_cab_share"],
+                         fares.split(wait["total"], matching.VEHICLES["auto"]["seats"])[-1])
+        self.assertTrue(b and c)
+
+    def test_rates_can_be_overridden(self):
+        import importlib
+        from app import fares
+        with mock.patch.dict("os.environ", {"AUTO_FARE_PER_KM": "18",
+                                            "FARE_PER_KM": "14"}):
+            importlib.reload(fares)
+            self.assertEqual(fares.RATES["auto"]["per_km"], 18)
+            self.assertEqual(fares.PER_KM, 14)
+        importlib.reload(fares)
+        self.assertEqual(fares.RATES["auto"]["per_km"], 20)
+
+
 if __name__ == "__main__":
     unittest.main()

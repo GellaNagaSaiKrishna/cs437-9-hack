@@ -843,7 +843,7 @@ function renderRide(){
     <p class="hdr">Fare estimate</p>
     <ul class="list">
       <li><div class="row"><span class="grow"><span class="t">Whole ${esc(vehicleName(r.vehicle).toLowerCase())}</span>
-        <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km${f.source === 'maps' ? ' by road' : ' (rough distance)'}</span></span><span class="end">₹${f.total}</span></div></li>
+        <span class="s">${fareSum(f)}${f.source === 'maps' ? ' by road' : ' (rough distance)'}</span></span><span class="end">₹${f.total}</span></div></li>
       <li><div class="row"><span class="grow"><span class="t">Split between</span><span class="s">everyone going, you included</span></span>
         <span class="end">${plural(people, 'person', 'people')}</span></div></li>
     </ul>
@@ -1071,13 +1071,19 @@ function fareBlock(x){
       <li><div class="row ico"><span class="glyph">${svg('pin')}</span><span class="grow"><span class="t">Distance</span>
         <span class="s">${km}</span></span><span class="end">${f.km} km</span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('car')}</span><span class="grow"><span class="t">${esc('Whole ' + v)}</span>
-        <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km</span></span><span class="end">₹${f.total}</span></div></li>
+        <span class="s">${fareSum(f)}</span></span><span class="end">₹${f.total}</span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${esc(grouped ? 'Split between' : 'In a full ' + v)}</span>
         <span class="s">${esc(plural(grouped ? f.riders : full, 'person', 'people'))}</span></span><span class="end">₹${esc(mine > 1 ? each + ' for ' + mine : each + ' each')}</span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">You save</span>
         <span class="s">${esc('against taking the ' + v + ' alone')}</span></span><span class="end save">₹${save}</span></div></li>
     </ul>
     <p class="ftr">An estimate to help you plan. The app never takes payment: pay the driver together.</p>`;
+}
+/* how a fare is worked out, for the vehicle it is for (T19, T22) */
+function fareSum(f){
+  const after = f.included_km ? `₹${f.base} for the first ${f.included_km} km, then ₹${f.per_km} per km`
+    : `₹${f.base} + ₹${f.per_km} per km × ${f.km} km`;
+  return `${after}${f.included_km ? ` · ${f.km} km` : ''}`;
 }
 function luggage(r){
   if (!r.suitcases && !r.handbags) return 'No luggage';

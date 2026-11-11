@@ -565,7 +565,8 @@ class Store:
                             "suitcases_free": s["suitcases_left"],
                             "handbags_free": s["handbags_left"],
                             # what you would pay joining alone: the last seat
-                            "fare": self.fare(place, going + 1, seat=going)})
+                            "fare": self.fare(place, going + 1, seat=going,
+                                              vehicle=vehicle)})
         rides.sort(key=lambda r: (r["departure"], r["destination"]))
         return rides
 
@@ -1125,9 +1126,9 @@ class Store:
                 "server": geo.STATUS["server"],
                 "last_error": geo.STATUS["last_error"]}
 
-    def fare(self, place, riders, seat=0, people=1):
+    def fare(self, place, riders, seat=0, people=1, vehicle="cab"):
         km, source = self.route_km(place)
-        return fares.estimate(km, riders, source, seat, people)
+        return fares.estimate(km, riders, source, seat, people, vehicle)
 
     # --- people a student never rides with (T25) -------------------------
     BLOCK_MAX = 100
@@ -1253,7 +1254,7 @@ class Store:
         return len(done)
 
     def _request_card(self, req):
-        alone = self.fare(req.destination, 1)
+        alone = self.fare(req.destination, 1, vehicle=req.vehicle)
         return {"request": req.id, "destination": req.destination,
                 "fare": {**alone, "full_cab_share": fares.split(
                     alone["total"],
@@ -1294,7 +1295,7 @@ class Store:
         seat = sum(m.party for m in trip.members if m.id < mine.id)
         return {"trip": trip.id, "request": mine.id,
                 "fare": self.fare(trip.destination, trip.riders, seat,
-                                  mine.party),
+                                  mine.party, trip.vehicle or "cab"),
                 "checkin": self._checkin_card(self._row(mine.id),
                                               self._cab(trip.id)),
                 "destination": trip.destination, "direction": trip.direction,

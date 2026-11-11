@@ -277,6 +277,7 @@ among the riders so the shares add up to the fare exactly and differ by at
 most one rupee. A grouped rider sees the fare, their share and what they save
 against riding alone; a waiting rider sees the solo fare and the share in a
 full cab.
+*Amended: each vehicle has its own rate card. A cab is ₹60 + ₹16.5 per km (a city taxi benchmark); an auto is the Gujarat meter fare, ₹25 for the first 1.2 km then ₹20 per km (as reported in June 2026). The rates live in `fares.RATES` and can be overridden by environment variables.*
 - *Test:* the split of 403 among 4 is 101, 101, 101, 100; shares always add up
   to the fare; a trip of two shows half the fare each and the saving; with no
   maps answer the source is `estimate`, and after a maps answer it is `maps`

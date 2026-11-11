@@ -98,10 +98,11 @@ def start_background_jobs(store):
         store._jobs_started = True
 
     def run():
-        try:
-            store.clean_start_once()
-        except Exception:
-            traceback.print_exc()
+        for job in (store.clean_start_once, store.rescale_once):
+            try:
+                job()
+            except Exception:
+                traceback.print_exc()
     # starting the lookup only starts its own thread, so it is done here, at
     # once: the request that triggers it then sees it started (T19)
     store.start_route_lookup()

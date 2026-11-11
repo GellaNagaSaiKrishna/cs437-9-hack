@@ -1616,13 +1616,14 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         longer cancels a report; a GPS check-in still does (T18)."""
         from app import checkin
         s, a, b = self.grouped()
+        set_score(s, B, 80)                   # below the 100 cap (T21 amended)
         at(s, SLOT, 5)
         s.check_in(B, b, *checkin.campus_point())
         self.after_departure(s)
         with self.assertRaises(Error):        # a checked-in rider cannot be reported
             s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(B), 80 + credibility.RODE_REWARD)
 
     def test_tapping_confirm_no_longer_cancels_a_report(self):
         s, a, b = self.grouped()
@@ -2810,10 +2811,11 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
 
 
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
-    def test_a_new_student_starts_at_seventy(self):
+    def test_a_new_student_starts_at_100(self):
+        # T21 amended (Nov 2026): the start moved from 70 to 100
         s = fresh(A)
-        self.assertEqual(credibility.START, 70)
-        self.assertEqual(s.score(A), 70)
+        self.assertEqual(credibility.START, 100)
+        self.assertEqual(s.score(A), 100)
 
     def no_show(self, s):
         a, b = post(s, A), post(s, B)
@@ -2841,20 +2843,23 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))
 
-    def test_a_good_score_does_not_fade(self):
+    def test_a_ride_at_the_start_stays_there_and_never_fades(self):
+        # T21 amended: the start is now the maximum, so a ride at 100 earns
+        # nothing more and the score stays at 100 for good
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
         s.box["t"] = SLOT + 3 * HOUR
         s.settle_due()
-        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(A), credibility.HIGH)
         s.box["t"] += 365 * credibility.DAY
-        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(A), credibility.HIGH)
 
     def test_the_fade_rule(self):
-        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 57.5)
-        self.assertEqual(credibility.faded(90, 999 * credibility.DAY), 90)
+        # T21 amended: gaps are measured from the new start, 100
+        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 72.5)
+        self.assertEqual(credibility.faded(100, 999 * credibility.DAY), 100)
         self.assertEqual(credibility.faded(45, 0), 45)
 
 
@@ -4167,6 +4172,7 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
 
     def test_settling_reports_the_score_change(self):
         s = fresh(A, B)
+        set_score(s, A, 80)                   # below the 100 cap (T21 amended)
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
@@ -4490,7 +4496,7 @@ class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
     def late_cancel(self, s):
         a, _ = post(s, A), post(s, B)
         at(s, SLOT, 60)
-        s.cancel(A, a)                                   # 70 -> 60
+        s.cancel(A, a)                                   # 100 -> 90
         return s.box["t"]
 
     def test_free_cancels_do_not_restart_the_clock(self):
@@ -4503,7 +4509,7 @@ class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
         idle = fresh(A, B)
         idle.box["t"] = self.late_cancel(idle) + 90 * DAY
         self.assertEqual(s.score(A), idle.score(A))
-        self.assertEqual(s.score(A), 68)                 # gap 10 -> 1.25
+        self.assertEqual(s.score(A), 98)                 # gap 10 -> 1.25
 
     def test_reading_the_score_daily_fades_like_not_reading_it(self):
         s = fresh(A, B)
@@ -4511,7 +4517,7 @@ class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
         for d in range(1, 61):
             s.box["t"] = t0 + d * DAY
             s.score(A)
-        self.assertEqual(s.score(A), 67)                 # gap 10 -> 2.5
+        self.assertEqual(s.score(A), 97)                 # gap 10 -> 2.5
         total = s.db.one("SELECT SUM(change) AS t FROM score_log "
                          "WHERE email=?", (A,))["t"]
         self.assertEqual(credibility.START + total, s.score(A))
@@ -4520,14 +4526,42 @@ class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
         s = fresh(A, B)
         t0 = self.late_cancel(s)                         # 60
         s.box["t"] = t0 + 30 * DAY
-        self.assertEqual(s.score(A), 65)
+        self.assertEqual(s.score(A), 95)
         a, _ = (post(s, A, slots=(s.box["t"] + 5 * HOUR,)),
                 post(s, B, slots=(s.box["t"] + 5 * HOUR,)))
         s.box["t"] += 4 * HOUR
-        s.cancel(A, a)                                   # 65 -> 55
-        self.assertEqual(s.score(A), 55)
+        s.cancel(A, a)                                   # 95 -> 85
+        self.assertEqual(s.score(A), 85)
         s.box["t"] += 30 * DAY
-        self.assertEqual(s.score(A), 62)                 # gap 15 -> 7.5
+        self.assertEqual(s.score(A), 92)                 # gap 15 -> 7.5
+
+
+class T21_OldScoresMoveToTheNewStart(unittest.TestCase):
+    """T21 amended: scores kept on the old scale (start 70) move once to the
+    new one (start 100): +30, at most 100, and the history still adds up."""
+
+    def test_old_scores_move_once_and_still_add_up(self):
+        s = fresh(A, B, C)
+        old = {A: 70, B: 50, C: 85}               # new, -20 so far, +15 so far
+        for e, v in old.items():
+            set_score(s, e, v)
+            s.db.execute("DELETE FROM score_log WHERE email=?", (e,))
+            if v != 70:
+                s.db.execute("INSERT INTO score_log(email,reason,change,"
+                             "destination,created) VALUES(?,?,?,?,?)",
+                             (e, "no_show" if v < 70 else "rode", v - 70,
+                              "kudasan", NOW))
+        s.db.commit()
+        self.assertTrue(s.rescale_once())
+        self.assertEqual([s.score(e) for e in (A, B, C)], [100, 80, 100])
+        for e in (A, B, C):
+            total = s.db.one("SELECT COALESCE(SUM(change),0) AS t FROM "
+                             "score_log WHERE email=?", (e,))["t"]
+            self.assertEqual(credibility.START + total, s.score(e), e)
+        self.assertFalse(s.rescale_once())        # never twice
+        self.assertEqual([s.score(e) for e in (A, B, C)], [100, 80, 100])
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("rescaled:", page)          # the history explains it
 
 
 class T32_TheAppKeepsAnsweringWhenTheDatabaseIsSlow(unittest.TestCase):

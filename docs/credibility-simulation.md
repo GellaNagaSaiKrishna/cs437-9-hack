@@ -1,5 +1,7 @@
 # Does the credibility score work? A term-long simulation
 
+> **Note (Nov 2026):** after this simulation the team moved the start back to 100 (SPEC T21, amended). The numbers below are for the start of 70 that was simulated.
+
 Simulation of the credibility score in the IITGN cab-sharing app (branch `jils-browse-rides`, commit `38160e5`). It drives the **real** `app.store.Store` (in-memory SQLite, fake clock) with simulated students. No app code was changed: rule variants were applied by monkeypatching inside the simulation only.
 
 **Short answer.** The score is good at one thing: it pushes chronic no-shows down. It is weak at most of the rest.

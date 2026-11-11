@@ -1,10 +1,14 @@
 """The rules for who may share one cab, kept free of storage and time.
 
-Requests share only when they have the same destination, the same direction
-and a common slot (SPEC T4), and a group must always fit in one cab (T6).
+Requests share only when they go the same direction at a common slot and
+their stops lie on one route from campus, so one vehicle drops (or picks up)
+everyone with no detour (SPEC T4, T26); a group must always fit in one cab
+(T6).
 Credibility orders candidates so reliable riders end up together (T7); the
 store uses these helpers when it places, displaces and refills (T8, T11).
 """
+
+from app import places
 
 MAX_SEATS = 4
 MAX_SUITCASES = 3
@@ -24,12 +28,15 @@ class Req:
     """What the matcher needs to know about one request."""
     __slots__ = ("id", "destination", "direction", "slots",
                  "handbags", "suitcases", "score", "created",
-                 "party", "vehicle")
+                 "party", "vehicle", "email", "avoid")
 
     def __init__(self, id, destination, direction, slots, handbags=0,
-                 suitcases=0, score=100, created=0, party=1, vehicle="cab"):
+                 suitcases=0, score=100, created=0, party=1, vehicle="cab",
+                 email=None, avoid=frozenset()):
         self.party = party          # people on this request, poster included
         self.vehicle = vehicle
+        self.email = email
+        self.avoid = frozenset(avoid)   # emails never to share a cab with (T25)
         self.id = id
         self.destination = destination
         self.direction = direction
@@ -48,11 +55,33 @@ def people(reqs):
     return sum(r.party for r in reqs)
 
 
+def on_one_route(reqs):
+    """Every request's stop is on one path from campus (T26). Stops on
+    diverging branches never share: no detour is allowed."""
+    return places.one_route(r.destination for r in reqs)
+
+
+def apart(reqs):
+    """True when two of these riders must never share a cab (T25): one has
+    blocked the other. Each rider's `avoid` holds both directions, so
+    checking every rider against the others' emails is enough."""
+    for r in reqs:
+        avoid = getattr(r, "avoid", None)
+        if avoid and any(getattr(o, "email", None) in avoid
+                         for o in reqs if o is not r):
+            return True
+    return False
+
+
 def fits(reqs):
     """Can these requests ride in one vehicle together? All must want the
-    same vehicle, and its seats count people, not requests (T22)."""
+    same vehicle, its seats count people, not requests (T22), every stop
+    must be on one route (T26), and nobody rides with someone they blocked,
+    or who blocked them (T25)."""
+    if apart(reqs):
+        return False
     kinds = {r.vehicle for r in reqs}
-    if len(kinds) > 1:
+    if len(kinds) > 1 or not on_one_route(reqs):
         return False
     cap = VEHICLES[kinds.pop() if kinds else "cab"]
     return (people(reqs) <= cap["seats"]
@@ -61,8 +90,9 @@ def fits(reqs):
 
 
 def compatible(a, b, slot):
-    """Same destination, direction and vehicle, and both can leave at `slot`."""
-    return (a.destination == b.destination and a.direction == b.direction
+    """On one route, same direction and vehicle, and both can leave at `slot`."""
+    return (places.can_share(a.destination, b.destination)
+            and a.direction == b.direction
             and a.vehicle == b.vehicle
             and slot in a.slots and slot in b.slots)
 

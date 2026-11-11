@@ -133,9 +133,40 @@ def can_share(a, b):
     return on_route(a, b) or on_route(b, a)
 
 
+def one_route(stops):
+    """True when every stop lies on one path from campus (T26): then one
+    vehicle passes them all with no detour. That path is the one to the
+    deepest stop, so it is enough to check every stop is on it."""
+    stops = {check(s) for s in stops}
+    if not stops:
+        return True
+    far = max(stops, key=lambda p: len(path_from_campus(p)))
+    return all(on_route(s, far) for s in stops)
+
+
 def order_for_drop(places):
-    """Drop order for one group: nearest campus first, farthest last."""
-    return sorted(set(places), key=km_from_campus)
+    """Drop order for one group: nearest campus first, farthest last.
+
+    The stops are on one path, so this is their order along it (depth in
+    the tree, which also orders them by distance from campus)."""
+    return sorted(set(places), key=lambda p: len(path_from_campus(p)))
+
+
+def farthest(places):
+    """A group's final stop: the one farthest from campus."""
+    return order_for_drop(places)[-1]
+
+
+def ancestor_pairs():
+    """Every (a, b) where `a` is an off-campus stop on the way to `b`: the
+    stop-to-stop legs a shared vehicle can drive (T26)."""
+    out = []
+    for b in PLACES:
+        if b == CAMPUS:
+            continue
+        for a in path_from_campus(b)[1:-1]:
+            out.append((a, b))
+    return out
 
 
 def legs_for(places):

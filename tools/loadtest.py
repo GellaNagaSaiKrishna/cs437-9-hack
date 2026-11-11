@@ -49,7 +49,8 @@ def seed(s, users, requests, rnd):
         db.execute("TRUNCATE " + ", ".join(tables) + " RESTART IDENTITY CASCADE")
     else:
         for t in ("users", "sessions", "cabs", "messages", "score_log",
-                  "reports", "requests", "request_slots", "regroups"):
+                  "reports", "requests", "request_slots", "regroups",
+                  "blocks"):
             db.execute(f"DELETE FROM {t}")
         db.commit()
     with s.lock:
@@ -130,6 +131,13 @@ def seed(s, users, requests, rnd):
                 for t in times:
                     db.execute("INSERT INTO request_slots VALUES(?,?)", (rid, t))
                 made += 1
+        # some students block others (T25): every match checks both ways
+        pairs = {(email(rnd.randrange(users)), email(rnd.randrange(users)))
+                 for _ in range(users // 4)}
+        for a, b in pairs:
+            if a != b:
+                db.execute("INSERT INTO blocks(blocker,blocked,created) "
+                           "VALUES(?,?,?)", (a, b, NOW - DAY))
         # one long-standing student with a term of past rides: My trips and
         # the score history only grow (T27)
         for k in range(HISTORY):

@@ -285,11 +285,20 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS routes (
             place TEXT PRIMARY KEY, km {real} NOT NULL,
             source TEXT NOT NULL)""",
+        # road distance between two stops on one route, for per-leg fares (T26)
+        f"""CREATE TABLE IF NOT EXISTS route_legs (
+            start TEXT NOT NULL, stop TEXT NOT NULL, km {real} NOT NULL,
+            source TEXT NOT NULL, PRIMARY KEY (start, stop))""",
         # the one regroup at the freeze has run for this departure (T20)
         f"""CREATE TABLE IF NOT EXISTS regroups (
             destination TEXT NOT NULL, direction TEXT NOT NULL,
             departure {real} NOT NULL,
             PRIMARY KEY (destination, direction, departure))""",
+        # who a student never wants to share a cab with (T25)
+        f"""CREATE TABLE IF NOT EXISTS blocks (
+            blocker TEXT NOT NULL, blocked TEXT NOT NULL,
+            created {real} NOT NULL,
+            PRIMARY KEY (blocker, blocked))""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

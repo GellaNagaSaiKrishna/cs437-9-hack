@@ -413,6 +413,44 @@ dialog::backdrop{background:var(--scrim)}
   body.wide .actions{max-width:1180px;padding-right:calc(50% + 20px)}
   body.wide .wide-only{display:inline-flex}
 }
+
+/* ---- laptops: a top bar, windows instead of sheets, hover -------------------- */
+.desk-only{display:none}
+.where-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.where-head .large{margin:6px 0 4px}
+.badge-top{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;margin-left:4px;
+           border-radius:9px;background:var(--danger);color:#fff;font-size:11px;font-weight:700}
+.bell .badge-n{top:2px;right:-2px;left:auto}
+@media (min-width:960px){
+  .desk-only{display:inline-flex;align-items:center}
+  .nav-in{max-width:1180px;padding:0 20px;gap:14px}
+  .nav-title{display:none}
+  .brand{gap:8px;color:var(--tint);font-size:18px;margin-right:12px}
+  .brand .icon{width:26px;height:26px}
+  .brand b{color:var(--label)}
+  .toplinks{gap:4px;flex:1}
+  .toplink{border:0;background:none;color:var(--secondary);font-size:15px;font-weight:600;
+           padding:8px 14px;border-radius:10px;cursor:pointer;display:inline-flex;align-items:center}
+  .toplink:hover{background:var(--fill);color:var(--label)}
+  .toplink[aria-current="true"]{color:var(--tint);background:var(--tint-weak)}
+  .bell{margin-left:0}
+  /* the phone tab bar goes; the action bar stays for posting */
+  .tabs{display:none}
+  main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+  /* sheets become centred windows; notifications drop down from the bell */
+  dialog{margin:auto;border-radius:18px;width:min(560px, 92vw);max-height:88vh;
+         overflow:auto;padding-bottom:16px;box-shadow:0 24px 60px rgba(0,0,0,.25)}
+  dialog .grab{display:none}
+  #notes{margin:62px max(20px, calc((100vw - 1180px) / 2 + 20px)) auto auto;width:420px;max-height:76vh}
+  #notes::backdrop{background:transparent}
+  .where-head .cap{min-height:40px;padding:8px 18px;font-size:15px}
+}
+@media (hover:hover) and (pointer:fine){
+  .ride:hover{background:var(--fill)}
+  button.row:hover, label.row:hover{background:color-mix(in srgb, var(--fill) 60%, transparent)}
+  .chip:hover{filter:brightness(.96)}
+  .ttabs button:hover{color:var(--label)}
+}
 </style>
 </head>
 <body>
@@ -422,6 +460,12 @@ dialog::backdrop{background:var(--scrim)}
     <button class="navbtn" id="back" hidden aria-label="Back to the previous question">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back
     </button>
+    <span class="brand desk-only" aria-hidden="true"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/></svg><b>Cab Share</b></span>
+    <nav class="toplinks desk-only" aria-label="Sections">
+      <button type="button" class="toplink" data-top="find">Find a ride</button>
+      <button type="button" class="toplink" data-top="trips">My trips <span class="badge-top" id="top-trips-n" hidden></span></button>
+      <button type="button" class="toplink" data-top="settings">Settings</button>
+    </nav>
     <span class="nav-title" id="nav-title" aria-hidden="true">Find a ride</span>
     <button class="navbtn bell" id="bell" hidden aria-label="Notifications">
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -456,7 +500,8 @@ dialog::backdrop{background:var(--scrim)}
 
     <!-- 0: every ride you can join (T24) -->
     <div class="step" data-step="0">
-      <h1 class="large">Where to?</h1>
+      <div class="where-head"><h1 class="large">Where to?</h1>
+        <button type="button" class="cap solid desk-only" data-desk-post>Post a ride</button></div>
       <label class="where">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
         <span class="sr">Search destinations</span>
@@ -781,6 +826,7 @@ const dirName = (d) => d === 'to_campus' ? 'Back to campus' : 'Leaving campus';
 /* ---- tabs and screens ----------------------------------------------------- */
 // laptops (#59): from 1100px, Find a ride and My trips show side by side
 const WIDE = window.matchMedia ? matchMedia('(min-width:1100px)') : {matches: false};
+const DESK = window.matchMedia ? matchMedia('(min-width:960px)') : {matches: false};   // the top bar
 const sideBySide = (which) => WIDE.matches && which !== 'settings';
 function showTab(which){
   tab = which;
@@ -792,6 +838,8 @@ function showTab(which){
   $('#tab-find').setAttribute('aria-selected', which === 'find');
   $('#tab-trips').setAttribute('aria-selected', which === 'trips');
   $('#tab-settings').setAttribute('aria-selected', which === 'settings');
+  $$('[data-top]').forEach(b => b.setAttribute('aria-current', String(
+    b.dataset.top === which || (both && b.dataset.top !== 'settings' && which !== 'settings'))));
   $('#nav-title').textContent = which === 'find' ? 'Find a ride' : which === 'settings' ? 'Settings'
     : openKey && cards[openKey] ? placeName(cards[openKey].x.destination) : 'My trips';
   if (which === 'settings'){ loadBlocks(); loadNotePrefs(); }
@@ -808,6 +856,8 @@ function updateChrome(){
   const p = $('#primary'), s = $('#secondary');
   s.hidden = true; p.hidden = false; p.disabled = false;
   if (step === 0){ p.textContent = 'Post a ride'; }
+  // laptops: on the feed, "Post a ride" sits by the title, not in a bar
+  if (step === 0 && finding && DESK.matches) $('#actions').hidden = true;
   if (step === 1){ p.textContent = 'Next'; p.disabled = !draft.destination; }
   if (step === 2){ p.textContent = 'See who’s going'; }
   if (step === 3){
@@ -1569,6 +1619,7 @@ function renderTrips(){
   const live = mine.trips.length + mine.requests.length;
   $('#trips-n').hidden = !live;
   $('#trips-n').textContent = live;
+  $('#top-trips-n').hidden = $('#trips-n').hidden; $('#top-trips-n').textContent = $('#trips-n').textContent;
   const focused = document.activeElement && document.activeElement.id;
   $$('#trips .compose input').forEach(i => { if (i.value) drafts[i.id.slice(4)] = i.value; });
   cards = {};
@@ -1728,7 +1779,8 @@ function fitChat(){
   const list = document.querySelector('.tpane.chat .list');
   if (!list) return;
   const bar = document.querySelector('.tabs');
-  const bottom = (bar ? bar.getBoundingClientRect().top : innerHeight) - 10;
+  const shown = bar && bar.offsetParent !== null && getComputedStyle(bar).display !== 'none';
+  const bottom = (shown ? bar.getBoundingClientRect().top : innerHeight - 8) - 10;
   list.style.height = Math.max(260, bottom - list.getBoundingClientRect().top) + 'px';
 }
 addEventListener('resize', fitChat);
@@ -1827,7 +1879,8 @@ async function applyLive(){
 const notes = {list: [], unread: 0, older: null, seen: 0, first: true};
 const NOTE_ICON = {group: 'users', messages: 'users', checkins: 'pin', reminders: 'clock', score: 'check'};
 function chatUnread(trip){
-  return notes.list.filter(n => !n.read && n.kind === 'message' && n.trip === trip).length;
+  return notes.list.filter(n => !n.read && n.kind === 'message' && n.trip === trip)
+    .reduce((sum, n) => sum + (n.times || 1), 0);
 }
 async function loadNotes(older = false){
   if (!session) return;
@@ -2100,6 +2153,12 @@ $$('[data-gender]').forEach(b => b.addEventListener('click', async () => {
 }));
 $('#tab-find').addEventListener('click', () => showTab('find'));
 $('#tab-settings').addEventListener('click', () => showTab('settings'));
+$$('[data-top]').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.top === 'trips' && openKey) closeTrip();
+  showTab(b.dataset.top);
+}));
+// crossing into or out of the laptop top bar: lay the page out again
+if (DESK.addEventListener) DESK.addEventListener('change', () => showTab(tab));
 $('#bell').addEventListener('click', () => { renderNotes(); $('#notes').showModal(); loadNotes(); });
 $('#notes-close').addEventListener('click', () => $('#notes').close());
 $('#notes').addEventListener('click', (e) => { if (e.target === $('#notes')) $('#notes').close(); });
@@ -2139,6 +2198,7 @@ $('#primary').addEventListener('click', () => {
   showStep(step + 1);
 });
 $('#secondary').addEventListener('click', () => showStep(4));
+$$('[data-desk-post]').forEach(b => b.addEventListener('click', () => showStep(1)));
 // the optional Ola/Uber price: one value, typed on step 3 or 4 (T30)
 $$('.draft-quote').forEach(i => i.addEventListener('input', () => {
   draft.quote = i.value.trim();

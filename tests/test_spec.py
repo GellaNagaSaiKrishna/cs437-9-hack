@@ -3892,6 +3892,8 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
         post(s, B)                       # a new group: both are told they're in
         self.assertIn("grouped", self.kinds(s, A))
         self.assertIn("grouped", self.kinds(s, B))
+        for e in (A, B):                 # ...and nobody "joined" them
+            self.assertNotIn("joined", self.kinds(s, e))
         post(s, C)                       # joining it: the two already there hear
         self.assertIn("grouped", self.kinds(s, C))
         self.assertIn("joined", self.kinds(s, A))

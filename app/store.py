@@ -577,7 +577,7 @@ class Store:
         return departure - self.clock() <= REVEAL_BEFORE
 
     # --- grouping (callers hold the lock) -----------------------------
-    def _seat(self, rid, cab_id):
+    def _seat(self, rid, cab_id, announce=True):
         # posting or joining a time already says "I am going then", so a
         # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
@@ -589,7 +589,7 @@ class Store:
         self._notify(mine, "grouped", f"You’re in a ride to {where}",
                      f"Leaving at {at}. Say hello in the group chat.",
                      cab_id, rid, f"grouped:{rid}:{cab_id}")
-        for other_rid, email in self._member_rows(cab_id):
+        for other_rid, email in self._member_rows(cab_id) if announce else ():
             if email != mine:
                 self._notify(email, "joined", f"Someone joined your {at} ride",
                              f"{self._member_count(cab_id)} going to {where} now.",
@@ -1063,7 +1063,9 @@ class Store:
                     "VALUES(?,?,?)", (places.farthest(
                         [r.destination for r in group]), me.direction, slot))
                 for r in group:
-                    self._seat(r.id, cab_id)
+                    # a new group: everyone is told they're in, not that
+                    # someone joined them
+                    self._seat(r.id, cab_id, announce=False)
                 return True
         return False
 

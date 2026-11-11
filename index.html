@@ -316,6 +316,31 @@ dialog::backdrop{background:var(--scrim)}
 .sect{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:22px 0 10px}
 .sect-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .dhead{margin-bottom:6px}
+/* trip screen: one summary card, then tabs */
+.tsum{background:var(--cell);border-radius:18px;padding:16px;margin:6px 0 14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.tsum-top{display:flex;align-items:flex-start;gap:10px}
+.tsum-top .t{display:block;font-size:24px;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}
+.tsum-top .s{display:block;font-size:15px;color:var(--secondary);margin-top:2px}
+.tsum-mid{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:12px 0 2px}
+.tsum-share b{font-size:34px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.tsum-share small{display:block;font-size:13px;color:var(--secondary)}
+.tsum-meta{font-size:15px;color:var(--secondary);text-align:right}
+.tsum-act{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:52px;margin-top:12px;
+          border:0;border-radius:14px;background:var(--tint);color:var(--on-tint);font-size:17px;font-weight:700;cursor:pointer}
+.tsum-act .icon{width:20px;height:20px}
+.ttabs{margin-bottom:8px}
+.ttabs button{min-height:44px}
+.tbadge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:10px;
+        background:var(--danger);color:#fff;font-size:12px;font-weight:700;margin-left:4px}
+.tpane{min-height:40vh}
+/* notifications */
+.bell{position:relative;margin-left:auto;margin-right:6px}
+.bell .badge-n{position:absolute;top:2px;right:0}
+.notes-head{display:flex;align-items:center;justify-content:space-between;margin:10px 0 6px}
+.notes-head h2{font-size:22px;margin:0}
+.note.unread .t{font-weight:700}
+.note.unread::after{content:"";position:absolute;left:6px;top:50%;width:7px;height:7px;margin-top:-3px;border-radius:50%;background:var(--tint)}
+.row.switch input{width:46px;height:28px;flex:none;accent-color:var(--tint)}
 .dhead .large{margin-bottom:2px}
 .dhead .sub{margin-bottom:8px}
 .hero{display:flex;flex-direction:column;align-items:center;padding:18px 0 4px;text-align:center}
@@ -374,6 +399,10 @@ dialog::backdrop{background:var(--scrim)}
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back
     </button>
     <span class="nav-title" id="nav-title" aria-hidden="true">Find a ride</span>
+    <button class="navbtn bell" id="bell" hidden aria-label="Notifications">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+      <span class="badge-n" id="bell-n" hidden></span>
+    </button>
     <button class="navbtn" id="me-btn" hidden aria-label="Your account">
       <span class="avatar" id="me-initial">?</span>
     </button>
@@ -506,6 +535,10 @@ dialog::backdrop{background:var(--scrim)}
     </form>
     <ul class="list" id="block-list"></ul>
     <p class="ftr">You will never share a cab with anyone on this list, whoever posts first, and their rides won’t show in your feed. They are not told. If you’re already in a cab with them, you’re moved to another one for free.</p>
+    <p class="hdr">Notifications</p>
+    <ul class="list" id="note-prefs"></ul>
+    <ul class="list"><li><button class="row tint" id="note-perm" style="justify-content:center">Allow phone notifications</button></li></ul>
+    <p class="ftr" id="note-perm-text">While the app is open (or in a background tab), new notifications also pop up on your phone or computer.</p>
     <p class="hdr">Appearance</p>
     <div class="seg" role="group" aria-label="Appearance">
       <button type="button" data-theme-set="auto" aria-pressed="true">Automatic</button>
@@ -554,6 +587,17 @@ dialog::backdrop{background:var(--scrim)}
   <div class="sheet-in" id="ride-in"></div>
 </dialog>
 
+<dialog id="notes" aria-labelledby="notes-title">
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-in">
+    <div class="notes-head"><h2 id="notes-title">Notifications</h2>
+      <button type="button" class="cap" id="notes-all">Mark all read</button></div>
+    <ul class="list" id="notes-list"></ul>
+    <p class="feed-more" id="notes-more-wrap" hidden><button type="button" class="cap" id="notes-more">Show older</button></p>
+    <ul class="list"><li><button class="row tint" id="notes-close" style="justify-content:center">Done</button></li></ul>
+  </div>
+</dialog>
+
 <dialog id="sheet" aria-labelledby="sheet-name">
   <div class="grab" aria-hidden="true"></div>
   <div class="sheet-in">
@@ -591,7 +635,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const KEY = 'cabshare.session', THEME = 'cabshare.theme';
 let session = null, config = {}, places = [], mine = {trips: [], requests: [], past: []}, me = null;
 // the trip open on its own screen, from #trip/<key> so a reload keeps it
-let openKey = (/^#trip\/([tpr]\d+)$/.exec(location.hash) || [])[1] || null, cards = {};
+let openKey = (/^#trip\/([tpr]\d+)(?:\/\w+)?$/.exec(location.hash) || [])[1] || null, cards = {};
 let step = 1, tab = 'find';
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0,
@@ -691,7 +735,7 @@ function showTab(which){
   $('#tab-settings').setAttribute('aria-selected', which === 'settings');
   $('#nav-title').textContent = which === 'find' ? 'Find a ride' : which === 'settings' ? 'Settings'
     : openKey && cards[openKey] ? placeName(cards[openKey].x.destination) : 'My trips';
-  if (which === 'settings') loadBlocks();
+  if (which === 'settings'){ loadBlocks(); loadNotePrefs(); }
   if (which === 'find' && step === 0) loadFeed();      // never a stale list (e.g. after a block)
   updateChrome();
   window.scrollTo(0, 0);
@@ -1191,8 +1235,10 @@ function noticeRow(x){
 }
 /* My trips is a list of rows. Tapping one opens that trip on its own screen
    (#trip/<key>), with Back in the bar and the phone's back gesture. */
-function card(key, x, sub, pill, html){
-  cards[key] = {x, pill, html};       // html: markup built here, server text escaped
+function card(key, x, sub, pill, html, parts){
+  // html: markup built here, server text escaped; parts: the same, split
+  // into tabs (ride, chat) for a trip's own screen
+  cards[key] = {x, pill, html, parts};
   const flag = x.notice ? `<span class="pill warn">${svg('alert')}Update</span>` : pill;
   return `<li><button type="button" class="row sum" data-open="${key}">
       <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
@@ -1221,7 +1267,7 @@ async function checkIn(rid, btn){
   }, () => { say('Allow location to check in', 'bad'); btn.disabled = false; },
   {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
 }
-function fareBlock(x){
+function fareBlock(x, opts = {}){
   const f = x.fare;
   if (!f) return '';
   const km = f.source === 'maps' ? 'by road (OpenStreetMap)' : 'rough estimate: straight line × 1.3';
@@ -1234,12 +1280,13 @@ function fareBlock(x){
   const save = grouped ? f.you_save : f.total - each;
   const legs = grouped && (f.legs || []).length > 1;          // dropped on the way (T26)
   const forWhom = mine > 1 ? ` for ${plural(mine, 'person', 'people')}` : '';
-  return `<div class="hero">
+  const hero = opts.bare ? '' : `<div class="hero">
       <span class="big">₹${each}</span>
       <span class="s">${esc(grouped ? `your share of the ${v}${forWhom} · ${plural(f.riders, 'person', 'people')} in all`
                                     : `${mine > 1 ? 'for ' + plural(mine, 'person', 'people') : 'each'}, if the ${v} fills up`)}</span>
-    </div>
-    ${grouped && x.stops ? `<p class="hdr">Route</p>${routeList(x.stops, x.direction)}` : ''}
+    </div>`;
+  return `${hero}
+    ${grouped && x.stops && !opts.bare ? `<p class="hdr">Route</p>${routeList(x.stops, x.direction)}` : ''}
     <p class="hdr">Fare estimate</p>
     <ul class="list">
       <li><div class="row ico"><span class="glyph">${svg('pin')}</span><span class="grow"><span class="t">Distance</span>
@@ -1320,7 +1367,15 @@ function tripCard(t){
     </ul>
     <p class="hdr">Riders</p>
     <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
-    <ul class="list">${checkinRow(t)}${cancelRow(t)}</ul>${threadBlock(t)}`);
+    <ul class="list">${checkinRow(t)}${cancelRow(t)}</ul>${threadBlock(t)}`,
+    {ride: `${noticeRow(t) ? `<ul class="list">${noticeRow(t)}</ul>` : ''}
+      ${t.stops ? `<p class="hdr">Route</p>${routeList(t.stops, t.direction)}` : ''}
+      <p class="hdr">Riders · ${esc(seats)}</p>
+      <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
+      <p class="ftr">${esc(plural(t.suitcases, 'suitcase') + ', ' + plural(t.handbags, 'handbag') + ' in the ' + vehicleName(t.vehicle).toLowerCase())}</p>
+      ${t.checkin && !t.checkin.open && !t.checkin.done ? `<ul class="list">${checkinRow(t)}</ul>` : ''}
+      <ul class="list">${cancelRow(t)}</ul>`,
+     chat: threadBlock(t)});
 }
 /* a request nobody has matched yet: the times it offers */
 function requestCard(q){
@@ -1352,7 +1407,12 @@ function pastCard(t){
     : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
   return card('p' + t.trip, t, esc(fmt(t.departure) + ' · ' + vehicleName(t.vehicle) + ' · ' + plural(t.people, 'person', 'people')), pill,
     `<ul class="list trip past" data-trip="${t.trip}">
-      ${t.riders.map(r => riderRow(t, r)).join('')}${checkinRow(t)}${yours}</ul>${note}${threadBlock(t)}`);
+      ${t.riders.map(r => riderRow(t, r)).join('')}${checkinRow(t)}${yours}</ul>${note}${threadBlock(t)}`,
+    {ride: `${t.stops ? `<p class="hdr">Route</p>${routeList(t.stops, t.direction)}` : ''}
+      <p class="hdr">Riders</p>
+      <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}</ul>
+      ${t.settled || t.rode ? `<ul class="list">${yours}</ul>` : ''}${note}`,
+     chat: threadBlock(t)});
 }
 const drafts = {};
 /* a chat shows its latest page of messages (T27); "Load older messages"
@@ -1474,6 +1534,12 @@ function renderTrips(){
 }
 /* one trip on its own screen */
 function renderDetail(){
+  // a trip that has just left moves to Past rides: follow it there
+  if (openKey && !cards[openKey] && /^t\d+$/.test(openKey) && cards['p' + openKey.slice(1)]){
+    const to = 'p' + openKey.slice(1);
+    tripTab[to] = tripTab[openKey]; openKey = to;
+    try { history.replaceState({trip: to}, '', '#trip/' + to); } catch (_) {}
+  }
   const c = openKey && cards[openKey];
   if (openKey && !c && mine.loaded) openKey = null;      // cancelled or gone
   $('#trip-detail').hidden = !c;
@@ -1483,17 +1549,67 @@ function renderDetail(){
   updateChrome();
   if (!c) return;
   const x = c.x, when = x.departure || (x.slots && x.slots[0]);
-  $('#trip-detail').innerHTML = `<header class="dhead">
-      <h1 class="large">${esc(placeName(x.destination))}</h1>
-      <p class="sub">${esc(dirName(x.direction))}${when ? ' · ' + esc(fmt(when)) : ''}</p>${c.pill}
-    </header>
-    ${fareBlock(x)}
-    <p class="hdr">${x.trip ? 'Your trip' : 'Your request'}</p>
-    ${c.html}`;
+  if (!c.parts){                     // a request still waiting: one short page
+    $('#trip-detail').innerHTML = `<header class="dhead">
+        <h1 class="large">${esc(placeName(x.destination))}</h1>
+        <p class="sub">${esc(dirName(x.direction))}${when ? ' · ' + esc(fmt(when)) : ''}</p>${c.pill}
+      </header>
+      ${fareBlock(x)}
+      <p class="hdr">Your request</p>
+      ${c.html}`;
+    return;
+  }
+  // a trip: one summary card with the one thing to do now, then tabs
+  const t = tripTab[openKey] || 'ride';
+  const unread = chatUnread(x.trip);
+  const share = x.fare ? x.fare.your_share : null;
+  $('#trip-detail').innerHTML = `<section class="tsum">
+      <div class="tsum-top">
+        <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
+          <span class="s">${esc(dirName(x.direction))} · ${esc(fmt(when))}${when > Date.now()/1000 ? ' · ' + esc(inTime(when)) : ''}</span></span>
+        ${c.pill}
+      </div>
+      <div class="tsum-mid">
+        ${share !== null ? `<span class="tsum-share"><b>₹${share}</b><small>your share</small></span>` : ''}
+        <span class="tsum-meta">${esc(vehicleName(x.vehicle))} · ${esc(plural(x.people || (x.riders || []).length, 'person', 'people'))}</span>
+      </div>
+      ${t === 'chat' && !(x.checkin && x.checkin.open && !x.checkin.done) && !x.departed ? '' : primaryAction(x)}
+    </section>
+    <div class="seg ttabs" role="tablist" aria-label="Trip">
+      <button type="button" role="tab" data-ttab="ride" aria-pressed="${t === 'ride'}">Ride</button>
+      <button type="button" role="tab" data-ttab="chat" aria-pressed="${t === 'chat'}">Chat${unread ? ` <span class="tbadge">${unread}</span>` : ''}</button>
+      <button type="button" role="tab" data-ttab="fare" aria-pressed="${t === 'fare'}">Fare</button>
+    </div>
+    <div class="tpane">${t === 'chat' ? c.parts.chat : t === 'fare' ? fareBlock(x, {bare: true}) : c.parts.ride}</div>`;
+  $$('[data-ttab]').forEach(b => b.addEventListener('click', () => showTripTab(b.dataset.ttab)));
+  $$('[data-go-chat]').forEach(b => b.addEventListener('click', () => showTripTab('chat')));
+  if (t === 'chat') readChat(x.trip);
 }
-function openTrip(key){
+/* the one thing to do now, as a big button: check in at the pickup, say
+   you rode, or talk to your group */
+function primaryAction(x){
+  const big = (attrs, icon, label) => `<button type="button" class="tsum-act" ${attrs}>${svg(icon)} ${label}</button>`;
+  if (x.checkin && x.checkin.open && !x.checkin.done) return big(`data-checkin="${x.request}"`, 'pin', 'I’m at the pickup · check in');
+  if (x.departed && !x.settled && !x.rode && !(x.checkin && x.checkin.done))
+    return big(`data-rode="${x.request}"`, 'check', 'I took this ride');
+  if (x.departed) return '';
+  const n = chatUnread(x.trip);
+  return big('data-go-chat', 'users', n ? `Message your group · ${n} new` : 'Message your group');
+}
+const tripTab = {};
+function showTripTab(name){
+  if (!openKey) return;
+  tripTab[openKey] = name;
+  try { history.replaceState(history.state, '', `#trip/${openKey}${name === 'ride' ? '' : '/' + name}`); } catch (_) {}
+  renderTrips();
+}
+function openTrip(key, tabName){
+  // a trip that has left is listed as past: follow it there
+  if (!cards[key] && /^t\d+$/.test(key) && cards['p' + key.slice(1)]) key = 'p' + key.slice(1);
   openKey = key;
-  try { history.pushState({trip: key}, '', '#trip/' + key); } catch (_) {}
+  if (tabName) tripTab[key] = tabName;
+  const tabPart = tripTab[key] && tripTab[key] !== 'ride' ? '/' + tripTab[key] : '';
+  try { history.pushState({trip: key}, '', '#trip/' + key + tabPart); } catch (_) {}
   renderTrips();
   window.scrollTo(0, 0);
 }
@@ -1505,8 +1621,9 @@ function closeTrip(){
   window.scrollTo(0, 0);
 }
 addEventListener('popstate', () => {
-  const m = /^#trip\/([tpr]\d+)$/.exec(location.hash);
+  const m = /^#trip\/([tpr]\d+)(?:\/(\w+))?$/.exec(location.hash);
   openKey = m ? m[1] : null;
+  if (m && m[2]) tripTab[m[1]] = m[2];
   if (openKey && tab !== 'trips') showTab('trips');
   renderTrips();
 });
@@ -1518,6 +1635,109 @@ setInterval(() => {
 async function act(id, what, done){
   try { await call('POST', `/requests/${id}/${what}`, {}); say(done, 'good'); await refresh(); }
   catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+
+/* ---- notifications (T29) ------------------------------------------------------ */
+const notes = {list: [], unread: 0, older: null, seen: 0, first: true};
+const NOTE_ICON = {group: 'users', messages: 'users', checkins: 'pin', reminders: 'clock', score: 'check'};
+function chatUnread(trip){
+  return notes.list.filter(n => !n.read && n.kind === 'message' && n.trip === trip).length;
+}
+async function loadNotes(older = false){
+  if (!session) return;
+  try{
+    const out = await call('GET', '/notifications?limit=30' + (older && notes.older ? `&before=${notes.older}` : ''));
+    if (older){ notes.list = notes.list.concat(out.notifications); }
+    else {
+      const fresh = out.notifications.filter(n => !n.read && n.id > notes.seen);
+      if (!notes.first) popUp(fresh);
+      notes.list = out.notifications.concat(notes.list.filter(n => n.id < (out.notifications.at(-1) || {id: 0}).id));
+      notes.seen = Math.max(notes.seen, ...out.notifications.map(n => n.id), 0);
+      notes.first = false;
+    }
+    notes.unread = out.unread; notes.older = older ? out.older : (notes.older || out.older);
+  }catch (e){ return; }
+  renderBell();
+  if ($('#notes').open) renderNotes();
+}
+function renderBell(){
+  $('#bell').hidden = !session;
+  $('#bell-n').hidden = !notes.unread;
+  $('#bell-n').textContent = notes.unread > 99 ? '99+' : notes.unread;
+}
+function ago(t){
+  const m = Math.round((Date.now()/1000 - t) / 60);
+  return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : fmt(t);
+}
+function renderNotes(){
+  $('#notes-list').innerHTML = notes.list.length ? notes.list.map(n => `<li><button type="button" class="row ico note${n.read ? '' : ' unread'}" data-note="${n.id}">
+      <span class="glyph">${svg(NOTE_ICON[n.category] || 'alert')}</span>
+      <span class="grow"><span class="t">${esc(n.title)}</span><span class="s">${esc(n.body)}</span></span>
+      <span class="end">${esc(ago(n.at))}</span></button></li>`).join('')
+    : `<li><div class="row"><span class="grow s">Nothing yet. You’ll see your rides, messages and reminders here.</span></div></li>`;
+  $('#notes-more-wrap').hidden = !notes.older;
+  $$('[data-note]').forEach(b => b.addEventListener('click', () => openNote(+b.dataset.note)));
+}
+async function openNote(id){
+  const n = notes.list.find(x => x.id === id);
+  if (!n) return;
+  if (!n.read){
+    n.read = true; notes.unread = Math.max(0, notes.unread - 1); renderBell();
+    call('POST', '/notifications/read', {ids: [id]}).catch(() => {});
+  }
+  $('#notes').close();
+  showTab('trips');
+  if (n.trip) openTrip('t' + n.trip, n.kind === 'message' ? 'chat' : 'ride');
+  else if (n.request) openTrip('r' + n.request);
+}
+function readChat(trip){
+  const ids = notes.list.filter(n => !n.read && n.kind === 'message' && n.trip === trip).map(n => n.id);
+  if (!ids.length) return;
+  ids.forEach(i => { notes.list.find(n => n.id === i).read = true; });
+  notes.unread = Math.max(0, notes.unread - ids.length); renderBell();
+  call('POST', '/notifications/read', {ids}).catch(() => {});
+}
+/* new ones while the app is open: a phone/computer notification if allowed,
+   otherwise a short note on screen (never for the chat you are reading) */
+function popUp(fresh){
+  fresh = fresh.filter(n => !(n.kind === 'message' && tab === 'trips' && openKey === 't' + n.trip
+                              && tripTab[openKey] === 'chat' && !document.hidden));
+  if (!fresh.length) return;
+  const sys = 'Notification' in window && Notification.permission === 'granted';
+  if (sys){
+    fresh.slice(0, 3).forEach(n => {
+      try{
+        const pop = new Notification(n.title, {body: n.body, tag: 'cabshare-' + n.id});
+        pop.onclick = () => { window.focus(); openNote(n.id); pop.close(); };
+      }catch (_){ }
+    });
+  }
+  if (!document.hidden) say(fresh.length === 1 ? fresh[0].title : `${fresh.length} new notifications`, 'good');
+}
+async function loadNotePrefs(){
+  try{
+    const prefs = (await call('GET', '/notifications/settings')).settings;
+    const label = {group: ['Ride updates', 'Grouped, someone joined or left, changes'],
+      messages: ['Messages', 'New messages in your group chat'],
+      checkins: ['Check-ins', 'When a co-rider is at the pickup'],
+      reminders: ['Reminders', 'Leaving soon, names are in, check in, confirm your ride'],
+      score: ['Credibility', 'When a ride settles and your score changes']};
+    $('#note-prefs').innerHTML = Object.keys(label).map(k => `<li><label class="row switch">
+        <span class="grow"><span class="t">${label[k][0]}</span><span class="s">${label[k][1]}</span></span>
+        <input type="checkbox" role="switch" data-pref="${k}" ${prefs[k] ? 'checked' : ''}></label></li>`).join('');
+    $$('[data-pref]').forEach(i => i.addEventListener('change', async () => {
+      try { await call('POST', '/notifications/settings', {[i.dataset.pref]: i.checked}); }
+      catch (e){ i.checked = !i.checked; if (e.message !== 'signed out') say(e.message, 'bad'); }
+    }));
+  }catch (_){ }
+  renderPerm();
+}
+function renderPerm(){
+  const btn = $('#note-perm'), text = $('#note-perm-text');
+  if (!('Notification' in window)){ btn.hidden = true; text.textContent = 'This browser can’t show phone notifications; everything is in the bell.'; return; }
+  btn.hidden = Notification.permission !== 'default';
+  if (Notification.permission === 'granted') text.textContent = 'Phone notifications are on while the app is open or in a background tab. Everything is also in the bell.';
+  if (Notification.permission === 'denied') text.textContent = 'Phone notifications are blocked in your browser settings. Everything is still in the bell.';
 }
 
 /* ---- settings: never ride with (T25) ---------------------------------------- */
@@ -1670,12 +1890,28 @@ async function refresh(){
     if (openKey && tab !== 'trips') showTab('trips');   // reloaded on a trip
     renderTrips();
     if (tab === 'find' && step === 0) loadFeed();       // your own trips drop out of it
+    loadNotes();
   }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 
 /* ---- wiring ---------------------------------------------------------------- */
 $('#tab-find').addEventListener('click', () => showTab('find'));
 $('#tab-settings').addEventListener('click', () => showTab('settings'));
+$('#bell').addEventListener('click', () => { renderNotes(); $('#notes').showModal(); loadNotes(); });
+$('#notes-close').addEventListener('click', () => $('#notes').close());
+$('#notes').addEventListener('click', (e) => { if (e.target === $('#notes')) $('#notes').close(); });
+$('#notes-more').addEventListener('click', () => loadNotes(true));
+$('#notes-all').addEventListener('click', async () => {
+  notes.list.forEach(n => { n.read = true; }); notes.unread = 0; renderBell(); renderNotes();
+  try { await call('POST', '/notifications/read', {all: true}); } catch (_) {}
+});
+$('#note-perm').addEventListener('click', async () => {
+  try { await Notification.requestPermission(); } catch (_) {}
+  renderPerm();
+});
+// new notifications every 20 seconds, and as soon as the app comes back
+setInterval(() => { if (session) loadNotes(); }, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && session) loadNotes(); });
 $('#block-form').addEventListener('submit', addBlock);
 $('#open-account').addEventListener('click', () => $('#sheet').showModal());
 $('#settings-signout').addEventListener('click', signOut);

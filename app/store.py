@@ -128,6 +128,7 @@ class Store:
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
+        self.db.add_column_if_missing("reports", "created", real_type(self.db))
         # T5 in the database itself: one seat per student per cab, whatever
         # the code above does (Trip.refusal is the rule; this is the backstop)
         self.db.add_index("one_seat_per_student", "requests",
@@ -935,23 +936,25 @@ class Store:
             raise Error("they checked in at the pickup point")
         with self.lock:
             self.db.execute(
-                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused) "
-                "VALUES(?,?,?)" if self.db.engine == "sqlite" else
-                "INSERT INTO reports(cab_id,reporter,accused) VALUES(?,?,?) "
-                "ON CONFLICT DO NOTHING",
-                (row["cab_id"], self._handle(email), handle))
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created) "
+                "VALUES(?,?,?,?)" if self.db.engine == "sqlite" else
+                "INSERT INTO reports(cab_id,reporter,accused,created) "
+                "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email), handle, self.clock()))
             self.db.commit()
         return "reported"
 
     def settle(self, cab_id):
-        """Apply the outcome of one ride, once, two hours after departure.
+        """Apply the outcome of one ride, once, two hours after departure (T17).
 
-        A member loses points only when both are true: they never confirmed the
-        ride, and at least one other member reported them. Requiring both means
-        a lone accusation cannot cost anyone anything, and someone who simply
-        forgot to confirm is not punished for forgetfulness alone.
-
-        Everyone who did confirm, and was not reported, earns a little back.
+        A member loses points when they did not check in by GPS (T18) and
+        enough co-riders reported them: two different reporters, or the one
+        other rider in a cab of two. Tapping "I took this ride" no longer
+        cancels reports - it cost nothing to tap, so a no-show who always
+        tapped it could never lose points. Each reporter's reports count at
+        most `REPORT_CAP` times in `REPORT_WINDOW`, so one student cannot
+        drag down everyone they ride with. A member who confirmed or checked
+        in, and was not penalised, earns `RODE_REWARD`.
         """
         # One transaction for the check and every write. The server is
         # threaded and every read of /requests settles due rides, so two
@@ -962,17 +965,23 @@ class Store:
                 return "already settled"
             if self.clock() < cab["departure"] + self.SETTLE_AFTER:
                 raise Error("too early to settle this ride")
-            accused = {r["accused"] for r in self.db.query(
-                "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
-            for rid_, email in self._member_rows(cab_id):
+            members = self._member_rows(cab_id)
+            need = min(credibility.REPORTS_NEEDED, len(members) - 1)
+            reporters = {}                    # accused -> reporters that count
+            for r in self.db.query(
+                    "SELECT reporter, accused, created FROM reports "
+                    "WHERE cab_id=?", (cab_id,)):
+                if self._report_counts(r["reporter"], r["created"]):
+                    reporters.setdefault(r["accused"], set()).add(r["reporter"])
+            for rid_, email in members:
                 row = self._row(rid_)
                 handle = self._handle(email)
                 score = self.score(email)
-                if row["checked_in"]:
-                    accused.discard(handle)    # GPS beats a report (T18)
-                if not row["rode"] and handle in accused:
+                penalised = (not row["checked_in"] and need > 0
+                             and len(reporters.get(handle, ())) >= need)
+                if penalised:
                     new, why = credibility.after_no_show(score), "no_show"
-                elif row["rode"] and handle not in accused:
+                elif row["rode"] or row["checked_in"]:
                     new, why = credibility.after_rode(score), "rode"
                 else:
                     continue
@@ -1079,6 +1088,17 @@ class Store:
             for cab in set(placed.values()):
                 self._reroute(cab)
             return 1
+
+    def _report_counts(self, reporter, created):
+        """A report counts unless its reporter already made `REPORT_CAP`
+        reports in the `REPORT_WINDOW` before it (T17)."""
+        if created is None:                       # made before reports had times
+            return True
+        earlier = self.db.one(
+            "SELECT COUNT(*) AS n FROM reports WHERE reporter=? AND created<? "
+            "AND created>=?", (reporter, created,
+                               created - credibility.REPORT_WINDOW))["n"]
+        return earlier < credibility.REPORT_CAP
 
     def settle_due(self):
         """Settle every ride whose two-hour window has passed."""

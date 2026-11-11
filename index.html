@@ -1257,7 +1257,7 @@ function pastCard(t){
     : `<li><button class="row tint" data-rode="${t.request}" style="justify-content:center">I took this ride</button></li>`;
   // the numbers come from the server's rule (app/credibility.py), never typed here
   const rule = (me && me.credibility && me.credibility.rule) || null;
-  const note = t.settled || !rule ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} only if you didn’t confirm and someone reported you.</p>`;
+  const note = t.settled || !rule ? '' : `<p class="ftr">Settled 2 hours after departure. Confirming or checking in earns ${esc(signed(rule.rode))}. You lose ${esc(Math.abs(rule.no_show))} if you didn’t check in and co-riders reported you (two of them in a cab of three or more). Only a GPS check-in protects you from a report.</p>`;
   const pill = t.settled ? `<span class="pill info">Settled</span>`
     : t.rode ? `<span class="pill good">${svg('check')}Rode</span>` : `<span class="pill warn">Confirm</span>`;
   return card('p' + t.trip, t, esc(fmt(t.departure) + ' · ' + vehicleName(t.vehicle) + ' · ' + plural(t.people, 'person', 'people')), pill,
@@ -1300,7 +1300,16 @@ function renderTrips(){
   // notices (group changed, back to waiting) show on the list too, so
   // nobody has to open a trip to learn that it changed
   const changed = [...mine.trips, ...mine.requests].filter(x => x.notice && NOTICE[x.notice]);
-  const updates = changed.length ? `<h2 class="sect">Updates</h2><ul class="list">${changed.map(x =>
+  // after a ride: remind until it settles, so honest riders are not caught
+  // out by forgetting to tap anything (T17)
+  const unconfirmed = mine.past.filter(t => t.trip && !t.settled && !t.rode
+                                         && !(t.checkin && t.checkin.done));
+  const remind = unconfirmed.map(t => `<li><div class="row notice ico" role="status">
+      <span class="glyph warnglyph">${svg('alert')}</span>
+      <span class="grow"><span class="t">Did you take your ride to ${esc(placeName(t.destination))}?</span>
+        <span class="s">Tap “I took this ride” or check in before ${esc(timeOf(t.departure + 7200))}. If you don’t and a co-rider reports you, you lose points.</span></span></div></li>
+      <li><button type="button" class="row tint" data-rode="${t.request}" style="justify-content:center">I took this ride</button></li>`).join('');
+  const updates = (changed.length || remind) ? `<h2 class="sect">Updates</h2><ul class="list">${remind}${changed.map(x =>
       noticeRow(x) + `<li><button type="button" class="row tint" data-open="${x.trip ? 't' + x.trip : 'r' + x.request}"
         style="justify-content:center">View ${esc(placeName(x.destination))} trip</button></li>`).join('')}</ul>` : '';
   $('#trip-list').innerHTML = live || mine.past.length
@@ -1442,7 +1451,7 @@ const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n
 const WHY = {
   rode:           ['You took a ride',                     'Confirmed with “I took this ride”'],
   late_cancel:    ['Cancelled late',                      'Between 2 hours and 15 minutes before'],
-  no_show:        ['Reported as not turning up',          'You didn’t confirm, and a co-rider reported you'],
+  no_show:        ['Reported as not turning up',          'You didn’t check in, and co-riders reported you'],
   cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
   cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free'],
   fading:         ['Old mistakes fading',                 'Below the starting score, half the gap comes back every month']

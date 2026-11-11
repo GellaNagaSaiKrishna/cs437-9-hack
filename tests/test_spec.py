@@ -1395,15 +1395,26 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         self.settled(s, a)
         self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
-    def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
-        """A report alone must not cost anyone anything - otherwise one rider
-        could take 25 points off another on their word."""
+    def test_a_lone_report_against_someone_who_checked_in_does_nothing(self):
+        """T17 amended: tapping "I took this ride" cost nothing, so it no
+        longer cancels a report; a GPS check-in still does (T18)."""
+        from app import checkin
+        s, a, b = self.grouped()
+        at(s, SLOT, 5)
+        s.check_in(B, b, *checkin.campus_point())
+        self.after_departure(s)
+        with self.assertRaises(Error):        # a checked-in rider cannot be reported
+            s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START + credibility.RODE_REWARD)
+
+    def test_tapping_confirm_no_longer_cancels_a_report(self):
         s, a, b = self.grouped()
         self.after_departure(s)
-        s.confirm_ride(B, b)
+        s.confirm_ride(B, b)                  # B taps it, but never came
         s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_forgetting_to_confirm_is_not_punished_on_its_own(self):
         s, a, _ = self.grouped()
@@ -1527,10 +1538,11 @@ class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
         self.assertIn("mine.trips.length + mine.requests.length", page)
 
 
-class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
-    """T17 as amended: riding earns 10 back and a reported no-show costs 20.
-    +2 was too small to notice and made recovering from a late cancel take
-    five rides; with +10 one good ride undoes one late cancel."""
+class T17_ARideEarns5ANoShowCosts20(unittest.TestCase):
+    """T17 as amended twice: a ride earns 5 back (it was 2, then 10) and a
+    reported no-show costs 20. With +10 nearly everyone above a chronic
+    no-show sat at 100 and the score could not tell reliable riders from
+    cheaters; +5 leaves room, and two good rides undo one late cancel."""
 
     def settle(self, s, a_rode, report_b):
         a, b = post(s, A), post(s, B)
@@ -1543,34 +1555,35 @@ class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
         s.my_requests(A)
 
     def test_the_numbers(self):
-        self.assertEqual(credibility.RODE_REWARD, 10)
+        self.assertEqual(credibility.RODE_REWARD, 5)
         self.assertEqual(credibility.NO_SHOW_PENALTY, -20)
 
-    def test_a_confirmed_ride_earns_10(self):
+    def test_a_confirmed_ride_earns_5(self):
         s = fresh(A, B)
         set_score(s, A, 60)
         self.settle(s, a_rode=True, report_b=False)
-        self.assertEqual(s.score(A), 70)
+        self.assertEqual(s.score(A), 65)
 
     def test_a_reported_no_show_costs_20(self):
         s = fresh(A, B)
         self.settle(s, a_rode=True, report_b=True)
         self.assertEqual(s.score(B), credibility.START - 20)
 
-    def test_one_ride_undoes_one_late_cancel(self):
+    def test_two_rides_undo_one_late_cancel(self):
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         at(s, SLOT, 60)
-        s.cancel(A, a)                                  # 100 -> 90
+        s.cancel(A, a)                                  # 70 -> 60
         s.cancel(B, b)
-        s.box["t"] = NOW + 24 * HOUR
-        slot = SLOT + 24 * HOUR
-        a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
-        s.box["t"] = slot + MIN
-        s.confirm_ride(A, a)
-        s.box["t"] = slot + 3 * HOUR
-        s.my_requests(A)
-        self.assertEqual(s.score(A), credibility.START)  # 90 -> 100
+        for day in (1, 2):
+            s.box["t"] = NOW + day * 24 * HOUR
+            slot = SLOT + day * 24 * HOUR
+            a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+            s.box["t"] = slot + MIN
+            s.confirm_ride(A, a)
+            s.box["t"] = slot + 3 * HOUR
+            s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.START)  # 60 -> 65 -> 70
 
 
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
@@ -3466,6 +3479,58 @@ class Hard_RandomUseKeepsEveryRule(unittest.TestCase):
 
     def test_seed_5(self):
         self.run_seed(5)
+
+
+
+class T17_EnoughReportsAndAFairCap(unittest.TestCase):
+    """T17 amended: in a cab of three or more, one report is not enough; a
+    reporter's fourth report in 30 days does not count; the page reminds a
+    rider who has not confirmed."""
+
+    def ride(self, s, riders, slot):
+        ids = [post(s, e, slots=(slot,)) for e in riders]
+        s.box["t"] = slot + MIN
+        return ids
+
+    def settle(self, s, slot):
+        s.box["t"] = slot + 3 * HOUR
+        s.settle_due()
+
+    def test_in_a_cab_of_three_one_report_is_not_enough_and_two_are(self):
+        s = fresh(A, B, C)
+        a, b, c = self.ride(s, (A, B, C), SLOT)
+        s.report_no_show(A, a, s._handle(C))
+        self.settle(s, SLOT)
+        self.assertEqual(s.score(C), credibility.START)
+        s2 = fresh(A, B, C)
+        a, b, c = self.ride(s2, (A, B, C), SLOT)
+        s2.report_no_show(A, a, s2._handle(C))
+        s2.report_no_show(B, b, s2._handle(C))
+        self.settle(s2, SLOT)
+        self.assertEqual(s2.score(C), credibility.START + credibility.NO_SHOW_PENALTY)
+
+    def test_a_reporters_fourth_report_in_thirty_days_does_not_count(self):
+        s = fresh(A, B, C, D, E)
+        victims = [B, C, D, E]
+        for day, v in enumerate(victims):
+            slot = SLOT + day * 24 * HOUR
+            s.box["t"] = slot - 6 * HOUR
+            a, x = self.ride(s, (A, v), slot)
+            s.report_no_show(A, a, s._handle(v))
+            self.settle(s, slot)
+        # the first three lost 20 (a point may have faded back since); the
+        # fourth report did not count
+        for v in victims[:3]:
+            self.assertLessEqual(s.score(v), credibility.START + credibility.NO_SHOW_PENALTY + 2)
+        self.assertEqual(s.score(victims[3]), credibility.START)
+
+    def test_the_page_reminds_an_unconfirmed_rider(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("Did you take your ride to", page)
+        s = fresh(A, B)
+        a, b = self.ride(s, (A, B), SLOT)
+        ride = s.my_trips(A)["past"][0]
+        self.assertTrue(ride["departed"] and not ride["rode"] and not ride["settled"])
 
 
 if __name__ == "__main__":

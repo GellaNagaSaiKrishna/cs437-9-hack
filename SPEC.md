@@ -249,15 +249,25 @@ read or post, and a rider still waiting has no thread.
 ### T17 — Not turning up costs credibility, and riding earns it back
 After the cab has left, each member may confirm they took the ride, and may
 report a co-rider, by relay handle, as not having turned up. Two hours after
-departure the ride is settled once. A member loses 20 points only if they both
-never confirmed and were reported by at least one other member; a member who
-confirmed and was reported by nobody gains 10 back. A ride is never settled
+departure the ride is settled once. *Amended after the credibility simulation
+(`docs/credibility-simulation.md`):* a member loses 20 points when they did
+not check in by GPS (T18) and enough co-riders reported them - two different
+reporters, or the one other rider in a cab of two. Tapping "I took this ride"
+no longer cancels reports: it cost nothing, so a no-show who always tapped it
+never lost points. Each reporter's reports count at most 3 times in 30 days. A
+member who confirmed or checked in, and was not penalised, gains 5 (was 10:
+with 10 nearly everyone sat at 100). Until a departed ride settles, My trips
+reminds a member who has not confirmed or checked in. A ride is never settled
 twice, and nothing can be confirmed or reported before the cab leaves.
 - *Test:* confirming or reporting before departure is refused; reporting
   yourself or a handle outside your cab is refused; settling before the two
   hours is refused; after it, a member who neither confirmed nor was reported
-  is unchanged, one who was reported but never confirmed drops 20, one who
-  confirmed and was not reported gains 10, and settling again changes nothing.
+  is unchanged; in a cab of two, one report against a member who did not check
+  in costs 20 even if they tapped confirm; in a cab of three, one report is not
+  enough and two are; a checked-in member is never penalised; a member who
+  confirmed and was not penalised gains 5; a reporter's fourth report in 30
+  days does not count; settling again changes nothing; the page reminds an
+  unconfirmed rider.
 
 ### T18 — A rider checks in by GPS at the pickup point
 From 10 minutes before departure until 10 minutes after, a grouped rider can

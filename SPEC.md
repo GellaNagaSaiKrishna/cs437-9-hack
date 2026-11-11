@@ -54,11 +54,11 @@ one person's story. Still real user input rather than us guessing.
 | "Continue with Google", verified `@iitgn.ac.in` accounts only | Any other identity provider, open sign-up |
 | One end of every trip is IITGN — leaving campus or returning to it | Trips between two off-campus places |
 | A fixed list of known destinations | Free-form addresses |
-| Grouping only with the **same** destination, direction and slot | Shared routes with several drop points |
+| Grouping riders whose stops lie on **one route** from campus, same direction and slot, dropped in order (T26) | Detours: stops on diverging branches never share |
 | One or more departure slots per request | Free-form time windows |
 | Luggage declared as suitcases and handbags | Oversized or special cargo |
 | Credibility score that decides who rides together | Bans, suspensions, appeals |
-| No money at all — no fares, no payment | Fare estimates, payment, splitting |
+| Fare estimates and each rider's share, split leg by leg (T19, T26) | Payment of any kind (T13) |
 
 ---
 
@@ -122,14 +122,19 @@ count, is refused.
   2 handbags` → stored with those counts.
 
 ### T4 — A student may pick a time; never a person
-Requests are grouped only when they share the same destination, the same
-direction, and at least one common slot. A student may see which departure
-times to their destination already have someone going and still have room
+*Amended: it used to say requests are grouped only with the **same**
+destination. Riders going somewhere on the way to someone else's stop can
+now share that cab and get off (or on) in between, with no detour (T26), so
+"same destination" became "on one route".* Requests are grouped only when
+their stops lie on one route from campus (one is on the way to the other),
+in the same direction, with at least one common slot. A student may see
+which departure times to their stop already have someone going that way and
+still have room
 for their luggage, and choose one of those times; they never see who is going,
 never see another student's request, and never pick their co-passengers. The
 system still decides who sits in which cab.
-- *Test:* two compatible requests → grouped together. Different destination,
-  opposite direction, or no common slot → never grouped. There is no endpoint
+- *Test:* two compatible requests → grouped together. A destination on a
+  diverging branch, opposite direction, or no common slot → never grouped. There is no endpoint
   that lists other students' requests. The open-times list carries counts only
   — no name, handle or address — omits the student's own requests, omits full
   cabs, times within 15 minutes and times their luggage would not fit; posting
@@ -272,11 +277,13 @@ points for one, even if a report came first.
 Every stop has map coordinates. The road distance from campus comes from a
 maps service (OSRM); until it answers, or if it cannot be reached, a
 straight-line distance × 1.3 stands in, and the estimate says which it is. A
-cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. It is split
-among the riders so the shares add up to the fare exactly and differ by at
-most one rupee. A grouped rider sees the fare, their share and what they save
-against riding alone; a waiting rider sees the solo fare and the share in a
-full cab.
+cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. *Amended:
+it used to split every fare equally. Now that riders can be dropped on the
+way (T26), the fare is split leg by leg: see T26.* The shares add up to the
+fare exactly, and riders with the same stop differ by at most one rupee;
+when everyone goes to one stop this is the old equal split. A grouped rider
+sees the fare, their share and what they save against riding alone to their
+own stop; a waiting rider sees the solo fare and the share in a full cab.
 - *Test:* the split of 403 among 4 is 101, 101, 101, 100; shares always add up
   to the fare; a trip of two shows half the fare each and the saving; with no
   maps answer the source is `estimate`, and after a maps answer it is `maps`
@@ -284,8 +291,10 @@ full cab.
 
 ### T20 — One final regroup at the freeze, then fixed
 Until `REVEAL_BEFORE` (15 minutes) before a departure, groups are provisional
-(T7, T8). At that moment the system regroups everyone leaving for the same
-place in the same direction at that time, once: every rider in a cab at that
+(T7, T8). At that moment the system regroups everyone leaving in the same
+direction at that time, once (*amended: it used to regroup each place on its
+own; riders to stops on one route can now share (T26), so every stop at that
+time regroups together and no cab ever gets stops on diverging branches*): every rider in a cab at that
 time and every waiting rider who offered it. First it seats as many riders as
 it can, so nobody is left out because of their score while there is room;
 then, among those riders, similar scores ride together. A rider who would be
@@ -361,13 +370,58 @@ from the feed asks for luggage and party size and then joins that time.
   is listed as an auto; the feed carries no name, email or handle; joining a
   listed ride groups the student into it; the endpoint needs a session.
 
+### T26 — Riders going the same way share, dropped in order, paying per leg
+Every trip has campus at one end, and the known places form a route tree
+rooted at campus (`app/places.py`: each stop's parent is the stop before it).
+Two requests can share a vehicle only if one's stop is on the other's path
+from campus: zero detour, so stops on diverging branches (Kudasan and the
+airport part at Rakshashakti) never share. A group's stops all lie on one
+path, and the cab's final stop is the farthest of them; it moves out when a
+farther rider joins and back when that rider leaves. Leaving campus the cab
+drives campus → nearest stop → … → final stop, dropping riders in that order;
+coming back it picks up the farthest rider first and ends at campus, and
+each rider checks in at their own stop (T18). Placing, joining, refilling
+and the final regroup at the freeze (T20, which now regroups every stop at
+one time and direction together) all use the one seating rule
+(`Trip.refusal` with `matching.fits`), so no group ever breaks this.
+
+The fare is split **per leg**: each leg costs `FARE_PER_KM` × its road km,
+and the flag-down `FARE_BASE` belongs to the campus leg, which everyone
+rides. Each person aboard a leg pays an equal part of it, so a rider dropped
+early pays nothing for the legs after their stop. The exact parts are scaled
+to the whole-rupee fare and rounded by largest remainder, earlier seats first
+on a tie, so the shares add up to the fare exactly. The leg from campus uses
+the campus road distance (the one a rider alone pays for); a stop-to-stop leg
+uses the maps service's road distance between those two stops, cached like
+campus distances, or a straight-line × 1.3 estimate until it answers. It is
+not worked out as the difference of two campus distances, because the
+shortest road to the farther stop need not pass the nearer one and the
+difference can come out short or negative. Each rider sees the stops in
+order with their own marked, each leg with its people aboard and their part,
+their share, and their saving against riding alone to their stop. The front
+page and the open times list rides the student could join on the way, with
+the ride's stops and the student's share, and still never who (T9).
+- *Test:* on-path stops share in either order and diverging branches never
+  do, in the matcher and in `Trip.refusal`; three riders to Rakshashakti,
+  Kudasan and Sargasan ride in one cab whose final stop is Sargasan, and an
+  airport rider does not join; the stops come in drop order leaving campus
+  and in pick-up order coming back; the final stop moves out when a farther
+  rider joins and back when they cancel; per-leg shares add up to the fare,
+  an earlier stop pays less, a longer last leg costs the earlier riders
+  nothing, and one stop is the equal split; each rider's saving is against
+  their own solo fare; legs use cached road distances; the regroup at the
+  freeze never puts diverging stops in one cab; the feed lists a ride that
+  passes or can be extended to the student's stop but not one on another
+  branch, and joining it seats them; no name, address or handle appears;
+  coming back each rider checks in at their own stop.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the
   app once the reveal happens.
 - **Blinkit integration** — the same "group nearby people, split the
   delivery" idea applied to orders.
-- Multi-stop routes with shared distance, booking as a fixed group of friends, preference filters, a
+- Detours off one route, booking as a fixed group of friends, preference filters, a
   natural-language assistant for flexible timing, scooter rental.
 
 ---

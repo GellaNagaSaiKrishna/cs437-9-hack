@@ -2673,5 +2673,256 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertNotIn("asha", text)
 
 
+class T26_RidersOnTheWayShareOneRide(unittest.TestCase):
+    """T26: riders to stops on one route from campus share a vehicle, are
+    dropped (or picked up) in order along it, and split the fare leg by
+    leg. Stops on diverging branches never share."""
+
+    def test_on_the_way_shares_and_diverging_branches_never(self):
+        from app import places
+        # kudasan is on the way to sargasan, in either order of asking
+        self.assertTrue(places.can_share("kudasan", "sargasan"))
+        self.assertTrue(places.can_share("sargasan", "kudasan"))
+        self.assertTrue(places.one_route(
+            ["rakshashakti", "sargasan", "kudasan", "dholakuva_metro"]))
+        # the airport and kudasan part at rakshashakti: no detour allowed
+        for a, b in (("airport", "kudasan"), ("gift_city", "dholakuva_metro"),
+                     ("sabarmati", "sargasan"), ("maninagar", "airport")):
+            self.assertFalse(places.can_share(a, b), (a, b))
+            self.assertFalse(places.one_route([a, b]), (a, b))
+        self.assertFalse(places.one_route(["rakshashakti", "kudasan", "airport"]))
+        Req = matching.Req
+        on = [Req(1, "kudasan", "from_campus", [SLOT]),
+              Req(2, "sargasan", "from_campus", [SLOT])]
+        self.assertTrue(matching.fits(on))
+        self.assertFalse(matching.fits(
+            on + [Req(3, "airport", "from_campus", [SLOT])]))
+
+    def trip(self, *dests):
+        from app import models
+        members = [models.Request(id=i, email=e, destination=d,
+                                  direction="from_campus", slots=(SLOT,),
+                                  handbags=0, suitcases=0, state="grouped")
+                   for i, (e, d) in enumerate(zip((A, B, C), dests), 1)]
+        return models.Trip(id=1, destination=dests[-1],
+                           direction="from_campus", departure=SLOT,
+                           members=members)
+
+    def req(self, dest):
+        from app import models
+        return models.Request(id=9, email=D, destination=dest,
+                              direction="from_campus", slots=(SLOT,),
+                              handbags=0, suitcases=0, state="waiting")
+
+    def test_the_trip_is_still_the_one_seating_rule(self):
+        t = self.trip("kudasan", "sargasan")
+        for ok in ("dholakuva_metro", "rakshashakti", "kudasan",
+                   "sargasan", "gandhinagar_capital"):
+            self.assertIsNone(t.refusal(self.req(ok)), ok)
+        for no in ("airport", "gift_city", "sabarmati"):
+            self.assertIn("route", t.refusal(self.req(no)), no)
+        self.assertEqual(t.stops, ["kudasan", "sargasan"])
+
+    def three(self, direction="from_campus"):
+        s = fresh(A, B, C, D)
+        ids = {e: post(s, e, destination=d, direction=direction)
+               for e, d in ((A, "rakshashakti"), (B, "kudasan"),
+                            (C, "sargasan"))}
+        return s, ids
+
+    def test_three_stops_ride_together_and_the_cab_ends_at_the_farthest(self):
+        s, ids = self.three()
+        self.assertEqual(sorted(s.group_of(ids[A])), sorted(ids.values()))
+        cab = s._row(ids[A])["cab_id"]
+        self.assertEqual(s.trip(cab).destination, "sargasan")
+        d = post(s, D, destination="airport")       # another branch
+        self.assertIsNone(s.group_of(d))
+
+    def test_drop_order_out_and_pick_up_order_back(self):
+        for way, order in (("from_campus", ["rakshashakti", "kudasan", "sargasan"]),
+                           ("to_campus", ["sargasan", "kudasan", "rakshashakti"])):
+            s, ids = self.three(way)
+            card = s.my_trips(B)["trips"][0]
+            self.assertEqual([x["place"] for x in card["stops"]], order, way)
+            self.assertEqual([x["you"] for x in card["stops"]],
+                             [p == "kudasan" for p in order])
+            self.assertEqual(card["destination"], "kudasan")   # B's own stop
+            self.assertEqual(card["final"], "sargasan")
+            legs = card["fare"]["legs"]
+            first = legs[0]["from"] if way == "from_campus" else legs[-1]["to"]
+            self.assertEqual(first, "iitgn")
+            self.assertEqual(len(legs), 3)
+
+    def test_the_final_stop_follows_the_farthest_rider(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)                       # both to kudasan
+        cab = s._row(a)["cab_id"]
+        self.assertEqual(s.trip(cab).destination, "kudasan")
+        c = post(s, C, destination="gandhinagar_capital")   # farther on
+        self.assertEqual(s._row(c)["cab_id"], cab)
+        self.assertEqual(s.trip(cab).destination, "gandhinagar_capital")
+        s.cancel(C, c)                                      # and back again
+        self.assertEqual(s.trip(cab).destination, "kudasan")
+
+    def test_per_leg_split_adds_up_and_an_early_stop_pays_less(self):
+        from app import fares
+        fare, shares, legs = fares.by_legs([9.0, 3.0, 3.0],
+                                           [(0, 1), (1, 1), (2, 1)])
+        self.assertEqual(fare, fares.total(15.0))
+        self.assertEqual(sum(shares), fare)
+        self.assertLess(shares[0], shares[1])
+        self.assertLess(shares[1], shares[2])
+        self.assertEqual([n for _, n in legs], [3, 2, 1])
+        # a rider dropped early pays nothing for the legs after their stop
+        _, longer, _ = fares.by_legs([9.0, 3.0, 10.0],
+                                     [(0, 1), (1, 1), (2, 1)])
+        self.assertEqual(longer[:2], shares[:2])
+        # the flag-down is on the campus leg, shared by everyone aboard
+        self.assertEqual(round(legs[0][0]), round(fares.BASE + 9.0 * fares.PER_KM))
+        # one stop is the plain equal split, people counted (T19, T22)
+        for km, riders in ((10, [(0, 1)] * 3), (7.3, [(0, 2), (0, 1)])):
+            fare, shares, _ = fares.by_legs([km], riders)
+            each = fares.split(fare, sum(p for _, p in riders))
+            self.assertEqual(shares[0], sum(each[:riders[0][1]]))
+            self.assertEqual(sum(shares), fare)
+        with self.assertRaises(ValueError):
+            fares.by_legs([], [(0, 1)])
+
+    def test_each_rider_sees_their_share_and_saving_against_going_alone(self):
+        s, ids = self.three()
+        cards = {e: s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C)}
+        total = cards[A]["total"]
+        self.assertTrue(all(f["total"] == total for f in cards.values()))
+        self.assertEqual(sum(f["your_share"] for f in cards.values()), total)
+        self.assertLess(cards[A]["your_share"], cards[B]["your_share"])
+        self.assertLess(cards[B]["your_share"], cards[C]["your_share"])
+        for e, f in cards.items():
+            self.assertEqual(f["alone"], s.fare(f["stop"], 1)["total"])
+            self.assertEqual(f["you_save"], f["alone"] - f["your_share"])
+            self.assertGreater(f["you_save"], 0, e)
+        # A rides only the first leg and pays nothing beyond it
+        legs = cards[A]["legs"]
+        self.assertEqual([l["you"] for l in legs], [True, False, False])
+        self.assertEqual([l["people"] for l in legs], [3, 2, 1])
+        self.assertEqual(legs[1]["your_part"] + legs[2]["your_part"], 0)
+
+    def test_legs_use_road_distances_when_the_maps_service_has_them(self):
+        from app import places
+        s = fresh(A, B)
+        km, source = s.leg_km("kudasan", "sargasan")
+        self.assertEqual(source, "estimate")
+        self.assertGreater(km, 0)
+        self.assertEqual(s.leg_km("iitgn", "kudasan"), s.route_km("kudasan"))
+        self.assertEqual(s.warm_legs(lambda a, b: None),
+                         len(places.ancestor_pairs()))
+        self.assertEqual(s.warm_legs(lambda a, b: 3.3), 0)
+        self.assertEqual(s.leg_km("kudasan", "sargasan"), (3.3, "maps"))
+        self.assertEqual(count(s, "route_legs"), len(places.ancestor_pairs()))
+        self.assertNotIn(("kudasan", "airport"), places.ancestor_pairs())
+        s.warm_routes(lambda a, b: 8.0)
+        post(s, A, destination="kudasan")
+        post(s, B, destination="sargasan")
+        fare = s.my_trips(B)["trips"][0]["fare"]
+        self.assertEqual((fare["km"], fare["source"]), (11.3, "maps"))
+
+    def test_the_regroup_at_the_freeze_respects_routes(self):
+        from app import places
+        Req = matching.Req
+        rs = [Req(i, d, "from_campus", (SLOT,), score=sc, created=i)
+              for i, (d, sc) in enumerate((("kudasan", 100), ("airport", 95),
+                                           ("sargasan", 90), ("airport", 85),
+                                           ("dholakuva_metro", 80)))]
+        groups, alone = matching.regroup(rs)
+        self.assertEqual(alone, [])
+        for g in groups:
+            self.assertTrue(matching.on_one_route(g), g)
+        s = fresh(A, B, C, D)
+        for e, sc in ((A, 100), (B, 95), (C, 90), (D, 85)):
+            set_score(s, e, sc)
+        ids = {e: post(s, e, destination=d) for e, d in
+               ((A, "kudasan"), (B, "airport"), (C, "sargasan"), (D, "airport"))}
+        at(s, SLOT, 15)
+        s.regroup_due()
+        cabs = {}
+        for e, rid in ids.items():
+            self.assertEqual(s._row(rid)["state"], "grouped", e)
+            cabs.setdefault(s._row(rid)["cab_id"], []).append(
+                s._row(rid)["destination"])
+        self.assertEqual(sorted(sorted(v) for v in cabs.values()),
+                         [["airport", "airport"], ["kudasan", "sargasan"]])
+        for cab, stops in cabs.items():
+            self.assertEqual(s.trip(cab).destination, places.farthest(stops))
+
+    def test_the_feed_lists_rides_going_past_your_stop(self):
+        s = fresh(A, B, D)
+        b = post(s, B, destination="sargasan")
+        whole = s.browse(D, "from_campus")
+        self.assertEqual([(r["destination"], r["final"]) for r in whole],
+                         [("sargasan", "sargasan")])
+        mine = s.browse(D, "from_campus", to="kudasan")
+        self.assertEqual([(r["destination"], r["final"]) for r in mine],
+                         [("kudasan", "sargasan")])
+        self.assertEqual([(x["place"], x["you"]) for x in mine[0]["stops"]],
+                         [("kudasan", True), ("sargasan", False)])
+        self.assertLess(mine[0]["fare"]["your_share"],
+                        whole[0]["fare"]["your_share"])
+        # going on past the ride's last stop extends it
+        on = s.browse(D, "from_campus", to="gandhinagar_capital")
+        self.assertEqual([r["final"] for r in on], ["gandhinagar_capital"])
+        self.assertEqual(s.browse(D, "from_campus", to="airport"), [])
+        self.assertEqual([o["departure"] for o in
+                          s.open_slots(D, "kudasan", "from_campus")], [SLOT])
+        self.assertEqual(s.open_slots(D, "airport", "from_campus"), [])
+        with self.assertRaises(Error):
+            s.browse(D, to="mumbai")
+        d = s.join_time(D, "kudasan", "from_campus", SLOT)
+        self.assertEqual(sorted(s.group_of(d)), sorted([b, d]))
+        self.assertEqual(s.trip(s._row(d)["cab_id"]).destination, "sargasan")
+
+    def test_nothing_names_who_is_going(self):
+        s = fresh(B, C, D, E)
+        post(s, B, destination="kudasan")
+        post(s, C, destination="sargasan")
+        e = post(s, E, destination="kudasan", slots=(LATER,))
+        texts = [repr(s.browse(D)), repr(s.browse(D, to="kudasan")),
+                 repr(s.open_slots(D, "dholakuva_metro", "from_campus")),
+                 repr(s.my_trips(B)), repr(s.view(E, e))]
+        for text in texts:
+            for leak in ("@", "relay-", "bhav", "chit", "esha",
+                         s._handle(C), s._handle(B)):
+                self.assertNotIn(leak, text)
+
+    def test_coming_back_each_rider_checks_in_at_their_own_stop(self):
+        from app import places
+        s = fresh(A, B)
+        a = post(s, A, destination="kudasan", direction="to_campus")
+        b = post(s, B, destination="sargasan", direction="to_campus")
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        at(s, SLOT, 5)
+        with self.assertRaises(Error):
+            s.check_in(A, a, *places.coords("sargasan"))
+        self.assertEqual(s.check_in(A, a, *places.coords("kudasan")), "checked in")
+        self.assertEqual(s.check_in(B, b, *places.coords("sargasan")), "checked in")
+
+    def test_over_http(self):
+        s = fresh(A, B)
+        post(s, A, destination="sargasan")
+        app = live(self, s)
+        sb = app.sign_in(B)
+        code, text = app.call("GET", "/browse?direction=from_campus&to=kudasan",
+                              session=sb)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(json.loads(text)["rides"][0]["final"], "sargasan")
+        self.assertEqual(app.call("GET", "/browse?to=nowhere", session=sb)[0], 400)
+        self.assertEqual(app.call("GET", "/browse?to=kudasan")[0], 401)
+
+    def test_the_page_shows_the_stops_and_each_leg(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        for needle in ("function routeList", "here</span>", "function legRows",
+                       "your stop</span>", "&to=", "data-feed-to"):
+            self.assertIn(needle, page)
+
+
 if __name__ == "__main__":
     unittest.main()

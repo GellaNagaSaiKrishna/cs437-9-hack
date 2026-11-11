@@ -2801,5 +2801,37 @@ class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
                          {"blocked": []})
 
 
+
+class T1_TwoSignInsAtOnceBothSucceed(unittest.TestCase):
+    """CI on Postgres once failed with "duplicate key ... users_pkey" in
+    sign-in: it checked for the user, then inserted, so two connections
+    signing the same new student in at once could both insert."""
+
+    def test_a_second_store_signing_the_same_student_in(self):
+        s = fresh(A)
+        other = Store(s.db.url, clock=lambda: s.box["t"])   # another instance
+        for store in (s, other, s):
+            self.assertEqual(store.sign_in("t", lambda t: claims(A, name="Asha R")), A)
+        self.assertEqual(count(s, "users"), 1)
+        self.assertEqual(s.profile(A)["name"], "Asha R")
+
+    def test_concurrent_sign_ins_of_one_new_student(self):
+        s = fresh()
+        errors = []
+
+        def go():
+            try:
+                s.sign_in("t", lambda t: claims(B))
+            except Exception as e:          # noqa: BLE001 - recorded below
+                errors.append(e)
+        threads = [threading.Thread(target=go) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(count(s, "users"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

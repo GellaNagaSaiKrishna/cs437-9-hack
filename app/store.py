@@ -149,15 +149,17 @@ class Store:
         email = who["email"]
         name = who["name"] or email.split("@")[0]
         with self.lock:
-            if self.db.one("SELECT 1 FROM users WHERE email=?", (email,)):
-                self.db.execute("UPDATE users SET name=? WHERE email=?",
-                                (name, email))
-            else:
-                self.db.execute(
-                    "INSERT INTO users(email,name,phone,score,handle) "
-                    "VALUES(?,?,?,?,?)",
-                    (email, name, "0000000000", credibility.START,
-                     new_handle()))
+            # insert-if-missing in one statement: a check then an insert lets
+            # two sign-ins at once (two connections, two server instances)
+            # both find no row and the second insert fail
+            self.db.execute(
+                ("INSERT OR IGNORE INTO users(email,name,phone,score,handle) "
+                 "VALUES(?,?,?,?,?)") if self.db.engine == "sqlite" else
+                ("INSERT INTO users(email,name,phone,score,handle) "
+                 "VALUES(?,?,?,?,?) ON CONFLICT (email) DO NOTHING"),
+                (email, name, "0000000000", credibility.START, new_handle()))
+            self.db.execute("UPDATE users SET name=? WHERE email=?",
+                            (name, email))
             self.db.commit()
         return email
 

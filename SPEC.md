@@ -415,6 +415,26 @@ the ride's stops and the student's share, and still never who (T9).
   branch, and joining it seats them; no name, address or handle appears;
   coming back each rider checks in at their own stop.
 
+### T25 — Never: a student shares a cab with someone they blocked
+In Settings a student can block an IITGN email address (one that has not
+signed up yet too) and unblock it later. From then on the two never share a
+cab, whoever blocked whom: not when posting, joining a time, filling a freed
+seat, being displaced (T8) or in the final regroup (T20). Rides that include
+either of them do not appear in the other's feed or open times (T4, T24), so
+the feed never hints where a blocked person is. If the two already share a
+cab that is not yet fixed, the student who blocked is moved out and placed
+again, free; once fixed (T8) the group no longer changes. A student sees
+only the list they made, never who blocked them, and the blocked student is
+told nothing.
+- *Test:* after A blocks B, A and B posting the same time end up in
+  different cabs, in either order, and B blocking A works the same; a freed
+  seat is not refilled with a blocked student; the final regroup never
+  seats them together; a ride with B is not in A's feed or open times, and
+  joining it is refused; blocking someone already in your cab moves you
+  out for free; unblocking lets them ride together again; your own address,
+  a non-IITGN address and nonsense are refused; the list shows only your
+  own blocks; the endpoints need a session.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

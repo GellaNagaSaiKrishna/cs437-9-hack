@@ -28,12 +28,15 @@ class Req:
     """What the matcher needs to know about one request."""
     __slots__ = ("id", "destination", "direction", "slots",
                  "handbags", "suitcases", "score", "created",
-                 "party", "vehicle")
+                 "party", "vehicle", "email", "avoid")
 
     def __init__(self, id, destination, direction, slots, handbags=0,
-                 suitcases=0, score=100, created=0, party=1, vehicle="cab"):
+                 suitcases=0, score=100, created=0, party=1, vehicle="cab",
+                 email=None, avoid=frozenset()):
         self.party = party          # people on this request, poster included
         self.vehicle = vehicle
+        self.email = email
+        self.avoid = frozenset(avoid)   # emails never to share a cab with (T25)
         self.id = id
         self.destination = destination
         self.direction = direction
@@ -58,10 +61,25 @@ def on_one_route(reqs):
     return places.one_route(r.destination for r in reqs)
 
 
+def apart(reqs):
+    """True when two of these riders must never share a cab (T25): one has
+    blocked the other. Each rider's `avoid` holds both directions, so
+    checking every rider against the others' emails is enough."""
+    for r in reqs:
+        avoid = getattr(r, "avoid", None)
+        if avoid and any(getattr(o, "email", None) in avoid
+                         for o in reqs if o is not r):
+            return True
+    return False
+
+
 def fits(reqs):
     """Can these requests ride in one vehicle together? All must want the
-    same vehicle, its seats count people, not requests (T22), and every
-    stop must be on one route (T26)."""
+    same vehicle, its seats count people, not requests (T22), every stop
+    must be on one route (T26), and nobody rides with someone they blocked,
+    or who blocked them (T25)."""
+    if apart(reqs):
+        return False
     kinds = {r.vehicle for r in reqs}
     if len(kinds) > 1 or not on_one_route(reqs):
         return False

@@ -10,7 +10,6 @@ import json
 import mimetypes
 import os
 import pathlib
-import threading
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -140,6 +139,11 @@ def make_handler(store, verifier=None):
             return email
 
         def _route(self, method):
+            # On Azure App Service (which always sets WEBSITE_HOSTNAME) the
+            # app may be started without main(), so the first request starts
+            # the road-distance lookup instead. Once; never in tests.
+            if os.environ.get("WEBSITE_HOSTNAME"):
+                store.start_route_lookup()
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
                 if method == "GET" and parts in ([], ["index.html"]):
@@ -185,6 +189,18 @@ def make_handler(store, verifier=None):
                     way = qs.get("direction", [None])[0]
                     to = qs.get("to", [None])[0]          # T26: your stop
                     return 200, {"rides": store.browse(self._who(), way, to)}
+
+                if parts and parts[0] == "blocks" and len(parts) <= 2:
+                    # people this student never shares a cab with (T25)
+                    who = self._who()
+                    if method == "GET" and len(parts) == 1:
+                        return 200, {"blocked": store.blocked(who)}
+                    if method == "POST" and len(parts) == 1:
+                        store.block(who, self._body().get("email"))
+                        return 200, {"blocked": store.blocked(who)}
+                    if method == "POST" and parts == ["blocks", "remove"]:
+                        store.unblock(who, self._body().get("email"))
+                        return 200, {"blocked": store.blocked(who)}
 
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
@@ -351,11 +367,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
-    # and between stops on one route, for per-leg fares (T26), in turn so
-    # the public maps server is asked about once a second
-    threading.Thread(target=lambda: (store.keep_routes_warm(),
-                                     store.keep_legs_warm()),
-                     daemon=True).start()
+    store.start_route_lookup()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

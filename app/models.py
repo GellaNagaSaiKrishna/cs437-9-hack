@@ -54,6 +54,7 @@ class Request:
     notice: Optional[str] = None
     created: float = 0.0
     score: float = 100.0              # the owner's credibility, for ordering (T7)
+    avoid: frozenset = frozenset()    # emails never to share a cab with (T25)
     party: int = 1                    # people on this request, owner included (T22)
     vehicle: str = "cab"              # cab | auto (T22)
 
@@ -141,6 +142,9 @@ class Trip:
             return "this student already has a seat in this trip"
         if self.vehicle and request.vehicle != self.vehicle:
             return "wants a different vehicle"
+        if any(m.email in request.avoid or request.email in m.avoid
+               for m in self.members):
+            return "someone in this trip and this student must never ride together"
         if not matching.fits(self.members + [request]):
             return "no room for these riders and their luggage"
         return None

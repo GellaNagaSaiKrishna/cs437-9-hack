@@ -136,6 +136,7 @@ needs DNS records (one-time setup):
 | **Group Chat** | Members of one cab can message each other, shown only by a random relay handle — see `SPEC.md` T16 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
 | **Credibility** | Starts at 70. A late cancel costs 10, not turning up costs 20, a completed ride earns 10 back, and old mistakes fade (half the gap below 70 back every 30 days); it decides who rides together — see `SPEC.md` T7, T8, T11, T17, T21 and [`docs/credibility-and-chat.md`](docs/credibility-and-chat.md). |
 | **Home feed** | The front page lists every ride you can join, everywhere, soonest first, with seats left and your share; filter by day, cab or auto, or search a place, and join in one sheet — see `SPEC.md` T24. |
+| **Never ride with** | In Settings, block any IITGN email: you two never share a cab, whoever posts first, and neither sees the other's rides in the feed; they aren't told — see `SPEC.md` T25. |
 | **Final regroup** | 15 minutes before departure, everyone leaving for the same place at that time is regrouped once: as many seated as possible, similar scores together, then fixed — see `SPEC.md` T20. |
 | **GPS check-in** | From 10 minutes before to 10 minutes after departure, riders check in within a radius of the pickup point; that proves they turned up — see `SPEC.md` T18. |
 | **Fare estimate** | Road distance from OSRM, base + per-km fare, split among the riders with your saving shown; the app never takes payment — see `SPEC.md` T13, T19. |

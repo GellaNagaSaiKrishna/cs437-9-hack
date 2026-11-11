@@ -4354,6 +4354,16 @@ class T30_RealPricesFromRiders(unittest.TestCase):
 
 
 class T31_ChangesReachThePageAsTheyHappen(unittest.TestCase):
+    def test_live_updates_are_off_unless_switched_on(self):
+        s = fresh(A)
+        app = live(self, s)
+        sa = app.sign_in(A)
+        with mock.patch.dict("os.environ", {}, clear=False):
+            __import__("os").environ.pop("LIVE_EVENTS", None)
+            code, text = app.call("POST", "/events/ticket", {}, sa)
+        self.assertEqual(code, 404)
+        self.assertIn("live updates are off", text)
+
     def test_a_message_wakes_the_co_rider(self):
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
@@ -4384,6 +4394,9 @@ class T31_ChangesReachThePageAsTheyHappen(unittest.TestCase):
 
     def test_the_stream_over_http(self):
         import socket
+        patcher = mock.patch.dict("os.environ", {"LIVE_EVENTS": "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         app = live(self, s)
@@ -4663,9 +4676,11 @@ class T32_TheAppKeepsAnsweringWhenTheDatabaseIsSlow(unittest.TestCase):
         from app import server
         app = live(self, fresh())
         token = app.sign_in(A)
-        ticket = json.loads(app.call("POST", "/events/ticket", {}, token)[1])["ticket"]
-        with mock.patch.object(server, "MAX_LIVE", 0):
-            code, _ = app.call("GET", f"/events?ticket={ticket}")
+        # live updates are off unless LIVE_EVENTS=1 (hotfix #85)
+        with mock.patch.dict("os.environ", {"LIVE_EVENTS": "1"}):
+            ticket = json.loads(app.call("POST", "/events/ticket", {}, token)[1])["ticket"]
+            with mock.patch.object(server, "MAX_LIVE", 0):
+                code, _ = app.call("GET", f"/events?ticket={ticket}")
         self.assertEqual(code, 503)
         page = PAGE.read_text(encoding="utf-8")
         self.assertIn("liveRetry", page)            # the page backs off

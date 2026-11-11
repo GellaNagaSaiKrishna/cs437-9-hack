@@ -508,6 +508,28 @@ it.
   switched-off kind is not sent; marking read lowers the unread count;
   nothing names anyone or shows an email; the endpoints need a session.
 
+### T30 — Riders can enter what Ola or Uber shows, and fares follow real prices
+When posting, joining, or later on the trip's Fare tab, a rider may enter the
+price Ola or Uber shows for their trip; it is optional. A quote must be whole
+rupees and not wildly off the rate card (between 0.3x and 4x), which would be
+a typo. Prices then follow, in this order:
+1. **A quote in this ride:** the whole fare is the rate card scaled by the
+   median of the ride's quotes, each compared with the rate card for that
+   rider's own trip, so with one rider and one quote the fare is the quote.
+   Shares and per-leg parts (T26) scale with it and still add up exactly.
+2. **Recent quotes from everyone:** with at least three quotes for that
+   vehicle in the last 30 days, every other estimate (the feed, waiting
+   requests, the place list) is scaled by their median, so the app learns
+   real prices.
+3. **Otherwise** the rate card (T19).
+The scale is kept between 0.5x and 2.5x. Each fare says where its price came
+from. The app still never takes payment (T13).
+- *Test:* a rider's quote sets their ride's fare and the shares add up; with
+  no quote the rate card is used; three recent quotes adjust other riders'
+  estimates and two do not; one odd quote among several moves the median
+  little; a blank quote is fine, while a non-number, a fraction, or a price
+  far off the rate card is refused; a quote can be added later.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

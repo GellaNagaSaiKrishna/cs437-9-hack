@@ -207,7 +207,7 @@ def make_handler(store, verifier=None):
                         self._who(), b.get("destination"),
                         b.get("direction", "from_campus"), b.get("departure"),
                         b.get("handbags", 0), b.get("suitcases", 0),
-                        b.get("party", 1), b.get("vehicle", "cab"))
+                        b.get("party", 1), b.get("vehicle", "cab"), b.get("quote"))
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["browse"]:
@@ -301,7 +301,7 @@ def make_handler(store, verifier=None):
                             who, b.get("destination"),
                             b.get("direction", "from_campus"), b.get("slots"),
                             b.get("handbags"), b.get("suitcases"),
-                            b.get("party", 1), b.get("vehicle", "cab"))
+                            b.get("party", 1), b.get("vehicle", "cab"), b.get("quote"))
                         return 201, store.view(who, rid)
 
                 if len(parts) in (2, 3) and parts[0] == "requests" \
@@ -316,6 +316,10 @@ def make_handler(store, verifier=None):
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
+                        return 200, store.view(who, rid)
+                    if method == "POST" and tail == "quote":
+                        # what Ola or Uber shows for this trip (T30)
+                        store.set_quote(who, rid, self._body().get("quote"))
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "seen":
                         store.dismiss_notice(who, rid)

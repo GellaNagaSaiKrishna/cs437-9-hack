@@ -41,11 +41,20 @@ BASE = RATES["cab"]["minimum"]        # the cab's start fare (kept for callers)
 PER_KM = RATES["cab"]["per_km"]
 
 
-def total(km, vehicle="cab"):
-    """Whole-rupee fare for one vehicle over `km` road kilometres: the
-    minimum covers the first `included_km`, then `per_km` for the rest."""
+def raw(km, vehicle="cab"):
+    """The rate-card fare before rounding, so a quote can be compared with
+    it exactly (T30)."""
     r = RATES[vehicle]
-    return int(round(r["minimum"] + r["per_km"] * max(0.0, km - r["included_km"])))
+    return r["minimum"] + r["per_km"] * max(0.0, km - r["included_km"])
+
+
+def total(km, vehicle="cab", factor=1.0):
+    """Whole-rupee fare for one vehicle over `km` road kilometres: the
+    minimum covers the first `included_km`, then `per_km` for the rest.
+    `factor` scales it to what riders saw on Ola or Uber (T30)."""
+    r = RATES[vehicle]
+    return int(round((r["minimum"] + r["per_km"] * max(0.0, km - r["included_km"]))
+                     * factor))
 
 
 def split(amount, riders):
@@ -61,13 +70,13 @@ def split(amount, riders):
     return [each + (1 if i < extra else 0) for i in range(riders)]
 
 
-def estimate(km, riders, source, seat=0, people=1, vehicle="cab"):
+def estimate(km, riders, source, seat=0, people=1, vehicle="cab", factor=1.0):
     """What the request whose people sit from position `seat` sees: the cab's
     fare, their share, and what they save against taking the cab alone.
 
     `riders` counts people, and a request travelling as `people` pays one
     share for each of them (T22), so every share still adds up to the fare."""
-    fare = total(km, vehicle)
+    fare = total(km, vehicle, factor)
     share = sum(split(fare, riders)[seat:seat + people])
     r = RATES[vehicle]
     return {"km": km, "source": source, "total": fare, "riders": riders,
@@ -77,7 +86,7 @@ def estimate(km, riders, source, seat=0, people=1, vehicle="cab"):
             "included_km": r["included_km"], "per_km": r["per_km"]}
 
 
-def by_legs(kms, riders, vehicle="cab"):
+def by_legs(kms, riders, vehicle="cab", factor=1.0):
     """Split one vehicle's fare leg by leg (T26).
 
     `kms` are the legs the vehicle drives, campus end first: leg 0 joins
@@ -99,7 +108,7 @@ def by_legs(kms, riders, vehicle="cab"):
     """
     if not kms or not riders:
         raise ValueError("a fare is split over at least one leg and one rider")
-    fare = total(sum(kms), vehicle)
+    fare = total(sum(kms), vehicle, factor)
     r = RATES[vehicle]
     free = Fraction(str(r["included_km"]))      # covered by the minimum
     cost = []

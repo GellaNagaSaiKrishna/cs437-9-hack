@@ -142,6 +142,8 @@ class Store:
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
+        # what Ola or Uber showed the rider for their trip, if they said (T30)
+        self.db.add_column_if_missing("requests", "quote", real_type(self.db))
         # one reminder of each kind per trip, however often it is checked
         self.db.add_index("notifications_once", "notifications",
                           ["email", "dedupe"], unique=True,
@@ -325,7 +327,8 @@ class Store:
 
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,
-                     handbags=None, suitcases=None, party=1, vehicle="cab"):
+                     handbags=None, suitcases=None, party=1, vehicle="cab",
+                     quote=None):
         """A trip with one or more departure slots (T2), its luggage (T3), its
         vehicle and how many people travel on it (T22)."""
         self._user(email)
@@ -357,11 +360,16 @@ class Store:
             raise Error("every slot must be in the future")
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
+        quote = self._check_quote(quote, destination, vehicle)
         with self.lock:
             self._refuse_busy_times(email, slots)
-            return self._insert_and_place(email, destination, direction,
-                                          slots, handbags, suitcases,
-                                          party, vehicle)
+            rid = self._insert_and_place(email, destination, direction,
+                                         slots, handbags, suitcases,
+                                         party, vehicle)
+            if quote is not None:
+                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
+                                (quote, rid))
+            return rid
 
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
@@ -941,7 +949,7 @@ class Store:
                 "fare": self.trip_fare(members, me, way)}
 
     def join_time(self, email, destination, direction, departure,
-                  handbags=0, suitcases=0, party=1, vehicle="cab"):
+                  handbags=0, suitcases=0, party=1, vehicle="cab", quote=None):
         """Join a time from `open_slots`, but only if it is still open.
 
         The list a student sees can be stale: between loading it and pressing
@@ -966,9 +974,14 @@ class Store:
                                                departure, handbags,
                                                suitcases, party, vehicle))
             self._refuse_busy_times(email, [departure])
-            return self._insert_and_place(email, destination, direction,
-                                          [departure], handbags, suitcases,
-                                          party, vehicle)
+            quote = self._check_quote(quote, destination, vehicle)
+            rid = self._insert_and_place(email, destination, direction,
+                                         [departure], handbags, suitcases,
+                                         party, vehicle)
+            if quote is not None:
+                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
+                                (quote, rid))
+            return rid
 
     def _why_not_open(self, email, destination, direction, departure,
                       handbags, suitcases, party, vehicle):
@@ -1900,7 +1913,77 @@ class Store:
 
     def fare(self, place, riders, seat=0, people=1, vehicle="cab"):
         km, source = self.route_km(place)
-        return fares.estimate(km, riders, source, seat, people, vehicle)
+        factor, price, n = self._price_factor([], vehicle)
+        out = fares.estimate(km, riders, source, seat, people, vehicle, factor)
+        out.update(price_source=price, quotes=n)
+        return out
+
+    # --- real prices from riders (T30) ------------------------------------
+    QUOTE_WINDOW = 30 * 24 * 3600     # quotes older than this teach nothing
+    QUOTES_TO_LEARN = 3               # how many make a trustworthy adjustment
+    FACTOR_RANGE = (0.5, 2.5)
+
+    def _check_quote(self, quote, destination, vehicle):
+        """A rider's Ola/Uber price for their own trip, or None. Whole rupees,
+        and not wildly off the rate card (0.3x to 4x), which is a typo."""
+        if quote in (None, ""):
+            return None
+        try:
+            quote = float(quote)
+        except (TypeError, ValueError):
+            raise Error("enter the Ola or Uber price in rupees, or leave it empty")
+        if not math.isfinite(quote) or quote != int(quote) or quote < 20:
+            raise Error("enter the Ola or Uber price in whole rupees")
+        base = fares.total(self.route_km(destination)[0], vehicle)
+        if not 0.3 * base <= quote <= 4 * base:
+            raise Error(f"₹{int(quote)} looks far off for this trip (we estimate "
+                        f"about ₹{base}); check the price and try again")
+        return int(quote)
+
+    def set_quote(self, email, rid, quote):
+        """Add or change the Ola/Uber price on your own request (T30)."""
+        row = self._own(email, rid)
+        if row["state"] == "cancelled":
+            raise Error("that trip is cancelled")
+        quote = self._check_quote(quote, row["destination"], row["vehicle"])
+        with self.lock:
+            self.db.execute("UPDATE requests SET quote=? WHERE id=?", (quote, rid))
+            self.db.commit()
+        return quote
+
+    def _price_factor(self, reqs, vehicle):
+        """How far real prices are from the rate card, as a factor (T30):
+        - the quotes riders in this ride entered, if any ("quote");
+        - else the recent quotes from everyone for this vehicle, once there
+          are a few ("riders");
+        - else 1, the rate card ("rate").
+        Each quote is compared with the rate card for the same trip, so a
+        quote to the airport and one to Kudasan teach the same thing. The
+        median, so one odd quote moves nothing much."""
+        def factor_of(rows):
+            fs = sorted(r["quote"] / max(1.0, fares.raw(self.route_km(r["destination"])[0], vehicle))
+                        for r in rows)
+            if not fs:
+                return None
+            mid = len(fs) // 2
+            f = fs[mid] if len(fs) % 2 else (fs[mid - 1] + fs[mid]) / 2
+            lo, hi = self.FACTOR_RANGE
+            return min(hi, max(lo, f))
+        ids = [r.id for r in reqs if getattr(r, "id", 0)]
+        if ids:
+            rows = self.db.query(
+                "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
+                f"AND id IN ({','.join('?' * len(ids))})", ids)
+            f = factor_of(rows)
+            if f is not None:
+                return f, "quote", len(rows)
+        rows = self.db.query(
+            "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
+            "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
+            (vehicle, self.clock() - self.QUOTE_WINDOW))
+        if len(rows) >= self.QUOTES_TO_LEARN:
+            return factor_of(rows), "riders", len(rows)
+        return 1.0, "rate", 0
 
     def trip_fare(self, members, mine, direction="from_campus"):
         """What `mine` pays riding with `members`, split leg by leg (T19,
@@ -1918,12 +2001,13 @@ class Store:
         kms = [km for km, _ in legs]
         last = [stops.index(r.destination) for r in riders]
         vehicle = mine.vehicle or "cab"           # one vehicle per ride (T22)
+        factor, price, n = self._price_factor(riders, vehicle)   # T30
         fare, shares, costs = fares.by_legs(
-            kms, [(leg, r.party) for leg, r in zip(last, riders)], vehicle)
+            kms, [(leg, r.party) for leg, r in zip(last, riders)], vehicle, factor)
         me = next(i for i, r in enumerate(riders) if r.id == mine.id)
         mine_last = last[me]
         alone_km, _ = self.route_km(mine.destination)
-        alone = fares.total(alone_km, vehicle)
+        alone = fares.total(alone_km, vehicle, factor)
         out_legs = []
         for j, ((cost, aboard), km) in enumerate(zip(costs, kms)):
             a, b = chain[j], chain[j + 1]
@@ -1945,7 +2029,10 @@ class Store:
                 "stop": mine.destination, "legs": out_legs,
                 "vehicle": vehicle, "base": fares.RATES[vehicle]["minimum"],
                 "included_km": fares.RATES[vehicle]["included_km"],
-                "per_km": fares.RATES[vehicle]["per_km"]}
+                "per_km": fares.RATES[vehicle]["per_km"],
+                # where the price came from (T30)
+                "price_source": price, "quotes": n, "factor": round(factor, 3),
+                "your_quote": self._row(mine.id)["quote"] if getattr(mine, "id", 0) else None}
 
     def _stops(self, reqs, direction, mine=None):
         """A ride's stops in the order the vehicle reaches them - out from

@@ -347,6 +347,11 @@ dialog::backdrop{background:var(--scrim)}
 .hero .big{font-size:46px;font-weight:700;letter-spacing:-.02em;line-height:1.1}
 .hero .s{color:var(--secondary);font-size:15px;margin-top:2px}
 .end.save{color:var(--good);font-weight:600}
+.quote-row{gap:10px}
+.rupee-in{display:inline-flex;align-items:center;gap:2px;font-size:17px;font-weight:600;flex:none}
+.rupee-in input{width:84px;min-height:40px;border:1px solid var(--sep);border-radius:10px;padding:6px 8px;
+                background:var(--bg);color:var(--label);font-size:17px;text-align:right}
+.quote-form{margin-top:10px}
 .card{margin-bottom:10px}
 .card > .list{margin:0}
 .card.open > .list{border-bottom-left-radius:0;border-bottom-right-radius:0}
@@ -521,6 +526,12 @@ dialog::backdrop{background:var(--scrim)}
       <p class="ftr">Add every time that works. More times means a better chance of company.</p>
       <p class="hdr">Your trip</p>
       <ul class="list" id="summary"></ul>
+      <p class="hdr">Price on Ola or Uber (optional)</p>
+      <ul class="list"><li><label class="row quote-row">
+        <span class="grow"><span class="t">What does Ola or Uber show?</span>
+          <span class="s">For this whole trip. It makes everyone’s estimate more real.</span></span>
+        <span class="rupee-in">₹<input id="post-quote" type="number" inputmode="numeric" min="20" step="1" placeholder="—"></span>
+      </label></li></ul>
     </div>
   </section>
 
@@ -978,7 +989,7 @@ function renderFeed(){
   }));
 }
 /* the ride sheet: what it costs, who you bring, join */
-const pick = {party: 1, cases: 0, bags: 0, time: 0};
+const pick = {party: 1, cases: 0, bags: 0, time: 0, quote: ''};
 let riding = null;
 /* where you get off (or on): every stop this ride reaches, in road order */
 function rideStops(r){
@@ -1011,7 +1022,7 @@ async function switchStop(stop, btn){
 }
 function openRide(i){
   riding = feed.rides[i];
-  pick.party = 1; pick.cases = 0; pick.bags = 0;
+  pick.party = 1; pick.cases = 0; pick.bags = 0; pick.quote = '';
   pick.time = riding.departure;
   renderRide();
   $('#ride').showModal();
@@ -1052,12 +1063,17 @@ function renderRide(){
       ${stepper('party', 'People', 'You, plus friends with you')}
       ${stepper('cases', 'Suitcases', `${plural(r.suitcases_free, 'suitcase')} of room left`)}
       ${stepper('bags', 'Handbags', `${plural(r.handbags_free, 'handbag')} of room left`)}
+      <li><label class="row quote-row">
+        <span class="grow"><span class="t">Price on Ola or Uber</span><span class="s">Optional: what it shows for your trip</span></span>
+        <span class="rupee-in">₹<input id="join-quote" type="number" inputmode="numeric" min="20" step="1" placeholder="—" value="${esc(pick.quote || '')}"></span>
+      </label></li>
     </ul>
     <button type="button" class="join-btn" id="join-ride">Join this ride</button>
     <ul class="list"><li><button class="row tint" id="ride-close" style="justify-content:center">Not now</button></li></ul>
     <p class="ftr">We seat you in this ride. You see who’s going 15 minutes before leaving.</p>`;
   $$('[data-pick]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.pick;
+    pick.quote = ($('#join-quote') || {}).value || '';
     pick[k] = Math.min(max[k], Math.max(k === 'party' ? 1 : 0, pick[k] + +b.dataset.by));
     renderRide();
   }));
@@ -1074,7 +1090,8 @@ async function joinRide(){
   try{
     const out = await call('POST', '/join', {destination: r.destination, direction: r.direction,
       departure: pick.time, suitcases: pick.cases, handbags: pick.bags,
-      party: pick.party, vehicle: r.vehicle});
+      party: pick.party, vehicle: r.vehicle,
+      ...(($('#join-quote') || {}).value ? {quote: $('#join-quote').value.trim()} : {})});
     $('#ride').close();
     say(out.state === 'grouped' ? `You’re in the ${timeOf(pick.time)} ride` : 'Posted for that time', 'good');
     await refresh();
@@ -1200,9 +1217,10 @@ async function postTrip(){
   }
   $('#primary').disabled = true;
   try{
+    const quote = $('#post-quote').value.trim();
     const out = await call('POST', '/requests', {destination: draft.destination,
       direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags,
-      party: draft.party, vehicle: draft.vehicle});
+      party: draft.party, vehicle: draft.vehicle, ...(quote ? {quote} : {})});
     say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
@@ -1211,6 +1229,7 @@ async function postTrip(){
 function resetDraft(){
   draft.destination = null; draft.direction = 'from_campus';
   draft.cases = 0; draft.bags = 0; draft.party = 1; times = []; day = '';
+  if ($('#post-quote')) $('#post-quote').value = '';
   setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
   renderPlaces(); showStep(0, false);
@@ -1267,6 +1286,26 @@ async function checkIn(rid, btn){
   }, () => { say('Allow location to check in', 'bad'); btn.disabled = false; },
   {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
 }
+/* where a price came from (T30), in plain words */
+function priceSource(f){
+  if (f.price_source === 'quote') return f.quotes > 1
+    ? `Based on the Ola/Uber prices ${f.quotes} riders in this ride entered.`
+    : 'Based on the Ola/Uber price a rider in this ride entered.';
+  if (f.price_source === 'riders') return `Adjusted to real prices from ${f.quotes} recent Ola/Uber prices riders entered.`;
+  return 'Our estimate from road distance and local rates; no Ola/Uber price entered yet.';
+}
+/* add what Ola or Uber shows, any time before the ride */
+function quoteForm(x){
+  if (x.departed || (!x.trip && x.over)) return '';
+  const mine = x.fare && x.fare.your_quote;
+  return `<form class="list quote-form" data-quote="${x.request}" autocomplete="off">
+      <label class="row quote-row">
+        <span class="grow"><span class="t">${mine ? 'Your Ola/Uber price' : 'Seen a price on Ola or Uber?'}</span>
+          <span class="s">${mine ? 'Change it if it moved.' : 'Enter it and the fare follows real prices.'}</span></span>
+        <span class="rupee-in">₹<input type="number" inputmode="numeric" min="20" step="1" placeholder="—" value="${esc(mine || '')}"></span>
+        <button class="cap solid" type="submit">Save</button>
+      </label></form>`;
+}
 function fareBlock(x, opts = {}){
   const f = x.fare;
   if (!f) return '';
@@ -1298,10 +1337,14 @@ function fareBlock(x, opts = {}){
       <li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">You save</span>
         <span class="s">${esc(legs ? `against ₹${f.alone} for the ${v} alone to ${placeName(f.stop)}` : 'against taking the ' + v + ' alone')}</span></span><span class="end save">₹${save}</span></div></li>
     </ul>
-    <p class="ftr">${legs ? 'Each stretch is split between the people in the car for it, so nobody pays past their stop. ' : ''}An estimate to help you plan. The app never takes payment: pay the driver together.</p>`;
+    <p class="ftr">${legs ? 'Each stretch is split between the people in the car for it, so nobody pays past their stop. ' : ''}${esc(priceSource(f))} The app never takes payment: pay the driver together.</p>
+    ${quoteForm(x)}`;
 }
 /* how a fare is worked out, for the vehicle it is for (T19, T22) */
 function fareSum(f){
+  // a price from Ola/Uber quotes is not the rate-card sum (T30)
+  if (f.price_source === 'quote') return `from the Ola/Uber price entered · ${f.km} km`;
+  if (f.price_source === 'riders') return `our rate × ${f.factor}, from recent Ola/Uber prices · ${f.km} km`;
   const after = f.included_km ? `₹${f.base} for the first ${f.included_km} km, then ₹${f.per_km} per km`
     : `₹${f.base} + ₹${f.per_km} per km × ${f.km} km`;
   return `${after}${f.included_km ? ` · ${f.km} km` : ''}`;
@@ -1495,6 +1538,13 @@ function renderTrips(){
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
   $$('#trip-list [data-open]').forEach(b => b.addEventListener('click', () => openTrip(b.dataset.open)));
   $$('#trips [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
+  $$('#trips [data-quote]').forEach(f => f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = f.querySelector('input').value.trim();
+    if (!v) return;
+    try { await call('POST', `/requests/${f.dataset.quote}/quote`, {quote: v}); say('Thanks: the fare now follows that price', 'good'); await refresh(); }
+    catch (err){ if (err.message !== 'signed out') say(err.message, 'bad'); }
+  }));
   $$('#trips [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trips [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
   $$('#trips [data-noshow]').forEach(b => b.addEventListener('click', async () => {

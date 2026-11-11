@@ -4007,5 +4007,85 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
         self.assertFalse(json.loads(text)["settings"]["reminders"])
 
 
+
+class T30_RealPricesFromRiders(unittest.TestCase):
+    def rate(self, s, place="kudasan", vehicle="cab"):
+        from app import fares
+        return fares.total(s.route_km(place)[0], vehicle)
+
+    def test_a_quote_sets_the_ride_fare_and_shares_add_up(self):
+        s = fresh(A, B, C)
+        base = self.rate(s)
+        quote = base + 40
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0, quote=quote)
+        b = post(s, B)
+        c = post(s, C)
+        cards = [s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C)]
+        self.assertTrue(all(f["total"] == quote for f in cards))
+        self.assertEqual(sum(f["your_share"] for f in cards), quote)
+        self.assertEqual(cards[0]["price_source"], "quote")
+        self.assertEqual(cards[0]["your_quote"], quote)
+        self.assertTrue(b and c)
+
+    def test_without_a_quote_the_rate_card(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        fare = s.my_trips(A)["trips"][0]["fare"]
+        self.assertEqual((fare["total"], fare["price_source"]), (self.rate(s), "rate"))
+
+    def test_three_recent_quotes_teach_everyone_two_do_not(self):
+        s = fresh(A, B, C, D, E)
+        base_air = self.rate(s, "airport")
+        for i, e in enumerate((A, B)):
+            s.post_request(e, "airport", "from_campus", [SLOT + i * HOUR], 0, 0,
+                           quote=int(base_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+        s.post_request(C, "airport", "from_campus", [SLOT + 5 * HOUR], 0, 0,
+                       quote=int(base_air * 1.2))
+        learnt = s.fare("kudasan", 1)
+        self.assertEqual(learnt["price_source"], "riders")
+        self.assertAlmostEqual(learnt["total"], self.rate(s) * 1.2, delta=2)
+        # the feed follows too: a ride with no quote of its own is adjusted
+        post(s, E, slots=(LATER + 9 * HOUR,))            # Kudasan, no quote
+        ride = [r for r in s.browse(D) if r["destination"] == "kudasan"][0]
+        self.assertEqual(ride["fare"]["price_source"], "riders")
+        # an old quote stops counting
+        s.box["t"] += 31 * 24 * HOUR
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+
+    def test_one_odd_quote_barely_moves_the_median(self):
+        s = fresh(A, B, C, D)
+        base = self.rate(s, "airport")
+        for i, (e, k) in enumerate(((A, 1.1), (B, 1.1), (C, 1.1), (D, 3.9))):
+            s.post_request(e, "airport", "from_campus", [SLOT + i * HOUR], 0, 0,
+                           quote=int(base * k))
+        self.assertAlmostEqual(s.fare("airport", 1)["total"], base * 1.1, delta=3)
+
+    def test_what_a_quote_may_be(self):
+        s = fresh(A, B)
+        post(s, A, slots=(SLOT,))                         # blank is fine
+        base = self.rate(s)
+        for bad in ("cheap", 12.5, 5, base * 10, base // 10):
+            with self.assertRaises(Error):
+                s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0, quote=bad)
+        rid = s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0, quote=str(base))
+        self.assertEqual(s._row(rid)["quote"], base)
+
+    def test_a_quote_can_be_added_later_over_http(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        app = live(self, s)
+        sa = app.sign_in(A)
+        quote = self.rate(s) + 30
+        code, _ = app.call("POST", f"/requests/{a}/quote", {"quote": quote}, sa)
+        self.assertEqual(code, 200)
+        self.assertEqual(s.my_trips(B)["trips"][0]["fare"]["total"], quote)
+        code, _ = app.call("POST", f"/requests/{a}/quote", {"quote": 1}, sa)
+        self.assertEqual(code, 400)
+        sb = app.sign_in(B)
+        self.assertEqual(app.call("POST", f"/requests/{a}/quote", {"quote": quote}, sb)[0], 403)
+
+
 if __name__ == "__main__":
     unittest.main()

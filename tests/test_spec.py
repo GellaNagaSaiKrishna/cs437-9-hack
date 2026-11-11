@@ -1243,6 +1243,42 @@ class T10_NeverRawPhone(unittest.TestCase):
         self.assertNotIn("asha", one._handle(A))
 
 
+class Page_RideHistoryHasItsOwnPage(unittest.TestCase):
+    """#58 (Prof. Neeldhara): "separate pages for available rides and ride
+    history". Available rides are the front-page feed (T24). Past rides now
+    live on their own Ride history page, opened from My trips, so My trips
+    is only what is still to come."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def render_trips(self):
+        page = self.page()
+        body = page[page.index("function renderTrips(){"):]
+        return body[:body.index("\nfunction ")]
+
+    def test_my_trips_links_to_history_instead_of_listing_it(self):
+        body = self.render_trips()
+        self.assertIn("data-history", body)
+        main = body[body.index("? updates"):]
+        main = main[:main.index("renderDetail();")]
+        self.assertNotIn("mine.past.map", main)      # past rides are not inline
+
+    def test_the_history_page_lists_past_rides_with_clear_and_a_way_back(self):
+        body = self.render_trips()
+        page = body[body.index("if (historyOpen)"):]
+        self.assertIn("mine.past.map", page)
+        self.assertIn("data-clear-history", page)
+        self.assertIn("data-history-close", page)
+
+    def test_the_my_trips_tab_returns_from_history(self):
+        page = self.page()
+        handler = page[page.index("$('#tab-trips').addEventListener"):]
+        handler = handler[:handler.index("});")]
+        self.assertIn("historyOpen = false", handler)
+
+
 class T11_CancelWindow(unittest.TestCase):
     def test_free_three_hours_before(self):
         s = fresh(A, B)

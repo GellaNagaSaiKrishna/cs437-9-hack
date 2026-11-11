@@ -3881,5 +3881,129 @@ class T26_ARideShowsTheStopsItPasses(unittest.TestCase):
         self.assertIn("Passes ", page)
 
 
+
+class T29_AStudentIsToldWhatHappens(unittest.TestCase):
+    def kinds(self, s, email):
+        return [x["kind"] for x in s.notifications(email)["notifications"]]
+
+    def test_joining_tells_the_joiner_and_the_riders_already_there(self):
+        s = fresh(A, B, C)
+        post(s, A)
+        post(s, B)                       # a new group: both are told they're in
+        self.assertIn("grouped", self.kinds(s, A))
+        self.assertIn("grouped", self.kinds(s, B))
+        post(s, C)                       # joining it: the two already there hear
+        self.assertIn("grouped", self.kinds(s, C))
+        self.assertIn("joined", self.kinds(s, A))
+        self.assertIn("joined", self.kinds(s, B))
+
+    def test_a_message_tells_the_others_by_handle_never_the_sender(self):
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        s.send_message(A, a, "at the mess gate")
+        for e in (B, C):
+            msg = [x for x in s.notifications(e)["notifications"] if x["kind"] == "message"]
+            self.assertEqual(len(msg), 1)
+            self.assertIn("at the mess gate", msg[0]["body"])
+            self.assertIn(s._handle(A).split("@")[0], msg[0]["body"])
+        self.assertNotIn("message", self.kinds(s, A))
+
+    def test_a_check_in_and_a_cancel_tell_the_others(self):
+        from app import checkin
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        s.cancel(C, c)
+        self.assertIn("left", self.kinds(s, A))
+        at(s, SLOT, 5)
+        s.check_in(A, a, *checkin.campus_point())
+        self.assertIn("checked_in", self.kinds(s, B))
+        self.assertNotIn("checked_in", self.kinds(s, A))
+
+    def test_each_reminder_once_inside_its_window(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        at(s, SLOT, 50)
+        s.notifications(A)
+        s.notifications(A)
+        self.assertEqual(self.kinds(s, A).count("soon"), 1)
+        at(s, SLOT, 12)
+        self.assertIn("reveal", self.kinds(s, A))
+        at(s, SLOT, 5)
+        self.assertIn("checkin_open", self.kinds(s, A))
+        at(s, SLOT, -40)
+        self.assertEqual(self.kinds(s, A).count("confirm"), 1)
+        at(s, SLOT, -100)
+        self.assertEqual(self.kinds(s, A).count("confirm"), 2)
+
+    def test_a_quiet_spell_sends_no_stale_reminders(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        at(s, SLOT, -40)            # nobody looked until after departure
+        kinds = self.kinds(s, A)
+        for stale in ("soon", "reveal", "checkin_open"):
+            self.assertNotIn(stale, kinds)
+        self.assertIn("confirm", kinds)
+
+    def test_settling_reports_the_score_change(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = SLOT + 3 * HOUR
+        done = [x for x in s.notifications(A)["notifications"] if x["kind"] == "settled"]
+        self.assertEqual(len(done), 1)
+        self.assertIn(f"+{credibility.RODE_REWARD}", done[0]["body"])
+
+    def test_a_request_nobody_joined(self):
+        s = fresh(A)
+        post(s, A)
+        at(s, SLOT, -10)
+        self.assertIn("no_match", self.kinds(s, A))
+
+    def test_switched_off_kinds_are_not_sent_and_read_lowers_unread(self):
+        s = fresh(A, B)
+        s.set_notify_prefs(A, {"messages": False})
+        self.assertFalse(s.notify_prefs(A)["messages"])
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "hi")
+        self.assertNotIn("message", self.kinds(s, A))
+        out = s.notifications(A)
+        self.assertGreater(out["unread"], 0)
+        self.assertEqual(s.read_notifications(A, everything=True), 0)
+        with self.assertRaises(Error):
+            s.set_notify_prefs(A, {"spam": True})
+
+    def test_nothing_names_anyone(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "hello")
+        at(s, SLOT, 12)
+        text = repr(s.notifications(A))
+        import re
+        self.assertIsNone(re.search(r"\bbhav\b|@iitgn", text))
+
+    def test_pages_and_the_endpoints_need_a_session(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        for i in range(5):
+            s.send_message(B, b, f"m{i}")
+        first = s.notifications(A, limit=2)
+        self.assertEqual(len(first["notifications"]), 2)
+        self.assertIsNotNone(first["older"])
+        rest = s.notifications(A, limit=50, before=first["older"])
+        self.assertTrue(all(x["id"] < first["older"] for x in rest["notifications"]))
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/notifications")[0], 401)
+        sa = app.sign_in(A)
+        code, text = app.call("GET", "/notifications?limit=3", session=sa)
+        self.assertEqual((code, len(json.loads(text)["notifications"])), (200, 3))
+        code, text = app.call("POST", "/notifications/read", {"all": True}, sa)
+        self.assertEqual(json.loads(text)["unread"], 0)
+        code, text = app.call("POST", "/notifications/settings", {"reminders": False}, sa)
+        self.assertFalse(json.loads(text)["settings"]["reminders"])
+
+
 if __name__ == "__main__":
     unittest.main()

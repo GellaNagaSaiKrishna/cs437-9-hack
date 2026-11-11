@@ -299,6 +299,17 @@ def schema(db):
             blocker TEXT NOT NULL, blocked TEXT NOT NULL,
             created {real} NOT NULL,
             PRIMARY KEY (blocker, blocked))""",
+        # what to tell a student, and which kinds they want (T29)
+        f"""CREATE TABLE IF NOT EXISTS notifications (
+            id {db.serial_pk},
+            email TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+            body TEXT NOT NULL, trip INTEGER, request INTEGER,
+            created {real} NOT NULL, read INTEGER NOT NULL DEFAULT 0,
+            dedupe TEXT)""",
+        f"""CREATE TABLE IF NOT EXISTS notification_prefs (
+            email TEXT NOT NULL, category TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            PRIMARY KEY (email, category))""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

@@ -486,6 +486,28 @@ A trip offers at most `MAX_SLOTS` (12) times.
   answered; a half-sent request is hung up on after the timeout; 13 times
   are refused and 12 are accepted.
 
+### T29 — A student is told what happens to their rides
+A notification centre (the bell) lists, newest first and in pages: being
+grouped; someone joining or leaving your ride; your group changing (moved,
+back to waiting, final regroup); new group messages; a co-rider checking in;
+reminders (leaving in about an hour, names are in at 15 minutes, check-in
+open at 10, and after the ride two reminders to confirm or check in before it
+settles); a request whose times all passed with nobody; and the ride settling,
+with the score change. Each time-based reminder is sent once, only inside its
+own window, so a quiet spell never floods anyone with stale ones. Like the
+rest of the app, a notification never names a co-rider or shows an address
+(T9, T10): it says "a rider", and a message shows the sender's relay handle.
+A student can switch each kind (group changes, messages, check-ins,
+reminders, score) on or off and mark notifications read. While the app is
+open, new ones can also pop up as phone notifications if the student allows
+it.
+- *Test:* joining notifies the joiner and the riders already there; a
+  message notifies the others but not the sender, by handle; a check-in
+  notifies co-riders; a cancel tells those left; each reminder is sent once
+  in its window and not after it; settling reports the score change; a
+  switched-off kind is not sent; marking read lowers the unread count;
+  nothing names anyone or shows an email; the endpoints need a session.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

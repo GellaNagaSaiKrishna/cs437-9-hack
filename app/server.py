@@ -232,6 +232,26 @@ def make_handler(store, verifier=None):
                         store.unblock(who, self._body().get("email"))
                         return 200, {"blocked": store.blocked(who)}
 
+                if parts and parts[0] == "notifications":
+                    # what happened, reminders, and which kinds to send (T29)
+                    who = self._who()
+                    if method == "GET" and parts == ["notifications"]:
+                        from urllib.parse import parse_qs, urlparse
+                        qs = parse_qs(urlparse(self.path).query)
+                        return 200, store.notifications(
+                            who, qs.get("limit", [None])[0],
+                            qs.get("before", [None])[0])
+                    if method == "POST" and parts == ["notifications", "read"]:
+                        b = self._body()
+                        return 200, {"unread": store.read_notifications(
+                            who, b.get("ids"), b.get("all") is True)}
+                    if parts == ["notifications", "settings"]:
+                        if method == "GET":
+                            return 200, {"settings": store.notify_prefs(who)}
+                        if method == "POST":
+                            return 200, {"settings": store.set_notify_prefs(
+                                who, self._body())}
+
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
                     qs = parse_qs(urlparse(self.path).query)

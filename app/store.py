@@ -142,6 +142,12 @@ class Store:
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
+        # one reminder of each kind per trip, however often it is checked
+        self.db.add_index("notifications_once", "notifications",
+                          ["email", "dedupe"], unique=True,
+                          where="dedupe IS NOT NULL")
+        self.db.add_index("notifications_by_email", "notifications",
+                          ["email", "id"])
         # T5 in the database itself: one seat per student per cab, whatever
         # the code above does (Trip.refusal is the rule; this is the backstop)
         self.db.add_index("one_seat_per_student", "requests",
@@ -576,6 +582,21 @@ class Store:
         # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
                         "accepted=1 WHERE id=?", (cab_id, rid))
+        # T29: you have a ride; the others hear someone joined (never who)
+        cab = self._cab(cab_id)
+        where, at = self._where(cab_id), self._when(cab["departure"])
+        mine = self._row(rid)["email"]
+        self._notify(mine, "grouped", f"You’re in a ride to {where}",
+                     f"Leaving at {at}. Say hello in the group chat.",
+                     cab_id, rid, f"grouped:{rid}:{cab_id}")
+        for other_rid, email in self._member_rows(cab_id):
+            if email != mine:
+                self._notify(email, "joined", f"Someone joined your {at} ride",
+                             f"{self._member_count(cab_id)} going to {where} now.",
+                             cab_id, other_rid, f"joined:{cab_id}:{rid}")
+
+    def _member_count(self, cab_id):
+        return sum(1 for _ in self._member_rows(cab_id))
 
     def _unseat(self, rid):
         """Back to waiting, offering again only the times the student has not
@@ -614,9 +635,18 @@ class Store:
         `why` is what happened; if they were placed again straight away the
         notice says their group moved instead, since that is what they need
         to know. Shown on their trip until they dismiss it."""
-        if self._row(rid)["state"] == "grouped":
+        row = self._row(rid)
+        if row["state"] == "grouped":
             why = "moved"
         self.db.execute("UPDATE requests SET notice=? WHERE id=?", (why, rid))
+        text = {"moved": ("Your ride changed", "Check your new group and time."),
+                "partner_left": ("You’re back to waiting",
+                                 "Your co-rider cancelled. We’ll group you again."),
+                "displaced": ("You’re back to waiting",
+                              "We’ll group you again at one of your times.")}
+        title, body = text.get(why, ("Your ride changed", "Open it to see what changed."))
+        self._notify(row["email"], "changed", title, body,
+                     row["cab_id"], rid, f"changed:{rid}:{why}:{row['cab_id']}")
 
     def dismiss_notice(self, email, rid):
         with self.lock:
@@ -1084,6 +1114,11 @@ class Store:
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
                 (row["cab_id"], self._handle(email), body, self.clock()))
+            # T29: the others hear it, by handle only, like the chat (T16)
+            self._notify_cab(row["cab_id"], "message",
+                             f"New message · {self._where(row['cab_id'])} ride",
+                             f"{self._handle(email).split('@')[0]}: {body[:120]}",
+                             but=email)
             self.db.commit()
         return "sent"
 
@@ -1181,6 +1216,13 @@ class Store:
             if not self._row(rid)["checked_in"]:
                 self.db.execute("UPDATE requests SET checked_in=?, rode=1 "
                                 "WHERE id=?", (now, rid))
+                done = sum(1 for r_, _ in self._member_rows(row["cab_id"])
+                           if self._row(r_)["checked_in"])
+                self._notify_cab(row["cab_id"], "checked_in",
+                                 "A rider is at the pickup",
+                                 f"{done} of {self._member_count(row['cab_id'])} "
+                                 "checked in.", but=email,
+                                 dedupe=f"checked_in:{rid}")
         return "checked in"
 
     def _checkin_card(self, row, cab):
@@ -1269,6 +1311,12 @@ class Store:
                 else:
                     continue
                 self._set_score(email, new, why, row["destination"])
+                change = round(new - score)
+                self._notify(email, "settled", "Your ride is settled",
+                             (f"{'+' if change >= 0 else ''}{change} credibility: "
+                              + ("you were reported as not turning up." if why == "no_show"
+                                 else "thanks for riding.")),
+                             cab_id, rid_, f"settled:{rid_}")
             self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
             self.db.commit()
             return "settled"
@@ -1366,6 +1414,9 @@ class Store:
                     if mates != mates_before[r.id]:
                         self.db.execute("UPDATE requests SET notice="
                                         "'regrouped' WHERE id=?", (r.id,))
+                        self._notify(r.email, "changed", "Final groups are set",
+                                     "Your co-riders changed at 15 minutes to go.",
+                                     cab, r.id, f"regrouped:{r.id}:{cab}")
                 else:
                     self._seat(r.id, cab)
             for cab in set(placed.values()):
@@ -1382,6 +1433,187 @@ class Store:
             "AND created>=?", (reporter, created,
                                created - credibility.REPORT_WINDOW))["n"]
         return earlier < credibility.REPORT_CAP
+
+    # --- notifications (T29) -------------------------------------------
+    # every kind belongs to a category a student can switch off in Settings
+    NOTIFY_CATEGORY = {
+        "grouped": "group", "joined": "group", "left": "group",
+        "changed": "group", "no_match": "group",
+        "message": "messages", "checked_in": "checkins",
+        "soon": "reminders", "reveal": "reminders", "checkin_open": "reminders",
+        "confirm": "reminders", "settled": "score",
+    }
+    NOTIFY_CATEGORIES = ("group", "messages", "checkins", "reminders", "score")
+    NOTIFY_PAGE, NOTIFY_PAGE_MAX = 30, 100
+
+    def notify_prefs(self, email):
+        self._user(email)
+        prefs = {c: True for c in self.NOTIFY_CATEGORIES}
+        for r in self.db.query("SELECT category, enabled FROM notification_prefs "
+                               "WHERE email=?", (email,)):
+            if r["category"] in prefs:
+                prefs[r["category"]] = bool(r["enabled"])
+        return prefs
+
+    def set_notify_prefs(self, email, changes):
+        self._user(email)
+        if not isinstance(changes, dict):
+            raise Error("send which kinds of notification to turn on or off")
+        for category, on in changes.items():
+            if category not in self.NOTIFY_CATEGORIES or not isinstance(on, bool):
+                raise Error(f"unknown notification setting: {category}")
+        with self.lock:
+            for category, on in changes.items():
+                self.db.execute("DELETE FROM notification_prefs WHERE email=? "
+                                "AND category=?", (email, category))
+                self.db.execute("INSERT INTO notification_prefs(email, category, "
+                                "enabled) VALUES (?, ?, ?)",
+                                (email, category, 1 if on else 0))
+            self.db.commit()
+        return self.notify_prefs(email)
+
+    def _notify(self, email, kind, title, body, trip=None, request=None,
+                dedupe=None):
+        """Tell one student something, unless they switched that kind off.
+        With `dedupe`, at most once per student, however often it is tried.
+        Never a name or address before the reveal: callers say "a rider"."""
+        category = self.NOTIFY_CATEGORY[kind]
+        row = self.db.one("SELECT enabled FROM notification_prefs WHERE email=? "
+                          "AND category=?", (email, category))
+        if row is not None and not row["enabled"]:
+            return False
+        with self.lock:
+            if dedupe and self.db.one(
+                    "SELECT 1 AS x FROM notifications WHERE email=? AND dedupe=?",
+                    (email, dedupe)):
+                return False
+            self.db.execute(
+                "INSERT INTO notifications(email, kind, title, body, trip, "
+                "request, created, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (email, kind, title[:120], body[:300], trip, request,
+                 self.clock(), dedupe))
+        return True
+
+    def _notify_cab(self, cab_id, kind, title, body, but=None, dedupe=None):
+        """The same notification to everyone in a cab, except `but`."""
+        for rid_, email in self._member_rows(cab_id):
+            if email != but:
+                self._notify(email, kind, title, body, trip=cab_id, request=rid_,
+                             dedupe=f"{dedupe}:{cab_id}" if dedupe else None)
+
+    def _where(self, cab_id):
+        cab = self._cab(cab_id)
+        return places.PLACES.get(cab["destination"], cab["destination"])
+
+    def _when(self, departure):
+        return time.strftime("%H:%M", time.localtime(departure))
+
+    def notify_due(self):
+        """Reminders that depend only on the clock, each sent once (T29):
+        leaving in about an hour; names are in at 15 minutes; check-in is
+        open at 10; after the ride, confirm or check in (twice before it
+        settles); and a request whose every time passed with nobody. Run on
+        reads, like `regroup_due`, so no scheduler is needed; a reminder is
+        only sent inside its own window, so a quiet spell never floods
+        anyone with stale ones."""
+        now = self.clock()
+        rows = self.db.query(
+            "SELECT id, departure FROM cabs WHERE settled=0 AND departure > ? "
+            "AND departure < ?", (now - 2 * 3600, now + 65 * 60))
+        for c in rows:
+            d, cab = c["departure"], c["id"]
+            where, at = self._where(cab), self._when(d)
+            for rid_, email in self._member_rows(cab):
+                row = self._row(rid_)
+                if d - 60 * 60 <= now < d - REVEAL_BEFORE:
+                    self._notify(email, "soon", f"Leaving at {at} for {where}",
+                                 "About an hour to go. Check the pickup and your group chat.",
+                                 cab, rid_, f"soon:{cab}")
+                elif d - REVEAL_BEFORE <= now < d - checkin.OPENS_BEFORE:
+                    self._notify(email, "reveal", "See who you’re riding with",
+                                 f"Names and contacts for your {at} ride to {where} are in.",
+                                 cab, rid_, f"reveal:{cab}")
+                elif (d - checkin.OPENS_BEFORE <= now < d + checkin.CLOSES_AFTER
+                      and not row["checked_in"]):
+                    self._notify(email, "checkin_open", "Check in at the pickup",
+                                 f"Your {at} ride to {where}: tap to check in when you’re there.",
+                                 cab, rid_, f"checkin_open:{cab}")
+                if row["rode"] or row["checked_in"]:
+                    continue
+                for n, start, end in ((1, 30, 90), (2, 90, 120)):
+                    if d + start * 60 <= now < d + end * 60:
+                        self._notify(email, "confirm", "Did you take your ride?",
+                                     f"Tap “I took this ride” for your {at} ride to {where} "
+                                     "before it settles.", cab, rid_, f"confirm{n}:{cab}")
+        for r in self.db.query(
+                "SELECT q.id, q.email, q.destination, MAX(s.departure) AS last "
+                "FROM requests q JOIN request_slots s ON s.request_id=q.id "
+                "WHERE q.state='waiting' GROUP BY q.id, q.email, q.destination "
+                "HAVING MAX(s.departure) <= ? AND MAX(s.departure) > ?",
+                (now, now - 24 * 3600)):
+            self._notify(r["email"], "no_match", "Nobody joined your ride",
+                         f"No one was going to {places.PLACES.get(r['destination'], r['destination'])} "
+                         "at your times. Try posting more times.",
+                         None, r["id"], f"no_match:{r['id']}")
+
+    def notifications(self, email, limit=None, before=None):
+        """This student's notifications, newest first, in pages (T27, T29),
+        with how many are unread."""
+        self.regroup_due()
+        self.settle_due()
+        self.notify_due()
+        self._user(email)
+        limit = self._notify_limit(limit)
+        sql = "SELECT * FROM notifications WHERE email=?"
+        args = [email]
+        if before is not None:
+            try:
+                before = int(before)
+            except (TypeError, ValueError):
+                raise Error("before must be a notification id")
+            sql += " AND id < ?"
+            args.append(before)
+        rows = self.db.query(sql + " ORDER BY id DESC LIMIT ?", args + [limit + 1])
+        more = len(rows) > limit
+        rows = rows[:limit]
+        unread = self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
+                             "email=? AND read=0", (email,))["n"]
+        return {"notifications": [
+                    {"id": r["id"], "kind": r["kind"],
+                     "category": self.NOTIFY_CATEGORY.get(r["kind"], "group"),
+                     "title": r["title"], "body": r["body"], "trip": r["trip"],
+                     "request": r["request"], "at": r["created"],
+                     "read": bool(r["read"])} for r in rows],
+                "unread": unread,
+                "older": rows[-1]["id"] if more and rows else None}
+
+    def _notify_limit(self, limit):
+        if limit is None:
+            return self.NOTIFY_PAGE
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise Error("limit must be a whole number")
+        if limit < 1:
+            raise Error("a page holds at least one item")
+        return min(limit, self.NOTIFY_PAGE_MAX)
+
+    def read_notifications(self, email, ids=None, everything=False):
+        self._user(email)
+        with self.lock:
+            if everything:
+                self.db.execute("UPDATE notifications SET read=1 WHERE email=?",
+                                (email,))
+            else:
+                if not isinstance(ids, list) or not all(
+                        isinstance(i, int) and not isinstance(i, bool) for i in ids):
+                    raise Error("send the ids of the notifications you read")
+                for i in ids[:self.NOTIFY_PAGE_MAX]:
+                    self.db.execute("UPDATE notifications SET read=1 WHERE "
+                                    "email=? AND id=?", (email, i))
+            self.db.commit()
+        return self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
+                           "email=? AND read=0", (email,))["n"]
 
     def settle_due(self):
         """Settle every ride whose two-hour window has passed."""
@@ -1449,6 +1681,10 @@ class Store:
             else:
                 self._note(email, "cancel_early", 0, row["destination"])
             self._refill(cab_id)
+            if self._cab(cab_id) and self._member_count(cab_id) >= 2:
+                self._notify_cab(cab_id, "left", "A rider left your ride",
+                                 "Their seat is open again; someone may join.",
+                                 dedupe=f"left:{rid}")
             self.db.commit()
         return "cancelled"
 

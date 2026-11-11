@@ -196,6 +196,8 @@ button.row:active{background:var(--fill)}
 .feed-empty{text-align:center;color:var(--secondary);padding:30px 16px}
 .feed-empty b{display:block;color:var(--label);font-size:19px;margin-bottom:4px}
 .feed-empty .cap{margin-top:14px}
+.feed-more{text-align:center;margin:14px 0}
+.thread .older{display:block;margin:0 auto 8px}
 /* ride sheet */
 .ride-top{margin:6px 0 2px}
 .ride-top .t{display:block;font-size:26px;font-weight:700;letter-spacing:-.01em}
@@ -763,7 +765,8 @@ function setVehicle(v){
 }
 
 /* ---- step 0: every ride you can join (T24) --------------------------------- */
-const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', to: '', rides: [], loaded: false};
+const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', to: '', rides: [], loaded: false, next: null};
+const FEED_PAGE = 50, PAGE_MAX = 200;      // the server's page sizes (T27)
 const VEH_ICON = `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13v4H4z"/></svg>`;
 function inTime(t){
   const m = Math.round((t - Date.now()/1000) / 60);
@@ -782,16 +785,42 @@ function shareOf(total, people, mine){        // the same whole-rupee split as t
   for (let i = people - mine; i < people; i++) sum += each + (i < extra ? 1 : 0);
   return sum;
 }
-async function loadFeed(){
+/* the feed comes a page at a time (T27): `next` names where a page ended.
+   "Show more" (or scrolling to it) adds the next page; a reload fetches
+   as many rides as were on screen, so the list never shrinks under you. */
+async function loadFeed(more = false){
   if (!session) return;
+  // with a stop picked, the rides that pass it or can go on to it (T26)
+  const dir = feed.dir, to = feed.to ? `&to=${encodeURIComponent(feed.to)}` : '', key = dir + to;
+  const page = (after, n) => call('GET', `/browse?direction=${dir}${to}&limit=${Math.min(n, PAGE_MAX)}`
+    + (after ? `&after=${encodeURIComponent(after)}` : ''));
+  const moved = () => key !== feed.dir + (feed.to ? `&to=${encodeURIComponent(feed.to)}` : '');
   try{
-    // with a stop picked, the rides that pass it or can go on to it (T26)
-    const to = feed.to ? `&to=${encodeURIComponent(feed.to)}` : '';
-    feed.rides = (await call('GET', `/browse?direction=${feed.dir}${to}`)).rides;
+    if (more){
+      if (!feed.next || feed.fetching) return;
+      feed.fetching = true;
+      const out = await page(feed.next, FEED_PAGE);
+      if (moved()) return;
+      feed.rides = feed.rides.concat(out.rides); feed.next = out.next;
+    } else {
+      const want = Math.max(FEED_PAGE, feed.loaded ? feed.rides.length : 0);
+      let out = await page(null, want), rides = out.rides;
+      while (out.next && rides.length < want){
+        out = await page(out.next, want - rides.length);
+        rides = rides.concat(out.rides);
+      }
+      if (moved()) return;
+      feed.rides = rides; feed.next = out.next;
+    }
     feed.loaded = true;
   }catch (e){ if (e.message === 'signed out') return; }
+  finally{ if (more) feed.fetching = false; }
   renderFeed();
 }
+const feedMore = () => feed.next
+  ? `<p class="feed-more"><button type="button" class="cap" data-feed-more>Show more rides</button></p>` : '';
+const moreOnScroll = 'IntersectionObserver' in window
+  ? new IntersectionObserver(seen => { if (seen.some(e => e.isIntersecting)) loadFeed(true); }) : null;
 /* T26: a ride's stops, in the order the vehicle reaches them */
 const stopName = (id) => id === 'iitgn' ? 'IITGN campus' : placeName(id);
 const routeText = (stops) => stops.map(x => placeName(x.place)).join(' → ');
@@ -862,7 +891,7 @@ function renderFeed(){
     $('#feed').innerHTML = `<div class="feed-empty"><b>${filtered ? 'No rides match' : 'No rides to join yet'}</b>
       ${filtered ? (feed.day ? `Nothing yet on ${esc(dayName(new Date(feed.day + 'T12:00').getTime()/1000))}. Post one and others can join you.` : 'Try another day, vehicle or place.')
         : 'Be the first: post a ride and others can join you.'}
-      <br><button type="button" class="cap solid" data-feed-post>Post a ride</button></div>`;
+      <br><button type="button" class="cap solid" data-feed-post>Post a ride</button></div>${feedMore()}`;
   } else {
     const groups = {};
     shown.forEach((r, i) => (groups[dayKey(r.departure)] ||= []).push(r));
@@ -875,9 +904,13 @@ function renderFeed(){
           <span class="s">${VEH_ICON}${esc(vehicleName(r.vehicle))} · ${seatDots(r.going, r.seats)}
             ${r.seats_free === 1 ? 'last seat' : `${r.seats_free} seats left`}</span></span>
         <span class="price"><b>₹${r.fare.your_share}</b><small>each</small></span>
-      </button></li>`).join('')}</ul>`).join('');
+      </button></li>`).join('')}</ul>`).join('') + feedMore();
   }
   $$('[data-ride]').forEach(b => b.addEventListener('click', () => openRide(+b.dataset.ride)));
+  $$('[data-feed-more]').forEach(b => {
+    b.addEventListener('click', () => { b.disabled = true; loadFeed(true); });
+    if (moreOnScroll){ moreOnScroll.disconnect(); moreOnScroll.observe(b); }
+  });
   $$('[data-feed-post]').forEach(b => b.addEventListener('click', () => showStep(1)));
 }
 /* the ride sheet: what it costs, who you bring, join */
@@ -1265,16 +1298,30 @@ function pastCard(t){
       ${t.riders.map(r => riderRow(t, r)).join('')}${checkinRow(t)}${yours}</ul>${note}${threadBlock(t)}`);
 }
 const drafts = {};
-async function loadThread(rid){
+/* a chat shows its latest page of messages (T27); "Load older messages"
+   adds the page before the oldest shown, and refreshing keeps them */
+const threads = {};
+async function loadThread(rid, older = false){
   const box = document.getElementById('thread-' + rid);
   if (!box) return;
+  const t = threads[rid] ||= {msgs: new Map(), older: null, paged: false};
   try{
-    const msgs = (await call('GET', `/requests/${rid}/messages`)).messages;
+    if (older && !t.older) return;
+    const out = await call('GET', `/requests/${rid}/messages` + (older ? `?before=${encodeURIComponent(t.older)}` : ''));
+    out.messages.forEach(m => t.msgs.set(m.id, m));
+    if (older || !t.paged) t.older = out.older;
+    if (older) t.paged = true;
+    const msgs = [...t.msgs.values()].sort((a, b) => a.at - b.at || a.id - b.id);
     const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.innerHTML = msgs.length ? msgs.map(m => `<div class="bubble ${m.mine ? 'mine' : 'them'}">
+    const height = box.scrollHeight;
+    box.innerHTML = (t.older ? `<button type="button" class="cap older" data-older="${rid}">Load older messages</button>` : '')
+      + (msgs.length ? msgs.map(m => `<div class="bubble ${m.mine ? 'mine' : 'them'}">
         ${m.mine ? '' : `<span class="who">${esc(m.from.split('@')[0])}</span>`}${esc(m.body)}</div>`).join('')
-      : '<p class="none">No messages yet. Agree where to meet.</p>';
-    if (nearEnd) box.scrollTop = box.scrollHeight;   // don't yank someone reading back
+      : '<p class="none">No messages yet. Agree where to meet.</p>');
+    if (older) box.scrollTop += box.scrollHeight - height;   // stay on what you were reading
+    else if (nearEnd) box.scrollTop = box.scrollHeight;    // don't yank someone reading back
+    const more = box.querySelector('[data-older]');
+    if (more) more.addEventListener('click', () => { more.disabled = true; loadThread(rid, true); });
   }catch (_){ }
 }
 async function sendInThread(rid, input){
@@ -1317,7 +1364,8 @@ function renderTrips(){
       + section('Waiting for a group', mine.requests, requestCard)
       + (mine.past.length ? `<h2 class="sect sect-row">Past rides
           <button type="button" class="cap" data-clear-history>Clear</button></h2>
-          <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>` : '')
+          <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>`
+          + (mine.past_next ? `<p class="feed-more"><button type="button" class="cap" data-older-trips>Show older trips</button></p>` : '') : '')
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
   renderDetail();
   $$('#trips .compose').forEach(f => {
@@ -1338,6 +1386,9 @@ function renderTrips(){
     catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
   $$('#trips [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
+  $$('#trips [data-older-trips]').forEach(b => b.addEventListener('click', async () => {
+    b.disabled = true; pastWanted = mine.past.length + PAST_PAGE; await refresh();
+  }));
   $$('#trips [data-clear-history]').forEach(b => b.addEventListener('click', async () => {
     if (!confirm('Clear your past rides from this list? Rides still waiting to be settled stay. Your score is not affected.')) return;
     try {
@@ -1542,10 +1593,23 @@ async function loadPlaces(){
   catch (_) { /* keep the defaults above */ }
   renderPlaces();
 }
+/* /trips sends the newest PAST_PAGE past trips and `past_next` for older
+   ones (T27); after "Show older trips" a refresh fetches that many again */
+const PAST_PAGE = 20;
+let pastWanted = PAST_PAGE;
+async function loadMine(){
+  const out = await call('GET', '/trips');
+  while (out.past_next && out.past.length < pastWanted){
+    const more = await call('GET', `/trips?past_limit=${Math.min(pastWanted - out.past.length, 100)}`
+      + `&past_before=${encodeURIComponent(out.past_next)}`);
+    out.past = out.past.concat(more.past); out.past_next = more.past_next;
+  }
+  return out;
+}
 async function refresh(){
   if (!session) return;
   try{
-    const [m, out] = await Promise.all([call('GET', '/me'), call('GET', '/trips')]);
+    const [m, out] = await Promise.all([call('GET', '/me'), loadMine()]);
     showSignedIn(m); mine = {...out, loaded: true};
     if (openKey && tab !== 'trips') showTab('trips');   // reloaded on a trip
     renderTrips();

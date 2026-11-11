@@ -19,7 +19,7 @@ if __package__ in (None, ""):         # `python app/server.py` from the repo roo
 
 from app import matching, places       # noqa: E402
 from app.auth import AuthError         # noqa: E402
-from app.store import Error, NotYours, Store   # noqa: E402
+from app.store import Error, NotYours, Store, page_size   # noqa: E402
 
 # Google Identity Services is loaded from accounts.google.com and renders its
 # button and prompt in an iframe, so the policy must allow that origin for
@@ -72,17 +72,39 @@ SECURITY_HEADERS = (
 )
 
 
+MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T28)
+REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T28)
+
+
 def make_handler(store, verifier=None):
     class Handler(BaseHTTPRequestHandler):
+        # every connection holds a thread: one that sends nothing, or a
+        # request a byte at a time, is dropped rather than kept for ever
+        timeout = REQUEST_TIMEOUT
+
         def log_message(self, *a):      # keep the test output quiet
             pass
 
         # --- plumbing ------------------------------------------------
         def _drain(self):
             """Read the whole request body up front. Leaving it unread (say,
-            on a 404) makes some systems reset the connection."""
-            length = int(self.headers.get("Content-Length") or 0)
+            on a 404) makes some systems reset the connection.
+
+            A body larger than MAX_BODY is refused unread (T28): nothing the
+            app takes comes near it, and reading whatever length a client
+            claims would let one request fill the server's memory. Returns
+            an error to send instead of routing, or None."""
+            self._raw = b""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                return 400, {"error": "bad request: Content-Length"}
+            if length > MAX_BODY:
+                self.close_connection = True       # the body stays unread
+                return 413, {"error": f"a request body is at most {MAX_BODY} bytes"}
             self._raw = self.rfile.read(length) if length > 0 else b""
+            return None
 
         def _body(self):
             if not self._raw:
@@ -127,6 +149,11 @@ def make_handler(store, verifier=None):
             if self.command != "HEAD":
                 self.wfile.write(body)
             return None
+
+        def _query(self):
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            return lambda k, d=None: qs.get(k, [d])[0]
 
         def _token(self):
             header = self.headers.get("Authorization", "")
@@ -184,12 +211,14 @@ def make_handler(store, verifier=None):
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["browse"]:
-                    # the front page's feed of rides to join (T24)
-                    from urllib.parse import parse_qs, urlparse
-                    qs = parse_qs(urlparse(self.path).query)
-                    way = qs.get("direction", [None])[0]
-                    to = qs.get("to", [None])[0]          # T26: your stop
-                    return 200, {"rides": store.browse(self._who(), way, to)}
+                    # the front page's feed of rides to join (T24), a page
+                    # at a time: `limit`, and `after` = the last page's
+                    # `next` (T27)
+                    # `to` = your stop (T26)
+                    get = self._query()
+                    return 200, store.browse_page(
+                        self._who(), get("direction"), get("to"),
+                        get("limit"), get("after"))
 
                 if parts and parts[0] == "blocks" and len(parts) <= 2:
                     # people this student never shares a cab with (T25)
@@ -226,13 +255,26 @@ def make_handler(store, verifier=None):
                     return 200, store.profile(self._who())
 
                 if method == "GET" and parts == ["trips"]:
-                    # trips, waiting requests and past rides as objects
-                    return 200, store.my_trips(self._who())
+                    # trips, waiting requests and past rides as objects; the
+                    # past a page at a time: `past_limit`, `past_before` =
+                    # the last page's `past_next` (T27)
+                    get = self._query()
+                    return 200, store.my_trips(
+                        self._who(), get("past_limit") or store.PAST_PAGE,
+                        get("past_before"))
 
                 if parts == ["requests"]:
                     who = self._who()
                     if method == "GET":        # only ever your own (T4)
-                        return 200, {"requests": store.my_requests(who)}
+                        # newest first, a page at a time: `limit`, and
+                        # `before` = the last page's `next` (T27)
+                        get = self._query()
+                        size = page_size(get("limit"), store.PAST_PAGE,
+                                         store.PAST_PAGE_MAX)
+                        page = store.my_requests(who, size + 1, get("before"))
+                        return 200, {"requests": page[:size],
+                                     "next": (page[size - 1]["request"]
+                                              if len(page) > size else None)}
                     if method == "POST":
                         b = self._body()       # any "name" sent is ignored (T14)
                         rid = store.post_request(
@@ -259,11 +301,15 @@ def make_handler(store, verifier=None):
                         store.dismiss_notice(who, rid)
                         return 200, store.view(who, rid)
                     if tail == "messages":
+                        # the latest page; `before` = a page's `older` (T27)
+                        get = self._query()
                         if method == "GET":
-                            return 200, {"messages": store.messages(who, rid)}
+                            return 200, store.messages_page(
+                                who, rid, get("limit") or store.CHAT_PAGE,
+                                get("before"))
                         if method == "POST":
                             store.send_message(who, rid, self._body().get("body"))
-                            return 201, {"messages": store.messages(who, rid)}
+                            return 201, store.messages_page(who, rid)
                     if method == "POST" and tail == "rode":
                         store.confirm_ride(who, rid)
                         return 200, store.view(who, rid)
@@ -336,7 +382,9 @@ def make_handler(store, verifier=None):
             self.end_headers()
 
         def do_GET(self):
-            self._drain()
+            refused = self._drain()
+            if refused:
+                return self._send(*refused)
             if self._redirected():
                 return
             out = self._route("GET")
@@ -344,7 +392,9 @@ def make_handler(store, verifier=None):
                 self._send(*out)
 
         def do_POST(self):
-            self._drain()
+            refused = self._drain()
+            if refused:
+                return self._send(*refused)
             if self._redirected():
                 return
             self._send(*self._route("POST"))

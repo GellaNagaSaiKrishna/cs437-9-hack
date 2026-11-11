@@ -411,6 +411,7 @@ class Store:
                 (rid, s))
         self._place(rid)
         self.db.commit()
+        self._touch([email], feed=True)        # a new ride in the feed (T31)
         return rid
 
     # --- reading the database as matcher objects ---------------------
@@ -590,6 +591,7 @@ class Store:
         # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
                         "accepted=1 WHERE id=?", (cab_id, rid))
+        self._touch_cab(cab_id, feed=True)
         # T29: you have a ride; the others hear someone joined (never who)
         cab = self._cab(cab_id)
         where, at = self._where(cab_id), self._when(cab["departure"])
@@ -613,6 +615,8 @@ class Store:
         one of them; offering it again would hold one time twice. The time
         it was seated at is always kept."""
         row = self._row(rid)
+        self._touch_cab(row["cab_id"], feed=True)
+        self._touch([row["email"]])
         seated = self._cab(row["cab_id"])["departure"] if row["cab_id"] else None
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
@@ -1129,6 +1133,7 @@ class Store:
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
                 (row["cab_id"], self._handle(email), body, self.clock()))
+            self._touch_cab(row["cab_id"])          # the chat, live (T31)
             # T29: the others hear it, by handle only, like the chat (T16)
             self._notify_cab(row["cab_id"], "message",
                              f"New message · {self._where(row['cab_id'])} ride",
@@ -1449,6 +1454,69 @@ class Store:
                                created - credibility.REPORT_WINDOW))["n"]
         return earlier < credibility.REPORT_CAP
 
+    # --- live updates (T31) --------------------------------------------
+    # A change counter per student and one for the feed. A write bumps the
+    # counters of everyone it affects once it has committed; the live
+    # connection (GET /events) waits on them and tells the page what to
+    # reload. In memory: one server process, as deployed; the page still
+    # polls slowly in case its connection drops.
+    def _bus(self):
+        if not hasattr(self, "_bus_cv"):
+            self._bus_cv = threading.Condition()
+            self._bus_ver, self._bus_feed = {}, 0
+        return self._bus_cv
+
+    def _touch(self, emails=(), feed=False):
+        emails = [e for e in emails if e]
+
+        def bump():
+            with self._bus():
+                for e in emails:
+                    self._bus_ver[e] = self._bus_ver.get(e, 0) + 1
+                if feed:
+                    self._bus_feed += 1
+                self._bus_cv.notify_all()
+        self.lock.after_commit(bump)
+
+    def _touch_cab(self, cab_id, feed=False):
+        if cab_id:
+            self._touch(self._member_emails(cab_id), feed)
+
+    def changes(self, email):
+        with self._bus():
+            return (self._bus_ver.get(email, 0), self._bus_feed)
+
+    def wait_change(self, email, seen, timeout):
+        """Block until `email`'s trips or the feed change from `seen`, or
+        `timeout` seconds pass; returns the new (mine, feed) counters."""
+        with self._bus():
+            self._bus_cv.wait_for(lambda: self.changes(email) != seen, timeout)
+            return self.changes(email)
+
+    LIVE_TICKET_LIFE = 60
+
+    def live_ticket(self, email):
+        """A one-time ticket to open the live connection: an EventSource
+        cannot send the session header, and the session must not appear in
+        a URL, so the page swaps it for this short-lived ticket."""
+        self._user(email)
+        with self._bus():
+            tickets = getattr(self, "_tickets", {})
+            now = self.clock()
+            tickets = {k: v for k, v in tickets.items() if v[1] > now}
+            ticket = secrets.token_urlsafe(18)
+            tickets[ticket] = (email, now + self.LIVE_TICKET_LIFE)
+            self._tickets = tickets
+        return ticket
+
+    def use_ticket(self, ticket):
+        with self._bus():
+            tickets = getattr(self, "_tickets", {})
+            email, expires = tickets.pop(ticket, (None, 0))
+        if not email or expires <= self.clock():
+            raise auth.AuthError("that live-updates ticket is not valid")
+        return email
+
     # --- notifications (T29) -------------------------------------------
     # every kind belongs to a category a student can switch off in Settings
     NOTIFY_CATEGORY = {
@@ -1492,6 +1560,7 @@ class Store:
         """Tell one student something, unless they switched that kind off.
         With `dedupe`, at most once per student, however often it is tried.
         Never a name or address before the reveal: callers say "a rider"."""
+        self._touch([email])                   # their trips changed (T31)
         category = self.NOTIFY_CATEGORY[kind]
         row = self.db.one("SELECT enabled FROM notification_prefs WHERE email=? "
                           "AND category=?", (email, category))
@@ -1696,6 +1765,8 @@ class Store:
             else:
                 self._note(email, "cancel_early", 0, row["destination"])
             self._refill(cab_id)
+            self._touch_cab(cab_id, feed=True)
+            self._touch([email])
             if self._cab(cab_id) and self._member_count(cab_id) >= 2:
                 self._notify_cab(cab_id, "left", "A rider left your ride",
                                  "Their seat is open again; someone may join.",
@@ -1948,6 +2019,8 @@ class Store:
         quote = self._check_quote(quote, row["destination"], row["vehicle"])
         with self.lock:
             self.db.execute("UPDATE requests SET quote=? WHERE id=?", (quote, rid))
+            self._touch_cab(row["cab_id"], feed=True)      # their fares move
+            self._touch([email], feed=True)
             self.db.commit()
         return quote
 

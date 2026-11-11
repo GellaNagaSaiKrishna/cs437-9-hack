@@ -4128,5 +4128,64 @@ class T30_RealPricesFromRiders(unittest.TestCase):
         self.assertEqual(app.call("POST", f"/requests/{a}/quote", {"quote": quote}, sb)[0], 403)
 
 
+
+class T31_ChangesReachThePageAsTheyHappen(unittest.TestCase):
+    def test_a_message_wakes_the_co_rider(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        seen = s.changes(B)
+        got = []
+        waiter = threading.Thread(target=lambda: got.append(s.wait_change(B, seen, 5)))
+        waiter.start()
+        s.send_message(A, a, "on my way")
+        waiter.join(6)
+        self.assertTrue(got and got[0][0] > seen[0])
+
+    def test_a_new_ride_elsewhere_changes_the_feed(self):
+        s = fresh(A, C)
+        seen = s.changes(C)
+        post(s, A, destination="airport")
+        mine, feed = s.changes(C)
+        self.assertEqual(mine, seen[0])
+        self.assertGreater(feed, seen[1])
+
+    def test_nothing_is_announced_before_the_write_commits(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        seen = s.changes(B)
+        with s.lock:
+            s.send_message(A, a, "inside a write")
+            self.assertEqual(s.changes(B), seen)      # not yet
+        self.assertNotEqual(s.changes(B), seen)        # now
+
+    def test_the_stream_over_http(self):
+        import socket
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        app = live(self, s)
+        self.assertEqual(app.call("POST", "/events/ticket", {})[0], 401)
+        self.assertEqual(app.call("GET", "/events?ticket=nope")[0], 401)
+        sb = app.sign_in(B)
+        ticket = json.loads(app.call("POST", "/events/ticket", {}, sb)[1])["ticket"]
+        host, port = app.base.split("//")[1].split(":")
+        sock = socket.create_connection((host, int(port)), timeout=5)
+        sock.sendall(f"GET /events?ticket={ticket} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        buf = b""
+        while b"event: hello" not in buf:
+            buf += sock.recv(4096)
+        self.assertIn(b"text/event-stream", buf)
+        s.send_message(A, a, "here")
+        while b"event: change" not in buf:
+            buf += sock.recv(4096)
+        self.assertIn(b'"mine": true', buf)
+        sock.close()
+        s._touch([B])           # the closed stream finds out at once and ends
+        # a ticket works once (the test server is single-threaded, so ask
+        # the store rather than open a second connection)
+        from app.auth import AuthError
+        with self.assertRaises(AuthError):
+            s.use_ticket(ticket)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -534,6 +534,22 @@ from. The app still never takes payment (T13).
   little; a blank quote is fine, while a non-number, a fraction, or a price
   far off the rate card is refused; a quote can be added later.
 
+### T31 — Changes reach the page as they happen
+While the app is open it keeps one live connection (`GET /events`, opened
+with a one-time ticket from `POST /events/ticket`, so the session never
+appears in a URL). The moment something changes for a student - a message,
+someone joining or leaving, a fare or price change, a check-in, a regroup, a
+settlement, a notification - or the feed changes, the server tells the page,
+which reloads just that; nobody has to refresh. A change is announced only
+after it is committed, so the page never re-reads old data. The connection
+sends a heartbeat every 15 seconds and is renewed every 30 minutes; if it
+drops, the page reconnects and still polls slowly meanwhile. A ticket works
+once, for a minute, and only for its own student.
+- *Test:* a co-rider's message wakes the waiting connection with "mine"; a
+  new ride elsewhere wakes it with "feed"; nothing wakes it before the write
+  commits; over HTTP a ticket needs a session, works once, and the stream
+  sends a change event when a co-rider writes.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

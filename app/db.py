@@ -55,6 +55,7 @@ class Transaction:
         self._depth = 0
         self._tx = None
         self.owner = None           # the thread inside the block, if any
+        self._after = []            # run once the outermost block commits
 
     def __enter__(self):
         self._mutex.acquire()
@@ -77,10 +78,23 @@ class Transaction:
                     self.db.conn.rollback()
         finally:
             self._depth -= 1
+            after = []
             if self._depth == 0:
                 self.owner = None
+                after, self._after = self._after, []
             self._mutex.release()
+        if kind is None:
+            for fn in after:            # only for a write that committed
+                fn()
         return False
+
+    def after_commit(self, fn):
+        """Run `fn` when the write in progress has committed, or now if there
+        is none, so whoever it tells reads the new data, never the old."""
+        if self._depth and self.owner == threading.get_ident():
+            self._after.append(fn)
+        else:
+            fn()
 
     @property
     def active(self):

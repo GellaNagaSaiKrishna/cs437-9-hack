@@ -377,6 +377,13 @@ dialog::backdrop{background:var(--scrim)}
 /* ---- group thread (T16): bubbles, iMessage style -------------------------- */
 .thread{padding:10px 12px 12px;display:flex;flex-direction:column;gap:6px;
         max-height:42vh;overflow:auto}
+/* on the Chat tab: a fixed-height panel; messages scroll, the box stays */
+.tpane.chat > .hdr, .tpane.chat > .ftr{display:none}
+.tpane.chat > .list{display:flex;flex-direction:column;margin:0}
+.tpane.chat > .list > li{display:flex;flex-direction:column;flex:1;min-height:0}
+.tpane.chat .thread{flex:1;max-height:none;min-height:0;overscroll-behavior:contain}
+.tpane.chat .compose{flex:none;border-top:.5px solid var(--sep)}
+.tpane.chat{min-height:0}
 .bubble{max-width:78%;padding:8px 12px;border-radius:18px;font-size:16px;
         line-height:1.3;overflow-wrap:anywhere}
 .bubble.them{align-self:flex-start;background:var(--fill);color:var(--label);
@@ -1480,7 +1487,10 @@ async function loadThread(rid, older = false){
     if (older || !t.paged) t.older = out.older;
     if (older) t.paged = true;
     const msgs = [...t.msgs.values()].sort((a, b) => a.at - b.at || a.id - b.id);
-    const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    // the first load starts at the newest message; after that, follow new
+    // ones only if you were already at the bottom
+    const nearEnd = !box.dataset.loaded || box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.dataset.loaded = '1';
     const height = box.scrollHeight;
     box.innerHTML = (t.older ? `<button type="button" class="cap older" data-older="${rid}">Load older messages</button>` : '')
       + (msgs.length ? msgs.map(m => `<div class="bubble ${m.mine ? 'mine' : 'them'}">
@@ -1627,7 +1637,7 @@ function renderDetail(){
           <span class="s">${esc(dirName(x.direction))} · ${esc(fmt(when))}${when > Date.now()/1000 ? ' · ' + esc(inTime(when)) : ''}</span></span>
         ${c.pill}
       </div>
-      <div class="tsum-mid">
+      <div class="tsum-mid"${t === 'chat' ? ' hidden' : ''}>
         ${share !== null ? `<span class="tsum-share"><b>₹${share}</b><small>your share</small></span>` : ''}
         <span class="tsum-meta">${esc(vehicleName(x.vehicle))} · ${esc(plural(x.people || (x.riders || []).length, 'person', 'people'))}</span>
       </div>
@@ -1638,11 +1648,21 @@ function renderDetail(){
       <button type="button" role="tab" data-ttab="chat" aria-pressed="${t === 'chat'}">Chat${unread ? ` <span class="tbadge">${unread}</span>` : ''}</button>
       <button type="button" role="tab" data-ttab="fare" aria-pressed="${t === 'fare'}">Fare</button>
     </div>
-    <div class="tpane">${t === 'chat' ? c.parts.chat : t === 'fare' ? fareBlock(x, {bare: true}) : c.parts.ride}</div>`;
+    <div class="tpane${t === 'chat' ? ' chat' : ''}">${t === 'chat' ? c.parts.chat : t === 'fare' ? fareBlock(x, {bare: true}) : c.parts.ride}</div>`;
   $$('[data-ttab]').forEach(b => b.addEventListener('click', () => showTripTab(b.dataset.ttab)));
   $$('[data-go-chat]').forEach(b => b.addEventListener('click', () => showTripTab('chat')));
-  if (t === 'chat') readChat(x.trip);
+  if (t === 'chat'){ readChat(x.trip); requestAnimationFrame(fitChat); }
 }
+/* the chat fills the screen down to the tab bar: messages scroll inside it
+   and the box to type in stays at the bottom, like WhatsApp */
+function fitChat(){
+  const list = document.querySelector('.tpane.chat .list');
+  if (!list) return;
+  const bar = document.querySelector('.tabs');
+  const bottom = (bar ? bar.getBoundingClientRect().top : innerHeight) - 10;
+  list.style.height = Math.max(260, bottom - list.getBoundingClientRect().top) + 'px';
+}
+addEventListener('resize', fitChat);
 /* the one thing to do now, as a big button: check in at the pickup, say
    you rode, or talk to your group */
 function primaryAction(x){
@@ -1687,12 +1707,51 @@ addEventListener('popstate', () => {
 });
 // new messages appear without a reload while My trips is on screen (T16)
 setInterval(() => {
-  if (document.hidden || tab !== 'trips') return;
+  if (document.hidden || tab !== 'trips' || liveOn) return;
   $$('#trips .thread').forEach(box => loadThread(box.id.slice('thread-'.length)));
 }, 8000);
 async function act(id, what, done){
   try { await call('POST', `/requests/${id}/${what}`, {}); say(done, 'good'); await refresh(); }
   catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+
+/* ---- live updates (T31) ------------------------------------------------------- */
+/* one live connection: the server says when something changed for you or in
+   the feed, and the page reloads just that. The timers below stay as a slow
+   backup for when the connection is down. */
+let live = null, liveOn = false, liveWant = {mine: false, feed: false}, liveTimer = null;
+async function connectLive(){
+  if (!session || live || !('EventSource' in window)) return;
+  live = 'opening';
+  try{
+    const {ticket} = await call('POST', '/events/ticket', {});
+    const es = new EventSource('/events?ticket=' + encodeURIComponent(ticket));
+    live = es;
+    es.addEventListener('hello', () => { liveOn = true; });
+    es.addEventListener('change', (e) => {
+      let d = {}; try { d = JSON.parse(e.data); } catch (_) {}
+      liveWant.mine ||= !!d.mine; liveWant.feed ||= !!d.feed;
+      clearTimeout(liveTimer);
+      liveTimer = setTimeout(applyLive, 200);        // several changes, one reload
+    });
+    es.onerror = () => {                             // tickets work once: get a new one
+      es.close(); if (live === es) live = null; liveOn = false;
+      if (session) setTimeout(connectLive, 3000);
+    };
+  }catch (_){ live = null; liveOn = false; if (session) setTimeout(connectLive, 10000); }
+}
+function stopLive(){
+  if (live && live.close) live.close();
+  live = null; liveOn = false;
+}
+async function applyLive(){
+  const want = liveWant; liveWant = {mine: false, feed: false};
+  if (want.mine){
+    await refresh();                                 // trips, fares, notifications
+    $$('#trips .thread').forEach(box => loadThread(box.id.slice('thread-'.length)));
+  } else if (want.feed && tab === 'find' && step === 0 && !$('#ride').open){
+    loadFeed();
+  }
 }
 
 /* ---- notifications (T29) ------------------------------------------------------ */
@@ -1715,6 +1774,12 @@ async function loadNotes(older = false){
     }
     notes.unread = out.unread; notes.older = older ? out.older : (notes.older || out.older);
   }catch (e){ return; }
+  // reading a chat: its new messages are read already (no badge on it)
+  if (tab === 'trips' && openKey && tripTab[openKey] === 'chat' && cards[openKey] && !document.hidden){
+    readChat(cards[openKey].x.trip);
+    const badge = document.querySelector('[data-ttab="chat"] .tbadge');
+    if (badge) badge.remove();
+  }
   renderBell();
   if ($('#notes').open) renderNotes();
 }
@@ -1879,6 +1944,7 @@ function showSignedIn(m){
   if ($('#find').hidden && $('#trips').hidden && $('#settings').hidden) showTab('find');
 }
 function signedOut(text){
+  stopLive();
   session = null; store.clear();
   $('#signin').hidden = false; $('#find').hidden = true; $('#trips').hidden = true;
   $('#settings').hidden = true;
@@ -1949,6 +2015,7 @@ async function refresh(){
     renderTrips();
     if (tab === 'find' && step === 0) loadFeed();       // your own trips drop out of it
     loadNotes();
+    connectLive();
   }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 
@@ -1968,7 +2035,7 @@ $('#note-perm').addEventListener('click', async () => {
   renderPerm();
 });
 // new notifications every 20 seconds, and as soon as the app comes back
-setInterval(() => { if (session) loadNotes(); }, 20000);
+setInterval(() => { if (session && !liveOn) loadNotes(); }, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && session) loadNotes(); });
 $('#block-form').addEventListener('submit', addBlock);
 $('#open-account').addEventListener('click', () => $('#sheet').showModal());
@@ -2010,7 +2077,7 @@ $('#feed-q').addEventListener('input', (e) => {
 $('#feed-date').addEventListener('change', (e) => { if (e.target.value){ feed.day = e.target.value; renderFeed(); } });
 $('#ride').addEventListener('click', (e) => { if (e.target === $('#ride')) $('#ride').close(); });
 // the feed stays current while it is on screen
-setInterval(() => { if (!document.hidden && tab === 'find' && step === 0 && !$('#ride').open) loadFeed(); }, 30000);
+setInterval(() => { if (!liveOn && !document.hidden && tab === 'find' && step === 0 && !$('#ride').open) loadFeed(); }, 30000);
 $$('[data-dir]').forEach(b => b.addEventListener('click', () => {
   draft.direction = b.dataset.dir;
   $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -2047,7 +2114,11 @@ async function restore(){
   setupGoogle();
   session = store.get();
   if (session) await restore();
-  setInterval(refresh, 15000);
+  // a slow backup: every 15 s without a live connection, every minute with one
+  let lastFull = Date.now();
+  setInterval(() => {
+    if (!liveOn || Date.now() - lastFull > 60000){ lastFull = Date.now(); refresh(); }
+  }, 15000);
 })();
 </script>
 </body>

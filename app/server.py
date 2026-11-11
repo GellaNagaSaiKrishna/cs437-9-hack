@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import pathlib
+import time
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -232,6 +233,11 @@ def make_handler(store, verifier=None):
                         store.unblock(who, self._body().get("email"))
                         return 200, {"blocked": store.blocked(who)}
 
+                if method == "POST" and parts == ["events", "ticket"]:
+                    return 200, {"ticket": store.live_ticket(self._who())}
+                if method == "GET" and parts == ["events"]:
+                    return self._live()
+
                 if parts and parts[0] == "notifications":
                     # what happened, reminders, and which kinds to send (T29)
                     who = self._who()
@@ -404,6 +410,41 @@ def make_handler(store, verifier=None):
             self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        # --- live updates (T31): Server-Sent Events -----------------------
+        LIVE_BEAT = 15            # seconds between heartbeats
+        LIVE_MAX = 30 * 60        # a connection lasts this long, then the
+                                  # page reconnects with a new ticket
+
+        def _live(self):
+            from urllib.parse import parse_qs, urlparse
+            ticket = parse_qs(urlparse(self.path).query).get("ticket", [""])[0]
+            email = store.use_ticket(ticket)          # AuthError -> 401
+            self.send_response(200)
+            self._secure()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            seen = store.changes(email)
+            started = time.monotonic()
+            try:
+                self.wfile.write(b"retry: 3000\nevent: hello\ndata: {}\n\n")
+                self.wfile.flush()
+                while time.monotonic() - started < self.LIVE_MAX:
+                    now = store.wait_change(email, seen, self.LIVE_BEAT)
+                    if now == seen:
+                        self.wfile.write(b": beat\n\n")
+                    else:
+                        data = json.dumps({"mine": now[0] != seen[0],
+                                           "feed": now[1] != seen[1]})
+                        self.wfile.write(f"event: change\ndata: {data}\n\n".encode())
+                        seen = now
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass                                   # the page went away
+            self.close_connection = True
+            return None
 
         def do_GET(self):
             refused = self._drain()

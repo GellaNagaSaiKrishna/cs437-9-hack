@@ -146,6 +146,52 @@ button.row:active{background:var(--fill)}
 .stepper button:disabled{color:var(--secondary);opacity:.45;cursor:default}
 .stepper button:not(:disabled):active{background:var(--fill-2)}
 
+/* ---- home feed (T24): Uber-style ride cards --------------------------- */
+.where{display:flex;align-items:center;gap:10px;background:var(--cell);border-radius:14px;
+       padding:0 16px;min-height:54px;margin:6px 0 14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.where .icon{width:22px;height:22px;flex:none}
+.where input{flex:1;min-width:0;border:0;background:none;font-size:18px;font-weight:600;
+             color:var(--label);padding:14px 0;outline:none}
+.where input::placeholder{color:var(--secondary);font-weight:500}
+.where:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+#feed .sect{font-size:20px;margin:18px 0 8px}
+.chip-group{display:flex;gap:8px;flex:none}
+#feed-days:not(:empty){padding-right:10px;margin-right:2px;border-right:1px solid var(--sep)}
+.seg + .chips{margin-top:12px}
+.rides{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.ride{display:flex;align-items:center;gap:14px;width:100%;border:0;text-align:left;cursor:pointer;
+      background:var(--cell);color:var(--label);border-radius:18px;padding:14px 16px;
+      box-shadow:0 1px 3px rgba(0,0,0,.08);transition:transform .12s}
+.ride:active{transform:scale(.985);background:var(--fill)}
+.ride .when{flex:none;width:66px}
+.ride .when b{display:block;font-size:21px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.ride .when small{display:block;font-size:13px;color:var(--secondary);margin-top:1px}
+.ride .what{flex:1;min-width:0}
+.ride .what .t{display:block;font-size:17px;font-weight:600;overflow-wrap:anywhere}
+.ride .what .s{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;color:var(--secondary);margin-top:3px}
+.ride .what .s .icon{width:16px;height:16px}
+.ride .price{flex:none;text-align:right}
+.ride .price b{display:block;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+.ride .price small{font-size:12px;color:var(--secondary)}
+.dots{display:inline-flex;gap:3px;vertical-align:middle}
+.dots i{width:9px;height:9px;border-radius:50%;background:var(--label)}
+.dots i.free{background:none;box-shadow:inset 0 0 0 1.5px var(--secondary)}
+.feed-empty{text-align:center;color:var(--secondary);padding:30px 16px}
+.feed-empty b{display:block;color:var(--label);font-size:19px;margin-bottom:4px}
+.feed-empty .cap{margin-top:14px}
+/* ride sheet */
+.ride-top{margin:6px 0 2px}
+.ride-top .t{display:block;font-size:26px;font-weight:700;letter-spacing:-.01em}
+.ride-top .s{display:block;font-size:15px;color:var(--secondary);margin-top:2px}
+.ride-seats{display:flex;align-items:center;gap:10px;margin:12px 0 0;font-size:15px}
+.ride-seats .dots i{width:13px;height:13px}
+.ride-share{display:flex;align-items:baseline;gap:8px;margin:18px 0 0}
+.ride-share b{font-size:40px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.ride-share span{color:var(--secondary);font-size:15px}
+.join-btn{width:100%;min-height:54px;border:0;border-radius:14px;margin:18px 0 6px;cursor:pointer;
+          background:var(--label);color:var(--bg);font-size:18px;font-weight:700}
+.join-btn:disabled{opacity:.5;cursor:default}
+
 /* day chips */
 .chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;margin:0 -2px;
        scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -322,11 +368,34 @@ dialog::backdrop{background:var(--scrim)}
 
   <!-- find a ride -->
   <section id="find" hidden>
-    <h1 class="large">Find a ride</h1>
-    <div class="progress" aria-hidden="true"><div class="bar"><i id="bar"></i></div><span id="stepno">1 of 4</span></div>
+    <h1 class="large" id="find-h1">Find a ride</h1>
+    <div class="progress" id="progress" aria-hidden="true"><div class="bar"><i id="bar"></i></div><span id="stepno">1 of 4</span></div>
     <p class="sr" id="step-sr" aria-live="polite"></p>
 
-    <div id="active" hidden></div>
+    <!-- 0: every ride you can join (T24) -->
+    <div class="step" data-step="0">
+      <h1 class="large">Where to?</h1>
+      <label class="where">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <span class="sr">Search destinations</span>
+        <input id="feed-q" type="search" placeholder="Search a place" autocomplete="off">
+      </label>
+      <div id="active" hidden></div>
+      <div class="seg" role="group" aria-label="Direction">
+        <button type="button" data-feed-dir="from_campus" aria-pressed="true">Leaving campus</button>
+        <button type="button" data-feed-dir="to_campus" aria-pressed="false">Back to campus</button>
+      </div>
+      <div class="chips">
+        <span class="chip-group" id="feed-days" role="group" aria-label="Day"></span>
+        <span class="chip-group" id="feed-veh" role="group" aria-label="Vehicle">
+          <button type="button" class="chip" data-feed-veh="" aria-pressed="true">Any vehicle</button>
+          <button type="button" class="chip" data-feed-veh="cab" aria-pressed="false">Cab</button>
+          <button type="button" class="chip" data-feed-veh="auto" aria-pressed="false">Auto</button>
+        </span>
+      </div>
+      <div id="feed" aria-live="polite"></div>
+      <p class="ftr">You see how many are going and the room left, never who. Names appear 15 minutes before, once everyone accepts.</p>
+    </div>
 
     <!-- 1 -->
     <div class="step" data-step="1">
@@ -420,6 +489,11 @@ dialog::backdrop{background:var(--scrim)}
     </button>
   </nav>
 </div>
+
+<dialog id="ride" aria-labelledby="ride-place">
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-in" id="ride-in"></div>
+</dialog>
 
 <dialog id="sheet" aria-labelledby="sheet-name">
   <div class="grab" aria-hidden="true"></div>
@@ -562,11 +636,12 @@ function showTab(which){
 
 function updateChrome(){
   const finding = tab === 'find';
-  $('#back').hidden = !((finding && step > 1) || (tab === 'trips' && openKey));
-  $('#back').setAttribute('aria-label', finding ? 'Back to the previous question' : 'Back to My trips');
+  $('#back').hidden = !((finding && step > 0) || (tab === 'trips' && openKey));
+  $('#back').setAttribute('aria-label', finding ? (step === 1 ? 'Back to rides' : 'Back to the previous question') : 'Back to My trips');
   $('#actions').hidden = !finding;
   const p = $('#primary'), s = $('#secondary');
   s.hidden = true; p.hidden = false; p.disabled = false;
+  if (step === 0){ p.textContent = 'Post a ride'; }
   if (step === 1){ p.textContent = 'Next'; p.disabled = !draft.destination; }
   if (step === 2){ p.textContent = 'See who’s going'; }
   if (step === 3){ p.hidden = true; s.hidden = false; s.textContent = 'Post my own times instead'; }
@@ -574,8 +649,10 @@ function updateChrome(){
 }
 
 function showStep(n, focus = true){
-  step = Math.min(LAST, Math.max(1, n));
+  step = Math.min(LAST, Math.max(0, n));
   $$('.step').forEach(el => el.hidden = +el.dataset.step !== step);
+  $('#find-h1').hidden = $('#progress').hidden = step === 0;
+  if (step === 0) loadFeed();
   $('#bar').style.width = `${step / LAST * 100}%`;
   $('#stepno').textContent = `${step} of ${LAST}`;
   $('#step-sr').textContent = `Step ${step} of ${LAST}`;
@@ -627,6 +704,136 @@ function setVehicle(v){
   const c = VEHICLES[v];
   $('#cap-note').textContent = `${vehicleName(v)}: up to ${plural(c.seats, 'person', 'people')}, ` +
     `${plural(c.suitcases, 'suitcase')} and ${plural(c.handbags, 'handbag')} between everyone.`;
+}
+
+/* ---- step 0: every ride you can join (T24) --------------------------------- */
+const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', rides: [], loaded: false};
+const VEH_ICON = `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13v4H4z"/></svg>`;
+function inTime(t){
+  const m = Math.round((t - Date.now()/1000) / 60);
+  if (m < 60) return `in ${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `in ${h}h${m % 60 ? ` ${m % 60}m` : ''}` : '';   // the day heading says it
+}
+function seatDots(going, seats){
+  let dots = '';
+  for (let i = 0; i < seats; i++) dots += i < going ? '<i></i>' : '<i class="free"></i>';
+  return `<span class="dots" aria-hidden="true">${dots}</span>`;
+}
+function shareOf(total, people, mine){        // the same whole-rupee split as the server
+  const each = Math.floor(total / people), extra = total % people;
+  let sum = 0;
+  for (let i = people - mine; i < people; i++) sum += each + (i < extra ? 1 : 0);
+  return sum;
+}
+async function loadFeed(){
+  if (!session) return;
+  try{
+    feed.rides = (await call('GET', `/browse?direction=${feed.dir}`)).rides;
+    feed.loaded = true;
+  }catch (e){ if (e.message === 'signed out') return; }
+  renderFeed();
+}
+function renderFeed(){
+  const q = feed.q.trim().toLowerCase();
+  const byPlace = feed.rides.filter(r => !q || placeName(r.destination).toLowerCase().includes(q));
+  const days = [...new Set(byPlace.map(r => dayKey(r.departure)))];
+  if (feed.day && !days.includes(feed.day)) feed.day = '';
+  $('#feed-days').innerHTML = days.length > 1 ? [['', 'All days'], ...days.map(k =>
+      [k, dayName(byPlace.find(r => dayKey(r.departure) === k).departure)])]
+    .map(([k, label]) => `<button type="button" class="chip" data-feed-day="${k}" aria-pressed="${feed.day === k}">${esc(label)}</button>`).join('') : '';
+  $$('[data-feed-day]').forEach(b => b.addEventListener('click', () => { feed.day = b.dataset.feedDay; renderFeed(); }));
+  const shown = byPlace.filter(r => (!feed.day || dayKey(r.departure) === feed.day)
+                                 && (!feed.vehicle || r.vehicle === feed.vehicle));
+  if (!feed.loaded){ $('#feed').innerHTML = `<p class="feed-empty">Looking for rides…</p>`; return; }
+  if (!shown.length){
+    const filtered = feed.rides.length > 0;
+    $('#feed').innerHTML = `<div class="feed-empty"><b>${filtered ? 'No rides match' : 'No rides to join yet'}</b>
+      ${filtered ? 'Try another day, vehicle or place.' : 'Be the first: post a ride and others can join you.'}
+      <br><button type="button" class="cap solid" data-feed-post>Post a ride</button></div>`;
+  } else {
+    const groups = {};
+    shown.forEach((r, i) => (groups[dayKey(r.departure)] ||= []).push(r));
+    $('#feed').innerHTML = Object.values(groups).map(list => `<h2 class="sect">${esc(dayName(list[0].departure))}</h2>
+      <ul class="rides">${list.map(r => `<li><button type="button" class="ride" data-ride="${feed.rides.indexOf(r)}">
+        <span class="when"><b>${esc(timeOf(r.departure))}</b><small>${esc(inTime(r.departure))}</small></span>
+        <span class="what"><span class="t">${esc(placeName(r.destination))}</span>
+          <span class="s">${VEH_ICON}${esc(vehicleName(r.vehicle))} · ${seatDots(r.going, r.seats)}
+            ${r.seats_free === 1 ? 'last seat' : `${r.seats_free} seats left`}</span></span>
+        <span class="price"><b>₹${r.fare.your_share}</b><small>each</small></span>
+      </button></li>`).join('')}</ul>`).join('');
+  }
+  $$('[data-ride]').forEach(b => b.addEventListener('click', () => openRide(+b.dataset.ride)));
+  $$('[data-feed-post]').forEach(b => b.addEventListener('click', () => showStep(1)));
+}
+/* the ride sheet: what it costs, who you bring, join */
+const pick = {party: 1, cases: 0, bags: 0};
+let riding = null;
+function openRide(i){
+  riding = feed.rides[i];
+  pick.party = 1; pick.cases = 0; pick.bags = 0;
+  renderRide();
+  $('#ride').showModal();
+}
+function renderRide(){
+  const r = riding, f = r.fare, people = r.going + pick.party;
+  const share = shareOf(f.total, people, pick.party);
+  const max = {party: r.seats_free, cases: r.suitcases_free, bags: r.handbags_free};
+  const stepper = (key, label, sub) => `<li><div class="row">
+      <span class="grow"><span class="t">${label}</span><span class="s">${sub}</span></span>
+      <span class="count">${pick[key]}</span>
+      <span class="stepper">
+        <button type="button" data-pick="${key}" data-by="-1" aria-label="${label}: fewer" ${pick[key] <= (key === 'party' ? 1 : 0) ? 'disabled' : ''}>&minus;</button>
+        <button type="button" data-pick="${key}" data-by="1" aria-label="${label}: more" ${pick[key] >= max[key] ? 'disabled' : ''}>+</button>
+      </span></div></li>`;
+  $('#ride-in').innerHTML = `
+    <div class="ride-top"><span class="t" id="ride-place">${esc(placeName(r.destination))}</span>
+      <span class="s">${esc(dirName(r.direction))} · ${esc(fmt(r.departure))} · ${esc(vehicleName(r.vehicle))}</span></div>
+    <div class="ride-seats">${seatDots(r.going, r.seats)}<span>${plural(r.going, 'person', 'people')} going · ${plural(r.seats_free, 'seat')} left</span></div>
+    <div class="ride-share"><b>₹${share}</b><span>${pick.party > 1 ? `for your ${pick.party}` : 'your share'} · you save ₹${f.total - share}</span></div>
+    <p class="hdr">Fare estimate</p>
+    <ul class="list">
+      <li><div class="row"><span class="grow"><span class="t">Whole ${esc(vehicleName(r.vehicle).toLowerCase())}</span>
+        <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km${f.source === 'maps' ? ' by road' : ' (rough distance)'}</span></span><span class="end">₹${f.total}</span></div></li>
+      <li><div class="row"><span class="grow"><span class="t">Split between</span><span class="s">everyone going, you included</span></span>
+        <span class="end">${plural(people, 'person', 'people')}</span></div></li>
+    </ul>
+    <p class="hdr">You’re bringing</p>
+    <ul class="list">
+      ${stepper('party', 'People', 'You, plus friends with you')}
+      ${stepper('cases', 'Suitcases', `${plural(r.suitcases_free, 'suitcase')} of room left`)}
+      ${stepper('bags', 'Handbags', `${plural(r.handbags_free, 'handbag')} of room left`)}
+    </ul>
+    <button type="button" class="join-btn" id="join-ride">Join this ride</button>
+    <ul class="list"><li><button class="row tint" id="ride-close" style="justify-content:center">Not now</button></li></ul>
+    <p class="ftr">We seat you in this ride. You see who’s going 15 minutes before, once everyone accepts.</p>`;
+  $$('[data-pick]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.pick;
+    pick[k] = Math.min(max[k], Math.max(k === 'party' ? 1 : 0, pick[k] + +b.dataset.by));
+    renderRide();
+  }));
+  $('#join-ride').addEventListener('click', joinRide);
+  $('#ride-close').addEventListener('click', () => $('#ride').close());
+}
+async function joinRide(){
+  const r = riding, btn = $('#join-ride');
+  btn.disabled = true; btn.textContent = 'Joining…';
+  try{
+    const out = await call('POST', '/join', {destination: r.destination, direction: r.direction,
+      departure: r.departure, suitcases: pick.cases, handbags: pick.bags,
+      party: pick.party, vehicle: r.vehicle});
+    $('#ride').close();
+    say(out.state === 'grouped' ? `You’re in the ${timeOf(r.departure)} ride` : 'Posted for that time', 'good');
+    await refresh();
+    showTab('trips');
+    const t = mine.trips.find(t => t.request === out.request);
+    openTrip(t ? 't' + t.trip : 'r' + out.request);
+  }catch (e){
+    if (e.message === 'signed out') return;
+    say(e.message, 'bad');
+    $('#ride').close();
+    loadFeed();                       // that ride changed; show what is open now
+  }
 }
 
 /* ---- step 3: open times --------------------------------------------------- */
@@ -741,7 +948,7 @@ function resetDraft(){
   draft.cases = 0; draft.bags = 0; draft.party = 1; times = []; day = '';
   setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
-  renderPlaces(); showStep(1, false);
+  renderPlaces(); showStep(0, false);
 }
 
 /* ---- my trips -------------------------------------------------------------- */
@@ -1004,7 +1211,7 @@ function renderTrips(){
     act(b.dataset.cancel, 'cancel', 'Cancelled');
   }));
   const active = mine.trips[0] || mine.requests[0];
-  $('#active').hidden = !active || step !== 1;
+  $('#active').hidden = !active || step !== 0;
   if (active) $('#active').innerHTML = `<ul class="list"><li><button class="row ico" id="go-trips">
       <span class="glyph">${svg('car')}</span>
       <span class="grow"><span class="t">You have a trip to ${esc(placeName(active.destination))}</span>
@@ -1168,6 +1375,7 @@ async function refresh(){
     showSignedIn(m); mine = {...out, loaded: true};
     if (openKey && tab !== 'trips') showTab('trips');   // reloaded on a trip
     renderTrips();
+    if (tab === 'find' && step === 0) loadFeed();       // your own trips drop out of it
   }catch (_){ /* a failed refresh must not blank the screen */ }
 }
 
@@ -1180,11 +1388,26 @@ $('#back').addEventListener('click', () => {
   if (tab === 'trips' && openKey) closeTrip(); else showStep(step - 1);
 });
 $('#primary').addEventListener('click', () => {
+  if (step === 0){ showStep(1); return; }
   if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }
   if (step === 4) return postTrip();
   showStep(step + 1);
 });
 $('#secondary').addEventListener('click', () => showStep(4));
+$$('[data-feed-dir]').forEach(b => b.addEventListener('click', () => {
+  feed.dir = b.dataset.feedDir; feed.day = '';
+  $$('[data-feed-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  feed.loaded = false; renderFeed(); loadFeed();
+}));
+$$('[data-feed-veh]').forEach(b => b.addEventListener('click', () => {
+  feed.vehicle = b.dataset.feedVeh;
+  $$('[data-feed-veh]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  renderFeed();
+}));
+$('#feed-q').addEventListener('input', (e) => { feed.q = e.target.value; renderFeed(); });
+$('#ride').addEventListener('click', (e) => { if (e.target === $('#ride')) $('#ride').close(); });
+// the feed stays current while it is on screen
+setInterval(() => { if (!document.hidden && tab === 'find' && step === 0 && !$('#ride').open) loadFeed(); }, 30000);
 $$('[data-dir]').forEach(b => b.addEventListener('click', () => {
   draft.direction = b.dataset.dir;
   $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -1200,7 +1423,7 @@ $$('[data-theme-set]').forEach(b => b.addEventListener('click', () => applyTheme
 addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 40), {passive: true});
 setVehicle('cab');
 applyTheme(store.get(THEME) || 'auto');
-showStep(1, false);
+showStep(0, false);
 
 /* After a reload, pick up the stored session and the rider's trips (#20).
    Only a 401 means the session is gone, and call() already signs out on that.

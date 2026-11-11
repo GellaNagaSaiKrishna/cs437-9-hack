@@ -4112,6 +4112,21 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
             self.assertIn(s._handle(A).split("@")[0], msg[0]["body"])
         self.assertNotIn("message", self.kinds(s, A))
 
+    def test_many_messages_in_one_ride_are_one_notification(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        for i in range(3):
+            s.send_message(A, a, f"note {i}")
+        msgs = [x for x in s.notifications(B)["notifications"] if x["kind"] == "message"]
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["times"], 3)
+        self.assertIn("3 new messages", msgs[0]["title"])
+        self.assertIn("note 2", msgs[0]["body"])
+        s.read_notifications(B, everything=True)
+        s.send_message(A, a, "after reading")          # a fresh one after reading
+        msgs = [x for x in s.notifications(B)["notifications"] if x["kind"] == "message"]
+        self.assertEqual([m["times"] for m in msgs if not m["read"]], [1])
+
     def test_a_check_in_and_a_cancel_tell_the_others(self):
         from app import checkin
         s = fresh(A, B, C)
@@ -4191,8 +4206,9 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
     def test_pages_and_the_endpoints_need_a_session(self):
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
-        for i in range(5):
+        for i in range(5):                  # read each, so each is its own
             s.send_message(B, b, f"m{i}")
+            s.read_notifications(A, everything=True)
         first = s.notifications(A, limit=2)
         self.assertEqual(len(first["notifications"]), 2)
         self.assertIsNotNone(first["older"])

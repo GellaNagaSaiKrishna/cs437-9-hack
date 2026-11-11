@@ -109,10 +109,16 @@ session.
 A signed-in student posts a trip: a destination from the known list, a
 direction (leaving campus or returning to it), and one or more departure slots
 (e.g. 17:30 and 19:30), each in the future. It immediately shows as `waiting`,
-with every slot listed.
+with every slot listed. The list can be searched; for a place that is not on
+it the student writes where exactly (one line, at most 60 characters) and picks
+the nearest listed stop. Matching, fares and check-in use that stop; the exact
+place is a note the group can read, never tied to a name before the reveal.
 - *Test:* post with two slots; read the student's requests back; expect one
   `waiting` request carrying both slots exactly as sent. A request with no
-  slots, a past slot, or an unknown destination is refused.
+  slots, a past slot, or an unknown destination is refused. A note is trimmed
+  and stored, a blank one counts as none, and one that is too long, not text,
+  or more than one line is refused; riders with and without a note at the same
+  stop are grouped; co-riders see the note but no address.
 
 ### T3 — Declare luggage when posting
 Every request states how many suitcases and how many handbags the student is

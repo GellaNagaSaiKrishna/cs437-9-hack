@@ -99,6 +99,7 @@ main{max-width:600px;margin:0 auto;
 .progress span{font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums}
 
 /* ---- inset grouped lists ------------------------------------------------- */
+#place-note{border:0;background:transparent;color:var(--label);font:inherit;font-size:17px;padding:10px 0;width:100%;min-height:var(--tap)}
 .list{background:var(--cell);border-radius:var(--r);overflow:hidden;margin:0 0 8px;
       padding:0;list-style:none}
 .hdr{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--secondary);
@@ -412,7 +413,18 @@ dialog::backdrop{background:var(--scrim)}
         <button type="button" data-dir="from_campus" aria-pressed="true">Leaving campus</button>
         <button type="button" data-dir="to_campus" aria-pressed="false">Back to campus</button>
       </div>
+      <label class="where">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <span class="sr">Search the destinations</span>
+        <input id="place-q" type="search" placeholder="Search a place" autocomplete="off">
+      </label>
       <ul class="list" role="radiogroup" aria-label="Destination" id="places"></ul>
+      <p class="hdr">Not on the list?</p>
+      <ul class="list"><li><div class="row">
+        <label class="sr" for="place-note">Where exactly are you going?</label>
+        <input id="place-note" class="grow" maxlength="60" placeholder="Other place, e.g. Infocity, Sector 21" autocomplete="off">
+      </div></li></ul>
+      <p class="ftr">Then pick the nearest stop above. You’re matched and priced by that stop, and your group sees where exactly you’re going.</p>
     </div>
 
     <!-- 2 -->
@@ -572,7 +584,7 @@ let openKey = (/^#trip\/([tpr]\d+)$/.exec(location.hash) || [])[1] || null, card
 let step = 1, tab = 'find';
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0,
-               party: 1, vehicle: 'cab'};
+               party: 1, vehicle: 'cab', place_note: ''};
 // what each vehicle holds; replaced by GET /vehicles, the matcher's own rule
 let VEHICLES = {cab: {seats: 4, suitcases: 3, handbags: 4},
                 auto: {seats: 3, suitcases: 1, handbags: 3}};
@@ -707,8 +719,15 @@ function showStep(n, focus = true){
 }
 
 /* ---- step 1: where -------------------------------------------------------- */
+let placeQ = '';
 function renderPlaces(){
-  $('#places').innerHTML = places.map(p => `
+  const q = placeQ.trim().toLowerCase();
+  const shown = places.filter(p => !q || p.name.toLowerCase().includes(q) || p.id.includes(q));
+  if (!shown.length){
+    $('#places').innerHTML = `<li><div class="row"><span class="grow s">No stop matches “${esc(placeQ.trim())}”. Write it under “Not on the list?” and pick the nearest stop.</span></div></li>`;
+    return;
+  }
+  $('#places').innerHTML = shown.map(p => `
     <li><button type="button" class="row" role="radio" aria-checked="${p.id === draft.destination}" data-place="${esc(p.id)}">
       <span class="grow"><span class="t">${esc(p.name)}</span>
         <span class="s">About ₹${p.fare.total} alone · ₹${Math.ceil(p.fare.total / 4)} each in a full cab</span></span>
@@ -930,7 +949,7 @@ async function joinTime(departure, btn){
     // list can't leave you alone at a time while saying you joined someone
     const out = await call('POST', '/join', {destination: draft.destination,
       direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags,
-      party: draft.party, vehicle: draft.vehicle});
+      party: draft.party, vehicle: draft.vehicle, place_note: draft.place_note});
     say(out.state === 'grouped' ? `You’re in the ${timeOf(departure)} ride` : 'Posted for that time', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){
@@ -986,7 +1005,7 @@ async function postTrip(){
   try{
     const out = await call('POST', '/requests', {destination: draft.destination,
       direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags,
-      party: draft.party, vehicle: draft.vehicle});
+      party: draft.party, vehicle: draft.vehicle, place_note: draft.place_note});
     say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
@@ -995,6 +1014,9 @@ async function postTrip(){
 function resetDraft(){
   draft.destination = null; draft.direction = 'from_campus';
   draft.cases = 0; draft.bags = 0; draft.party = 1; times = []; day = '';
+  draft.place_note = ''; placeQ = '';
+  if ($('#place-q')) $('#place-q').value = '';
+  if ($('#place-note')) $('#place-note').value = '';
   setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
   renderPlaces(); showStep(0, false);
@@ -1105,7 +1127,7 @@ function riderRow(t, r){
   } else {
     end = r.accepted ? `<span class="end ok" title="Accepted">${svg('check')}</span>` : '<span class="end">Not yet</span>';
   }
-  const sub = [r.party > 1 ? 'with ' + plural(r.party - 1, 'friend') : '', luggage(r),
+  const sub = [r.place_note ? 'to ' + r.place_note : '', r.party > 1 ? 'with ' + plural(r.party - 1, 'friend') : '', luggage(r),
                !r.you && r.contact && r.name ? r.contact : '', r.checked_in ? 'checked in' : ''].filter(Boolean).join(' · ');
   return `<li><div class="row ico rider">
       <span class="face${r.you ? ' you' : ''}" aria-hidden="true">${esc(initial)}</span>
@@ -1150,7 +1172,8 @@ function tripCard(t){
 /* a request nobody has matched yet: the times it offers */
 function requestCard(q){
   const when = q.slots.length === 1 ? fmt(q.slots[0]) : q.slots.length + ' times · from ' + fmt(q.slots[0]);
-  const sub = esc(when + ' · ' + vehicleName(q.vehicle) + (q.party > 1 ? ' · ' + plural(q.party, 'person', 'people') : ''));
+  const sub = esc(when + ' · ' + vehicleName(q.vehicle) + (q.party > 1 ? ' · ' + plural(q.party, 'person', 'people') : '')
+    + (q.place_note ? ' · to ' + q.place_note : ''));
   const pill = q.over ? `<span class="pill bad">${svg('x')}No match</span>`
     : `<span class="pill warn">${svg('clock')}Waiting</span>`;
   return card('r' + q.request, q, sub, pill,
@@ -1523,6 +1546,10 @@ async function restore(){
     setTimeout(restore, 5000);
   }
 }
+
+// destination search and 'Not on the list?' (#56)
+$('#place-q').addEventListener('input', (e) => { placeQ = e.target.value; renderPlaces(); });
+$('#place-note').addEventListener('input', (e) => { draft.place_note = e.target.value; });
 
 (async function start(){
   try { config = await call('GET', '/config'); } catch (_) { config = {}; }

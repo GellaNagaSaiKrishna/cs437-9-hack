@@ -84,6 +84,7 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `FARE_BASE`, `FARE_PER_KM` | the fare estimate (T19), in rupees; defaults 50 and 15 |
 | `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |
 | `CANONICAL_HOST` | `www.cabshare-iitgn.live`; requests for the bare domain are redirected there |
+| `DB_POOL` | Postgres only: connections in all, one for writes and the rest for reads; default 4, `1` = one shared connection (see [`docs/scale-review.md`](docs/scale-review.md)) |
 
 GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
 secrets — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — and

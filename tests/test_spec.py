@@ -2673,5 +2673,224 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertNotIn("asha", text)
 
 
+class T26_LongListsComeAPageAtATime(unittest.TestCase):
+    """T26: the feed, past trips, a chat and the request list grow with
+    every rider, so each comes a page at a time with a cursor for the next;
+    following the cursors gives exactly the whole list, in the same order."""
+
+    def feed(self):
+        s = fresh(A, B, C, D, E)
+        # three open times to kudasan, two to the airport, one coming back,
+        # spread over days so a page has to look further ahead
+        s.first = post(s, A, slots=(SLOT,))
+        post(s, B, slots=(SLOT + HOUR, SLOT + 2 * HOUR))
+        post(s, C, slots=(SLOT + 3 * DAY, SLOT + 9 * DAY),
+             destination="airport")
+        post(s, E, slots=(SLOT + 20 * DAY,), direction="to_campus")
+        return s
+
+    def pages(self, s, email, limit, **kw):
+        seen, after = [], None
+        while True:
+            page = s.browse_page(email, limit=limit, after=after, **kw)
+            self.assertLessEqual(len(page["rides"]), limit)
+            seen.append(page["rides"])
+            after = page["next"]
+            if after is None:
+                return seen
+
+    def test_feed_pages_add_up_to_the_whole_feed(self):
+        s = self.feed()
+        whole = s.browse(D)
+        self.assertEqual(len(whole), 6)
+        for limit in (1, 2, 3, 7, 8, 50):
+            pages = self.pages(s, D, limit)
+            self.assertEqual([r for p in pages for r in p], whole)
+            self.assertEqual(len(pages), max(1, -(-len(whole) // limit)))
+        self.assertEqual([r for p in self.pages(s, D, 2,
+                                                direction="from_campus")
+                          for r in p], s.browse(D, "from_campus"))
+
+    def test_the_default_page_and_the_cap(self):
+        s = self.feed()
+        page = s.browse_page(D)
+        self.assertEqual((page["rides"], page["next"]), (s.browse(D), None))
+        self.assertEqual(s.FEED_PAGE, 50)
+        s.FEED_PAGE_MAX = 3                     # the cap applies to any ask
+        self.assertEqual(len(s.browse_page(D, limit=1000)["rides"]), 3)
+        for bad in (0, -1, "x", 2.5, True):
+            with self.assertRaises(Error):
+                s.browse_page(D, limit=bad)
+        for bad in ("nope", "1~kudasan", "nan~a~b~c", "1~kudasan~up~cab"):
+            with self.assertRaises(Error):
+                s.browse_page(D, after=bad)
+
+    def test_a_ride_going_between_pages_skips_and_repeats_nothing(self):
+        s = self.feed()
+        first = s.browse_page(D, limit=2)
+        self.assertEqual([r["departure"] for r in first["rides"]],
+                         [SLOT, SLOT + HOUR])
+        s.cancel(A, s.first)                 # a ride on the first page goes
+        rest = s.browse_page(D, limit=50, after=first["next"])["rides"]
+        self.assertEqual([r["departure"] for r in rest],
+                         [SLOT + 2 * HOUR, SLOT + 3 * DAY, SLOT + 9 * DAY,
+                          SLOT + 20 * DAY])
+
+    def test_past_trips_newest_first_a_page_at_a_time(self):
+        s = fresh(A, B)
+        rides = []
+        for k in range(3):                       # three rides, a day apart
+            rides.append(post(s, A, slots=(SLOT + k * DAY,)))
+            post(s, B, slots=(SLOT + k * DAY,))
+        lone = post(s, A, slots=(SLOT + 4 * DAY,))   # nobody joins: expires
+        s.box["t"] = SLOT + 5 * DAY
+        whole = [x["request"] for x in s.my_trips(A)["past"]]
+        self.assertEqual(whole, [lone] + rides[::-1])
+        self.assertIsNone(s.my_trips(A)["past_next"])
+        got, cursor = [], None
+        while True:
+            out = s.my_trips(A, past_limit=2, past_before=cursor)
+            self.assertLessEqual(len(out["past"]), 2)
+            got += [x["request"] for x in out["past"]]
+            cursor = out["past_next"]
+            if cursor is None:
+                break
+        self.assertEqual(got, whole)
+        with self.assertRaises(Error):
+            s.my_trips(A, past_limit=2, past_before="yesterday")
+
+    def test_a_chat_shows_the_latest_and_loads_older(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        for k in range(5):
+            s.box["t"] = NOW + k * MIN
+            s.send_message(A if k % 2 else B, a if k % 2 else b, f"m{k}")
+        self.assertEqual([m["body"] for m in s.messages(A, a)],
+                         ["m0", "m1", "m2", "m3", "m4"])
+        page = s.messages_page(A, a, limit=2)
+        self.assertEqual([m["body"] for m in page["messages"]], ["m3", "m4"])
+        older = s.messages_page(A, a, limit=2, before=page["older"])
+        self.assertEqual([m["body"] for m in older["messages"]], ["m1", "m2"])
+        oldest = s.messages_page(A, a, limit=2, before=older["older"])
+        self.assertEqual(([m["body"] for m in oldest["messages"]],
+                          oldest["older"]), (["m0"], None))
+        self.assertNotIn("@iitgn", repr(page))
+        with self.assertRaises(NotYours):
+            s.messages_page(B, a, limit=2)
+
+    def test_over_http(self):
+        s = self.feed()
+        app = live(self, s)
+        d = app.sign_in(D)
+        code, text = app.call("GET", "/browse?limit=3", session=d)
+        first = json.loads(text)
+        self.assertEqual((code, len(first["rides"])), (200, 3))
+        from urllib.parse import quote
+        rest = json.loads(app.call(
+            "GET", f"/browse?limit=50&after={quote(first['next'])}",
+            session=d)[1])
+        self.assertEqual(first["rides"] + rest["rides"], s.browse(D))
+        self.assertIsNone(rest["next"])
+        self.assertEqual(app.call("GET", "/browse?limit=0", session=d)[0], 400)
+        self.assertEqual(app.call("GET", "/browse?after=x", session=d)[0], 400)
+        trips = json.loads(app.call("GET", "/trips?past_limit=1",
+                                    session=d)[1])
+        self.assertIn("past_next", trips)
+        reqs = json.loads(app.call("GET", "/requests?limit=1",
+                                   session=app.sign_in(A))[1])
+        self.assertEqual((len(reqs["requests"]), reqs["next"]), (1, None))
+        self.assertEqual(app.call("GET", "/browse", session=None)[0], 401)
+
+    def test_chat_and_requests_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        trip = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        ra = json.loads(app.call("POST", "/requests", trip, sa)[1])["request"]
+        app.call("POST", "/requests", trip, sb)
+        for k in range(3):
+            s.box["t"] = NOW + k * MIN
+            app.call("POST", f"/requests/{ra}/messages", {"body": f"m{k}"}, sa)
+        page = json.loads(app.call(
+            "GET", f"/requests/{ra}/messages?limit=2", session=sa)[1])
+        self.assertEqual([m["body"] for m in page["messages"]], ["m1", "m2"])
+        from urllib.parse import quote
+        older = json.loads(app.call(
+            "GET", f"/requests/{ra}/messages?limit=2&before="
+                   f"{quote(page['older'])}", session=sa)[1])
+        self.assertEqual(([m["body"] for m in older["messages"]],
+                          older["older"]), (["m0"], None))
+        for k in range(2):
+            app.call("POST", "/requests", {**trip, "slots": [LATER + k * HOUR]},
+                     sa)
+        first = json.loads(app.call("GET", "/requests?limit=2", session=sa)[1])
+        self.assertEqual(len(first["requests"]), 2)
+        rest = json.loads(app.call(
+            "GET", f"/requests?limit=2&before={first['next']}", session=sa)[1])
+        self.assertEqual([r["request"] for r in first["requests"] + rest["requests"]],
+                         sorted([r["request"] for r in first["requests"]
+                                 + rest["requests"]], reverse=True))
+        self.assertEqual((len(rest["requests"]), rest["next"]), (1, None))
+
+    def test_the_page_loads_more_rides_older_trips_and_older_messages(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("data-feed-more", page)
+        self.assertIn("&after=", page)
+        self.assertIn("data-older-trips", page)
+        self.assertIn("past_before=", page)
+        self.assertIn("data-older", page)
+        self.assertIn("?before=", page)
+
+
+class T27_NothingAClientSendsIsUnbounded(unittest.TestCase):
+    """T27: one request cannot make the server read or store without limit:
+    a body over MAX_BODY is refused unread, and a trip offers at most
+    MAX_SLOTS times."""
+
+    def raw(self, app, head):
+        import socket
+        host, port = app.base.replace("http://", "").split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as c:
+            c.sendall(head.encode())
+            data = b""
+            while True:
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return int(data.split()[1]), data
+
+    def test_a_huge_body_is_refused_unread(self):
+        from app.server import MAX_BODY
+        s = fresh()
+        app = live(self, s)
+        token = app.sign_in(A)
+        code, data = self.raw(app, (
+            "POST /requests HTTP/1.1\r\nHost: x\r\n"
+            f"Authorization: Bearer {token}\r\n"
+            f"Content-Length: {10 ** 9}\r\n\r\n{{}}"))
+        self.assertEqual(code, 413)
+        self.assertIn(b"error", data)
+        self.assertEqual(count(s, "requests"), 0)
+        code, _ = self.raw(app, ("POST /signin HTTP/1.1\r\nHost: x\r\n"
+                                 "Content-Length: lots\r\n\r\n"))
+        self.assertEqual(code, 400)
+        # a body just under the limit is still read and answered
+        code, _ = app.call("POST", "/requests", {"pad": "x" * (MAX_BODY - 200)},
+                           token)
+        self.assertEqual(code, 400)               # no destination: refused
+
+    def test_at_most_max_slots_times(self):
+        from app.store import MAX_SLOTS
+        s = fresh(A)
+        too_many = [SLOT + k * HOUR for k in range(MAX_SLOTS + 1)]
+        with self.assertRaises(Error):
+            post(s, A, slots=too_many)
+        self.assertEqual(count(s, "requests"), 0)
+        rid = post(s, A, slots=too_many[:MAX_SLOTS])
+        self.assertEqual(len(s.view(A, rid)["slots"]), MAX_SLOTS)
+
+
 if __name__ == "__main__":
     unittest.main()

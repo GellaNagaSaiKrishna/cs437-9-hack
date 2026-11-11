@@ -361,6 +361,36 @@ from the feed asks for luggage and party size and then joins that time.
   is listed as an auto; the feed carries no name, email or handle; joining a
   listed ride groups the student into it; the endpoint needs a session.
 
+### T26 — Long lists come a page at a time
+*(T25 is taken by the block list.)* With thousands of riders, the lists
+that keep growing are sent in pages: the front-page feed (T24, 50 rides
+unless `limit` asks for fewer or more, at most 200), past trips in My trips
+(20, at most 100), a cab's chat (the latest 50, at most 200) and the list of
+one's own requests (20, at most 100). Each page carries a cursor for the
+next one (`next`, `past_next`, `older`), passed back as `after`,
+`past_before` or `before`; the last page's cursor is empty. A cursor names
+the last item shown, not a position, so a ride filling up or going between
+two pages never makes the feed skip or repeat one, and following the cursors
+gives exactly the whole list in its usual order. The page shows "Show more
+rides" (and loads more as you scroll to it), "Show older trips" and "Load
+older messages". A page size that is not a whole number of at least one,
+or a cursor the server did not make, is refused.
+- *Test:* the feed's pages add up to the whole feed for any page size,
+  including rides weeks apart; the default page and the cap; a ride on the
+  first page going away does not shift the second page; past trips come
+  newest first a page at a time; a chat shows its latest messages and loads
+  older ones; the same over HTTP, with bad sizes and cursors refused; the page
+  has the three buttons.
+
+### T27 — Nothing a client sends is unbounded
+A request body larger than `MAX_BODY` (64 KB) is refused with 413 without
+being read, and a `Content-Length` that is not a number with 400; nothing
+the app takes comes near that size (a Google token is about 2 KB). A trip
+offers at most `MAX_SLOTS` (12) times.
+- *Test:* a body claiming a gigabyte gets 413 and stores nothing; a
+  nonsense length gets 400; a body just under the limit is read and
+  answered; 13 times are refused and 12 are accepted.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

@@ -1263,9 +1263,9 @@ class Store:
                 "server": geo.STATUS["server"],
                 "last_error": geo.STATUS["last_error"]}
 
-    def fare(self, place, riders, seat=0, people=1):
+    def fare(self, place, riders, seat=0, people=1, vehicle="cab"):
         km, source = self.route_km(place)
-        return fares.estimate(km, riders, source, seat, people)
+        return fares.estimate(km, riders, source, seat, people, vehicle)
 
     def trip_fare(self, members, mine, direction="from_campus"):
         """What `mine` pays riding with `members`, split leg by leg (T19,
@@ -1282,12 +1282,13 @@ class Store:
         legs = [self.leg_km(a, b) for a, b in zip(chain, chain[1:])]
         kms = [km for km, _ in legs]
         last = [stops.index(r.destination) for r in riders]
+        vehicle = mine.vehicle or "cab"           # one vehicle per ride (T22)
         fare, shares, costs = fares.by_legs(
-            kms, [(leg, r.party) for leg, r in zip(last, riders)])
+            kms, [(leg, r.party) for leg, r in zip(last, riders)], vehicle)
         me = next(i for i, r in enumerate(riders) if r.id == mine.id)
         mine_last = last[me]
         alone_km, _ = self.route_km(mine.destination)
-        alone = fares.total(alone_km)
+        alone = fares.total(alone_km, vehicle)
         out_legs = []
         for j, ((cost, aboard), km) in enumerate(zip(costs, kms)):
             a, b = chain[j], chain[j + 1]
@@ -1307,7 +1308,9 @@ class Store:
                 "your_share": shares[me], "alone": alone,
                 "you_save": alone - shares[me],
                 "stop": mine.destination, "legs": out_legs,
-                "base": fares.BASE, "per_km": fares.PER_KM}
+                "vehicle": vehicle, "base": fares.RATES[vehicle]["minimum"],
+                "included_km": fares.RATES[vehicle]["included_km"],
+                "per_km": fares.RATES[vehicle]["per_km"]}
 
     def _stops(self, reqs, direction, mine=None):
         """A ride's stops in the order the vehicle reaches them - out from
@@ -1444,7 +1447,7 @@ class Store:
         return len(done)
 
     def _request_card(self, req):
-        alone = self.fare(req.destination, 1)
+        alone = self.fare(req.destination, 1, vehicle=req.vehicle)
         return {"request": req.id, "destination": req.destination,
                 "fare": {**alone, "full_cab_share": fares.split(
                     alone["total"],

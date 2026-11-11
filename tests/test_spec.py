@@ -2794,7 +2794,8 @@ class T26_RidersOnTheWayShareOneRide(unittest.TestCase):
                                      [(0, 1), (1, 1), (2, 1)])
         self.assertEqual(longer[:2], shares[:2])
         # the flag-down is on the campus leg, shared by everyone aboard
-        self.assertEqual(round(legs[0][0]), round(fares.BASE + 9.0 * fares.PER_KM))
+        # (within a rupee: leg costs are scaled to the whole-rupee fare)
+        self.assertAlmostEqual(legs[0][0], fares.BASE + 9.0 * fares.PER_KM, delta=1)
         # one stop is the plain equal split, people counted (T19, T22)
         for km, riders in ((10, [(0, 1)] * 3), (7.3, [(0, 2), (0, 1)])):
             fare, shares, _ = fares.by_legs([km], riders)
@@ -2803,6 +2804,15 @@ class T26_RidersOnTheWayShareOneRide(unittest.TestCase):
             self.assertEqual(sum(shares), fare)
         with self.assertRaises(ValueError):
             fares.by_legs([], [(0, 1)])
+
+    def test_an_auto_is_split_by_leg_on_its_own_rate_card(self):
+        from app import fares
+        fare, shares, legs = fares.by_legs([9.0, 3.0], [(0, 1), (1, 1)], "auto")
+        self.assertEqual(fare, fares.total(12.0, "auto"))       # 25 + 20 x 10.8
+        self.assertEqual(sum(shares), fare)
+        self.assertLess(shares[0], shares[1])
+        self.assertAlmostEqual(legs[0][0], 25 + 20 * (9.0 - 1.2), delta=1)
+        self.assertAlmostEqual(legs[1][0], 20 * 3.0, delta=1)
 
     def test_each_rider_sees_their_share_and_saving_against_going_alone(self):
         s, ids = self.three()
@@ -3082,6 +3092,45 @@ class T1_TwoSignInsAtOnceBothSucceed(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
         self.assertEqual(count(s, "users"), 1)
+
+
+class T19_EachVehicleHasItsOwnRates(unittest.TestCase):
+    def test_cab_and_auto_rate_cards(self):
+        from app import fares
+        self.assertEqual(fares.total(10, "cab"), 60 + 165)          # 60 + 16.5 x 10
+        self.assertEqual(fares.total(1, "auto"), 25)               # inside 1.2 km
+        self.assertEqual(fares.total(1.2, "auto"), 25)
+        self.assertEqual(fares.total(5.2, "auto"), 25 + 80)         # 4 km more at 20
+        self.assertEqual(fares.total(10), fares.total(10, "cab"))   # cab is the default
+
+    def test_an_auto_trip_is_priced_as_an_auto_everywhere(self):
+        from app import fares
+        s = fresh(A, B, C)
+        s.post_request(A, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        b = s.post_request(B, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        km = s.route_km("gift_city")[0]
+        trip = s.my_trips(B)["trips"][0]["fare"]
+        self.assertEqual((trip["vehicle"], trip["total"]),
+                         ("auto", fares.total(km, "auto")))
+        ride = s.browse(C)[0]
+        self.assertEqual(ride["vehicle"], "auto")
+        self.assertEqual(ride["fare"]["total"], fares.total(km, "auto"))
+        c = s.post_request(C, "airport", "from_campus", [LATER], 0, 0, 1, "auto")
+        wait = s.my_trips(C)["requests"][0]["fare"]
+        self.assertEqual(wait["full_cab_share"],
+                         fares.split(wait["total"], matching.VEHICLES["auto"]["seats"])[-1])
+        self.assertTrue(b and c)
+
+    def test_rates_can_be_overridden(self):
+        import importlib
+        from app import fares
+        with mock.patch.dict("os.environ", {"AUTO_FARE_PER_KM": "18",
+                                            "FARE_PER_KM": "14"}):
+            importlib.reload(fares)
+            self.assertEqual(fares.RATES["auto"]["per_km"], 18)
+            self.assertEqual(fares.PER_KM, 14)
+        importlib.reload(fares)
+        self.assertEqual(fares.RATES["auto"]["per_km"], 20)
 
 
 if __name__ == "__main__":

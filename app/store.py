@@ -8,6 +8,7 @@ A raw phone number is stored (we need something to mask) but never leaves this
 module un-masked - see `new_handle` and SPEC T10.
 """
 import math
+import re
 import secrets
 import time
 
@@ -19,6 +20,7 @@ FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 DIRECTIONS = ("from_campus", "to_campus")
+BLOCKABLE = re.compile(r"[a-z0-9._%+-]+@iitgn\.ac\.in")
 
 
 def whole_number(value, what):
@@ -389,6 +391,7 @@ class Store:
             state=row["state"], trip_id=row["cab_id"],
             accepted=bool(row["accepted"]), rode=bool(row["rode"]),
             notice=row["notice"], created=row["created"],
+            avoid=frozenset(self._avoid(row["email"])),
             score=self.score(row["email"]),
             party=row["party"], vehicle=row["vehicle"])
 
@@ -488,7 +491,8 @@ class Store:
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
         me = matching.Req(0, destination, direction, (), handbags, suitcases,
-                          party=party, vehicle=vehicle)
+                          party=party, vehicle=vehicle, email=email,
+                          avoid=self._avoid(email))
         cap = matching.VEHICLES[vehicle]
         found = {}
         # cabs with a seat left
@@ -1111,6 +1115,68 @@ class Store:
     def fare(self, place, riders, seat=0, people=1):
         km, source = self.route_km(place)
         return fares.estimate(km, riders, source, seat, people)
+
+    # --- people a student never rides with (T25) -------------------------
+    BLOCK_MAX = 100
+
+    def _avoid(self, email):
+        """Everyone this student must never share a cab with: whoever they
+        blocked, and whoever blocked them. Both ways, so a block also keeps
+        the blocked student away without telling them anything."""
+        return {r["other"] for r in self.db.query(
+            "SELECT blocked AS other FROM blocks WHERE blocker=? "
+            "UNION SELECT blocker AS other FROM blocks WHERE blocked=?",
+            (email, email))}
+
+    def blocked(self, email):
+        """The emails this student blocked, newest first. Never who blocked
+        them."""
+        self._user(email)
+        return [r["blocked"] for r in self.db.query(
+            "SELECT blocked FROM blocks WHERE blocker=? "
+            "ORDER BY created DESC, blocked", (email,))]
+
+    def block(self, email, other):
+        """Never share a cab with `other` again (T25).
+
+        Only an IITGN address, never your own, and it need not have signed
+        up yet. If the two are already in the same cab and it is not fixed
+        (T8), the student who blocked is moved out and placed again, free;
+        the other student is told nothing."""
+        self._user(email)
+        other = str(other or "").strip().lower()
+        if not BLOCKABLE.fullmatch(other):
+            raise Error("enter an IITGN email address, like name@iitgn.ac.in")
+        if other == email:
+            raise Error("you cannot block yourself")
+        with self.lock:
+            if self.db.one("SELECT 1 AS x FROM blocks WHERE blocker=? "
+                           "AND blocked=?", (email, other)):
+                return "already blocked"
+            if len(self.blocked(email)) >= self.BLOCK_MAX:
+                raise Error(f"you can block at most {self.BLOCK_MAX} people")
+            self.db.execute("INSERT INTO blocks(blocker, blocked, created) "
+                            "VALUES (?, ?, ?)", (email, other, self.clock()))
+            for row in self.db.query(
+                    "SELECT id, cab_id FROM requests WHERE email=? "
+                    "AND state='grouped'", (email,)):
+                cab = self._cab(row["cab_id"])
+                if (other in self._member_emails(row["cab_id"])
+                        and not self._fixed(cab["departure"])):
+                    self._unseat(row["id"])
+                    self._refill(row["cab_id"])
+                    self._place(row["id"])
+            self.db.commit()
+        return "blocked"
+
+    def unblock(self, email, other):
+        self._user(email)
+        other = str(other or "").strip().lower()
+        with self.lock:
+            self.db.execute("DELETE FROM blocks WHERE blocker=? AND blocked=?",
+                            (email, other))
+            self.db.commit()
+        return "unblocked"
 
     # --- my trips, as objects -----------------------------------------
     def my_trips(self, email):

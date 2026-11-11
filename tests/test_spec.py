@@ -2673,5 +2673,118 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertNotIn("asha", text)
 
 
+
+class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
+    def cab(self, s, rid):
+        return s._row(rid)["cab_id"]
+
+    def test_never_in_one_cab_in_either_order_or_direction(self):
+        for first, blocker in ((A, A), (B, A), (A, B), (B, B)):
+            s = fresh(A, B, C, D)
+            s.block(blocker, B if blocker == A else A)
+            other = B if first == A else A
+            x = post(s, first)
+            y = post(s, other)
+            self.assertFalse(self.cab(s, x) and self.cab(s, x) == self.cab(s, y),
+                             (first, blocker))
+            c = post(s, C)                     # C can still ride with either
+            self.assertIsNotNone(self.cab(s, c))
+
+    def test_a_freed_seat_is_not_refilled_with_a_blocked_student(self):
+        s = fresh(A, B, C, D)
+        s.block(A, D)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        set_score(s, C, 10)
+        d = post(s, D, slots=(SLOT, LATER))
+        self.assertNotEqual(self.cab(s, d), self.cab(s, a))
+        s.cancel(C, c)                         # a seat in A's cab frees up
+        self.assertNotEqual(self.cab(s, d), self.cab(s, a))
+
+    def test_the_final_regroup_never_seats_them_together(self):
+        more = [f"r{i}@iitgn.ac.in" for i in range(6)]
+        s = fresh(*more)
+        s.block(more[0], more[1])
+        ids = [post(s, e) for e in more]
+        for e, sc in zip(more, (100, 99, 50, 40, 30, 20)):
+            set_score(s, e, sc)               # by score the two would pair up
+        at(s, SLOT, 15)
+        s.regroup_due()
+        self.assertNotEqual(self.cab(s, ids[0]), self.cab(s, ids[1]))
+        for g in s.groups():
+            emails = {s._row(i)["email"] for i in g}
+            self.assertFalse({more[0], more[1]} <= emails)
+
+    def test_their_rides_are_not_in_your_feed_and_joining_is_refused(self):
+        s = fresh(A, B, C)
+        post(s, B, slots=(SLOT,))
+        post(s, C, slots=(LATER,), destination="airport")
+        s.block(A, B)
+        self.assertEqual([r["departure"] for r in s.browse(A)], [LATER])
+        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
+        self.assertEqual([r["departure"] for r in s.browse(B)], [LATER])
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", SLOT)
+
+    def test_the_blocked_student_does_not_see_the_blockers_rides_either(self):
+        s = fresh(A, B, C)
+        post(s, A, slots=(SLOT,))
+        post(s, C, slots=(LATER,), destination="airport")
+        s.block(A, B)
+        self.assertEqual([r["departure"] for r in s.browse(B)], [LATER])
+        with self.assertRaises(Error):
+            s.join_time(B, "kudasan", "from_campus", SLOT)
+
+    def test_blocking_someone_in_your_cab_moves_you_out_for_free(self):
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        self.assertEqual(self.cab(s, a), self.cab(s, b))
+        before = s.score(A)
+        s.block(A, B)
+        self.assertNotEqual(self.cab(s, a), self.cab(s, b))
+        self.assertEqual(s.score(A), before)
+        self.assertEqual(self.cab(s, b), self.cab(s, c))    # B keeps riding
+        self.assertIsNone(s._row(b)["notice"])             # and is told nothing
+
+    def test_once_fixed_the_group_does_not_change(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        at(s, SLOT, 10)
+        s.block(A, B)
+        self.assertEqual(self.cab(s, a), self.cab(s, b))
+
+    def test_unblocking_lets_them_ride_together_again(self):
+        s = fresh(A, B)
+        s.block(A, B)
+        s.unblock(A, B)
+        a, b = post(s, A), post(s, B)
+        self.assertEqual(self.cab(s, a), self.cab(s, b))
+
+    def test_what_can_be_blocked_and_who_sees_the_list(self):
+        s = fresh(A, B)
+        for bad in (A, "x@gmail.com", "not an email", "", None, "a@iitgn.ac.in.evil"):
+            with self.assertRaises(Error):
+                s.block(A, bad)
+        self.assertEqual(s.block(A, " NEW.Student@IITGN.ac.in "), "blocked")
+        self.assertEqual(s.block(A, "new.student@iitgn.ac.in"), "already blocked")
+        s.block(A, B)
+        self.assertEqual(sorted(s.blocked(A)), sorted([B, "new.student@iitgn.ac.in"]))
+        self.assertEqual(s.blocked(B), [])       # never who blocked you
+
+    def test_over_http(self):
+        s = fresh(A, B)
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/blocks")[0], 401)
+        self.assertEqual(app.call("POST", "/blocks", {"email": B})[0], 401)
+        sa = app.sign_in(A)
+        code, text = app.call("POST", "/blocks", {"email": B}, sa)
+        self.assertEqual((code, json.loads(text)["blocked"]), (200, [B]))
+        self.assertEqual(app.call("POST", "/blocks", {"email": A}, sa)[0], 400)
+        code, text = app.call("POST", "/blocks/remove", {"email": B}, sa)
+        self.assertEqual(json.loads(text)["blocked"], [])
+        sb = app.sign_in(B)
+        self.assertEqual(json.loads(app.call("GET", "/blocks", session=sb)[1]),
+                         {"blocked": []})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -222,6 +222,11 @@ def schema(db):
             destination TEXT NOT NULL, direction TEXT NOT NULL,
             departure {real} NOT NULL,
             PRIMARY KEY (destination, direction, departure))""",
+        # who a student never wants to share a cab with (T25)
+        f"""CREATE TABLE IF NOT EXISTS blocks (
+            blocker TEXT NOT NULL, blocked TEXT NOT NULL,
+            created {real} NOT NULL,
+            PRIMARY KEY (blocker, blocked))""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

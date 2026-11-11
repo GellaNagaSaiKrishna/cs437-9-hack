@@ -18,7 +18,7 @@ REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
-MAX_SLOTS = 12                    # times one request may offer (T27)
+MAX_SLOTS = 12                    # times one request may offer (T28)
 DIRECTIONS = ("from_campus", "to_campus")
 
 
@@ -36,7 +36,7 @@ def whole_number(value, what):
 
 
 def page_size(value, default, most):
-    """How many items one page holds (T26): `default` when not asked, never
+    """How many items one page holds (T27): `default` when not asked, never
     more than `most`, and at least one."""
     if value is None or value == "":
         return default
@@ -330,7 +330,7 @@ class Store:
             raise Error("each slot must be a time")
         if not slots:
             raise Error("offer at least one departure slot")
-        if len(slots) > MAX_SLOTS:          # every slot is a row (T27)
+        if len(slots) > MAX_SLOTS:          # every slot is a row (T28)
             raise Error(f"offer at most {MAX_SLOTS} times on one trip")
         # NaN and infinity must be refused before the future-check, because
         # every comparison against NaN is False - so `s <= now` would let it
@@ -605,7 +605,7 @@ class Store:
         still ahead with their members, and waiting requests with a time
         still ahead, each keyed by (destination, direction), in id order.
         Without a destination, every place and direction (T24); with
-        `between` = (lo, hi), only departures in [lo, hi) (T26)."""
+        `between` = (lo, hi), only departures in [lo, hi) (T27)."""
         where, params = self._ahead("departure", between)
         if destination is not None:
             where += " AND destination=? AND direction=?"
@@ -668,7 +668,7 @@ class Store:
                     - sum(m.handbags for m in members) - me.handbags})
         return out
 
-    FEED_PAGE = 50              # rides per page of the feed (T26)
+    FEED_PAGE = 50              # rides per page of the feed (T27)
     FEED_PAGE_MAX = 200
     FEED_WINDOW = 6 * 60 * 60   # seconds of departures a page first looks at
 
@@ -732,13 +732,13 @@ class Store:
     def _ride_key(r):
         """Soonest first, then by place; direction and vehicle in the order
         the feed always listed them, so each ride has one place in the feed
-        and a page can say where it stopped (T26)."""
+        and a page can say where it stopped (T27)."""
         return (r["departure"], r["destination"],
                 DIRECTIONS.index(r["direction"]),
                 list(matching.VEHICLES).index(r["vehicle"]))
 
     def browse_page(self, email, direction=None, limit=None, after=None):
-        """One page of `browse` (T26): at most `limit` rides (FEED_PAGE
+        """One page of `browse` (T27): at most `limit` rides (FEED_PAGE
         unless asked, never more than FEED_PAGE_MAX) after the cursor
         `after`, and `next`, the cursor for the following page, or None
         when this is the last.
@@ -928,13 +928,13 @@ class Store:
         """
         return self.messages_page(email, rid, limit=None)["messages"]
 
-    CHAT_PAGE = 50              # latest messages per page over HTTP (T26)
+    CHAT_PAGE = 50              # latest messages per page over HTTP (T27)
     CHAT_PAGE_MAX = 200
 
     def messages_page(self, email, rid, limit=CHAT_PAGE, before=None):
         """The latest `limit` messages of this rider's group (all of them
         with limit=None), oldest first, before the cursor `before`; `older`
-        is the cursor for the page before these, or None (T26). Same rules
+        is the cursor for the page before these, or None (T27). Same rules
         as `messages`."""
         row = self._own(email, rid)
         if row["state"] != "grouped":
@@ -1402,7 +1402,7 @@ class Store:
         the reveal or once the cab has left (T10), never a phone, never money
         (T13). Before that a co-rider is "Rider 2", with their luggage.
 
-        `past` comes in pages (T26): with `past_limit`, at most that many,
+        `past` comes in pages (T27): with `past_limit`, at most that many,
         newest first, after the cursor `past_before`; `past_next` is the
         cursor for the older ones, or None. Without it, every past trip.
         """
@@ -1413,7 +1413,7 @@ class Store:
         # When each live, uncleared request leaves: its cab's time once
         # grouped, its last offered time while waiting. Read as bare numbers
         # first, so only the cards actually shown are built: the past only
-        # grows, and building every card read the whole history (T26).
+        # grows, and building every card read the whole history (T27).
         rows = self.db.query(
             "SELECT * FROM requests WHERE email=? AND cleared=0 "
             "AND state IN ('waiting','grouped') ORDER BY id DESC", (email,))
@@ -1457,11 +1457,11 @@ class Store:
                                  -t["request"]))
         last = shown[-1] if more else None
         return {"trips": trips, "requests": waiting, "past": past,
-                # the cursor for older past trips, or None (T26)
+                # the cursor for older past trips, or None (T27)
                 "past_next": (f"{when.get(last['id'], 0)!r}~{last['id']}"
                               if last else None)}
 
-    PAST_PAGE = 20              # past trips per page over HTTP (T26)
+    PAST_PAGE = 20              # past trips per page over HTTP (T27)
     PAST_PAGE_MAX = 100
 
     @staticmethod
@@ -1600,7 +1600,7 @@ class Store:
         # it on the read keeps the app free of a scheduler while still making
         # the rule real.
         #
-        # A page at a time (T26): at most `limit` (every one with None),
+        # A page at a time (T27): at most `limit` (every one with None),
         # newest first, with ids below `before`.
         self.regroup_due()
         self.settle_due()

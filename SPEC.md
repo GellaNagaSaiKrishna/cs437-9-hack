@@ -361,8 +361,8 @@ from the feed asks for luggage and party size and then joins that time.
   is listed as an auto; the feed carries no name, email or handle; joining a
   listed ride groups the student into it; the endpoint needs a session.
 
-### T26 — Long lists come a page at a time
-*(T25 is taken by the block list.)* With thousands of riders, the lists
+### T27 — Long lists come a page at a time
+With thousands of riders, the lists
 that keep growing are sent in pages: the front-page feed (T24, 50 rides
 unless `limit` asks for fewer or more, at most 200), past trips in My trips
 (20, at most 100), a cab's chat (the latest 50, at most 200) and the list of
@@ -382,7 +382,7 @@ or a cursor the server did not make, is refused.
   older ones; the same over HTTP, with bad sizes and cursors refused; the page
   has the three buttons.
 
-### T27 — Nothing a client sends is unbounded
+### T28 — Nothing a client sends is unbounded
 A request body larger than `MAX_BODY` (64 KB) is refused with 413 without
 being read, and a `Content-Length` that is not a number with 400; nothing
 the app takes comes near that size (a Google token is about 2 KB). A

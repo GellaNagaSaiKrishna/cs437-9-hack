@@ -710,7 +710,7 @@ function setVehicle(v){
 
 /* ---- step 0: every ride you can join (T24) --------------------------------- */
 const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', rides: [], loaded: false, next: null};
-const FEED_PAGE = 50, PAGE_MAX = 200;      // the server's page sizes (T26)
+const FEED_PAGE = 50, PAGE_MAX = 200;      // the server's page sizes (T27)
 const VEH_ICON = `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13v4H4z"/></svg>`;
 function inTime(t){
   const m = Math.round((t - Date.now()/1000) / 60);
@@ -729,7 +729,7 @@ function shareOf(total, people, mine){        // the same whole-rupee split as t
   for (let i = people - mine; i < people; i++) sum += each + (i < extra ? 1 : 0);
   return sum;
 }
-/* the feed comes a page at a time (T26): `next` names where a page ended.
+/* the feed comes a page at a time (T27): `next` names where a page ended.
    "Show more" (or scrolling to it) adds the next page; a reload fetches
    as many rides as were on screen, so the list never shrinks under you. */
 async function loadFeed(more = false){
@@ -1163,7 +1163,7 @@ function pastCard(t){
       ${t.riders.map(r => riderRow(t, r)).join('')}${checkinRow(t)}${yours}</ul>${note}${threadBlock(t)}`);
 }
 const drafts = {};
-/* a chat shows its latest page of messages (T26); "Load older messages"
+/* a chat shows its latest page of messages (T27); "Load older messages"
    adds the page before the oldest shown, and refreshing keeps them */
 const threads = {};
 async function loadThread(rid, older = false){
@@ -1419,7 +1419,7 @@ async function loadPlaces(){
   renderPlaces();
 }
 /* /trips sends the newest PAST_PAGE past trips and `past_next` for older
-   ones (T26); after "Show older trips" a refresh fetches that many again */
+   ones (T27); after "Show older trips" a refresh fetches that many again */
 const PAST_PAGE = 20;
 let pastWanted = PAST_PAGE;
 async function loadMine(){

@@ -73,8 +73,8 @@ SECURITY_HEADERS = (
 )
 
 
-MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T27)
-REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T27)
+MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T28)
+REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T28)
 
 
 def make_handler(store, verifier=None):
@@ -91,7 +91,7 @@ def make_handler(store, verifier=None):
             """Read the whole request body up front. Leaving it unread (say,
             on a 404) makes some systems reset the connection.
 
-            A body larger than MAX_BODY is refused unread (T27): nothing the
+            A body larger than MAX_BODY is refused unread (T28): nothing the
             app takes comes near it, and reading whatever length a client
             claims would let one request fill the server's memory. Returns
             an error to send instead of routing, or None."""
@@ -208,7 +208,7 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["browse"]:
                     # the front page's feed of rides to join (T24), a page
                     # at a time: `limit`, and `after` = the last page's
-                    # `next` (T26)
+                    # `next` (T27)
                     get = self._query()
                     return 200, store.browse_page(
                         self._who(), get("direction"), get("limit"),
@@ -239,7 +239,7 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["trips"]:
                     # trips, waiting requests and past rides as objects; the
                     # past a page at a time: `past_limit`, `past_before` =
-                    # the last page's `past_next` (T26)
+                    # the last page's `past_next` (T27)
                     get = self._query()
                     return 200, store.my_trips(
                         self._who(), get("past_limit") or store.PAST_PAGE,
@@ -249,7 +249,7 @@ def make_handler(store, verifier=None):
                     who = self._who()
                     if method == "GET":        # only ever your own (T4)
                         # newest first, a page at a time: `limit`, and
-                        # `before` = the last page's `next` (T26)
+                        # `before` = the last page's `next` (T27)
                         get = self._query()
                         size = page_size(get("limit"), store.PAST_PAGE,
                                          store.PAST_PAGE_MAX)
@@ -283,7 +283,7 @@ def make_handler(store, verifier=None):
                         store.dismiss_notice(who, rid)
                         return 200, store.view(who, rid)
                     if tail == "messages":
-                        # the latest page; `before` = a page's `older` (T26)
+                        # the latest page; `before` = a page's `older` (T27)
                         get = self._query()
                         if method == "GET":
                             return 200, store.messages_page(

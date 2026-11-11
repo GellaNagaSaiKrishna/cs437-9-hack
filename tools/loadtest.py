@@ -131,7 +131,7 @@ def seed(s, users, requests, rnd):
                     db.execute("INSERT INTO request_slots VALUES(?,?)", (rid, t))
                 made += 1
         # one long-standing student with a term of past rides: My trips and
-        # the score history only grow (T26)
+        # the score history only grow (T27)
         for k in range(HISTORY):
             d = NOW - (k + 1) * DAY / 3 - 1800
             cab = db.insert_returning_id(
@@ -173,7 +173,7 @@ def bench(s, users, rnd, reps):
     results = {}
     results["browse  GET /browse"] = timed(lambda: s.browse(me), reps)
     results["feed size (rides)"] = (len(s.browse(me)), 0)
-    if hasattr(s, "browse_page"):         # after pagination (T26)
+    if hasattr(s, "browse_page"):         # after pagination (T27)
         results["browse_page first page (50)"] = timed(
             lambda: s.browse_page(me), reps)
         cursor = s.browse_page(me, limit=200)["next"]

@@ -2673,8 +2673,8 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertNotIn("asha", text)
 
 
-class T26_LongListsComeAPageAtATime(unittest.TestCase):
-    """T26: the feed, past trips, a chat and the request list grow with
+class T27_LongListsComeAPageAtATime(unittest.TestCase):
+    """T27: the feed, past trips, a chat and the request list grow with
     every rider, so each comes a page at a time with a cursor for the next;
     following the cursors gives exactly the whole list, in the same order."""
 
@@ -2843,8 +2843,8 @@ class T26_LongListsComeAPageAtATime(unittest.TestCase):
         self.assertIn("?before=", page)
 
 
-class T27_NothingAClientSendsIsUnbounded(unittest.TestCase):
-    """T27: one request cannot make the server read or store without limit:
+class T28_NothingAClientSendsIsUnbounded(unittest.TestCase):
+    """T28: one request cannot make the server read or store without limit:
     a body over MAX_BODY is refused unread, and a trip offers at most
     MAX_SLOTS times."""
 

@@ -217,6 +217,10 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS routes (
             place TEXT PRIMARY KEY, km {real} NOT NULL,
             source TEXT NOT NULL)""",
+        # road distance between two stops on one route, for per-leg fares (T26)
+        f"""CREATE TABLE IF NOT EXISTS route_legs (
+            start TEXT NOT NULL, stop TEXT NOT NULL, km {real} NOT NULL,
+            source TEXT NOT NULL, PRIMARY KEY (start, stop))""",
         # the one regroup at the freeze has run for this departure (T20)
         f"""CREATE TABLE IF NOT EXISTS regroups (
             destination TEXT NOT NULL, direction TEXT NOT NULL,

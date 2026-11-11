@@ -181,8 +181,10 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["browse"]:
                     # the front page's feed of rides to join (T24)
                     from urllib.parse import parse_qs, urlparse
-                    way = parse_qs(urlparse(self.path).query).get("direction", [None])[0]
-                    return 200, {"rides": store.browse(self._who(), way)}
+                    qs = parse_qs(urlparse(self.path).query)
+                    way = qs.get("direction", [None])[0]
+                    to = qs.get("to", [None])[0]          # T26: your stop
+                    return 200, {"rides": store.browse(self._who(), way, to)}
 
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
@@ -349,7 +351,11 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
-    threading.Thread(target=store.keep_routes_warm, daemon=True).start()
+    # and between stops on one route, for per-leg fares (T26), in turn so
+    # the public maps server is asked about once a second
+    threading.Thread(target=lambda: (store.keep_routes_warm(),
+                                     store.keep_legs_warm()),
+                     daemon=True).start()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

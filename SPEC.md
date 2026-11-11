@@ -365,6 +365,7 @@ joining a time (T4), so a ride is listed only if it is more than 15 minutes
 away and has room, and the student's own trips and times they already hold
 are left out (T5). Like T4 it shows counts, never who is going (T9). Joining
 from the feed asks for luggage and party size and then joins that time.
+*Amended: a student waiting alone who offered several times is one ride in the feed, listing those times, not one ride per time; whoever joins picks the time. A cab already grouped has one time.*
 - *Test:* rides to two places in both directions are listed soonest first;
   a full cab, a cab leaving within 15 minutes and the student's own trip are
   not listed; a time the student already holds is not listed; an auto ride

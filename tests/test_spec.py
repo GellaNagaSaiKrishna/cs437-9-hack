@@ -3133,5 +3133,41 @@ class T19_EachVehicleHasItsOwnRates(unittest.TestCase):
         self.assertEqual(fares.RATES["auto"]["per_km"], 20)
 
 
+
+class T24_SeveralTimesAreOneRideInTheFeed(unittest.TestCase):
+    """Someone waiting with three times showed as three rides: the feed looked
+    fuller than it was, and two people joining two of the times could not
+    both ride with them."""
+
+    def test_one_waiting_student_with_three_times_is_one_ride(self):
+        s = fresh(A, B, C)
+        post(s, A, slots=(SLOT, LATER, LATER + HOUR))
+        rides = s.browse(B)
+        self.assertEqual(len(rides), 1)
+        self.assertEqual(rides[0]["times"], [SLOT, LATER, LATER + HOUR])
+        self.assertEqual(rides[0]["departure"], SLOT)
+        self.assertEqual(rides[0]["going"], 1)
+
+    def test_joining_one_time_groups_you_and_the_ride_becomes_one_cab(self):
+        s = fresh(A, B, C)
+        a = post(s, A, slots=(SLOT, LATER, LATER + HOUR))
+        b = s.join_time(B, "kudasan", "from_campus", LATER)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        rides = s.browse(C)
+        self.assertEqual([(r["departure"], r["times"], r["going"]) for r in rides],
+                         [(LATER, [LATER], 2)])
+
+    def test_two_students_waiting_are_two_rides_and_a_cab_keeps_one_time(self):
+        s = fresh(A, B, C, D, E)
+        post(s, A, slots=(SLOT, LATER))
+        post(s, B, slots=(SLOT + 3 * HOUR, LATER + 3 * HOUR),
+             destination="airport")
+        post(s, C, slots=(LATER + 6 * HOUR,), destination="gift_city")
+        post(s, D, slots=(LATER + 6 * HOUR,), destination="gift_city")
+        rides = s.browse(E)
+        self.assertEqual(sorted(len(r["times"]) for r in rides), [1, 2, 2])
+        self.assertNotIn("asha", repr(rides))
+
+
 if __name__ == "__main__":
     unittest.main()

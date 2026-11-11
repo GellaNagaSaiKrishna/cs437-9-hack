@@ -606,8 +606,22 @@ class Store:
                         [m.destination for m in members] + [stop])
                     if d not in busy and (d, final) not in found:
                         found[(d, final)] = (members, stop)   # cabs first
-                for (d, final), (members, stop) in found.items():
-                    rides.append(self._ride(way, vehicle, d, stop, members))
+                # one student waiting alone with several times is one ride
+                # offering those times, not several rides (T24); a cab has
+                # one time
+                flexible = {}
+                for (d, final), (members, stop) in sorted(found.items()):
+                    waiting = len(members) == 1 and members[0].is_waiting
+                    key = ((members[0].id, stop) if waiting
+                           else ("cab", d, final))
+                    if key in flexible:
+                        flexible[key][1].append(d)
+                    else:
+                        flexible[key] = ((members, stop), [d])
+                for (members, stop), times in flexible.values():
+                    ride = self._ride(way, vehicle, times[0], stop, members)
+                    ride["times"] = times
+                    rides.append(ride)
         rides.sort(key=lambda r: (r["departure"], r["destination"]))
         return rides
 

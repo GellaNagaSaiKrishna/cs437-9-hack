@@ -853,7 +853,8 @@ function renderFeed(){
     d.min = today; d.value = picked ? feed.day : '';
     try { d.showPicker(); } catch (_) { d.focus(); d.click(); }
   });
-  const shown = byPlace.filter(r => (!feed.day || dayKey(r.departure) === feed.day)
+  const timesOf = (r) => r.times || [r.departure];
+  const shown = byPlace.filter(r => (!feed.day || timesOf(r).some(t => dayKey(t) === feed.day))
                                  && (!feed.vehicle || r.vehicle === feed.vehicle));
   if (!feed.loaded){ $('#feed').innerHTML = `<p class="feed-empty">Looking for rides…</p>`; return; }
   if (!shown.length){
@@ -867,7 +868,8 @@ function renderFeed(){
     shown.forEach((r, i) => (groups[dayKey(r.departure)] ||= []).push(r));
     $('#feed').innerHTML = Object.values(groups).map(list => `<h2 class="sect">${esc(dayName(list[0].departure))}</h2>
       <ul class="rides">${list.map(r => `<li><button type="button" class="ride" data-ride="${feed.rides.indexOf(r)}">
-        <span class="when"><b>${esc(timeOf(r.departure))}</b><small>${esc(inTime(r.departure))}</small></span>
+        <span class="when"><b>${esc(timeOf(r.departure))}</b><small>${esc(timesOf(r).length > 1
+          ? `or ${timesOf(r).length - 1} more` : inTime(r.departure))}</small></span>
         <span class="what"><span class="t">${esc(routeText(r.stops))}</span>
           ${r.destination !== r.final ? `<span class="via">${svg('pin')}via ${esc(placeName(r.destination))}, your stop</span>` : ''}
           <span class="s">${VEH_ICON}${esc(vehicleName(r.vehicle))} · ${seatDots(r.going, r.seats)}
@@ -879,11 +881,12 @@ function renderFeed(){
   $$('[data-feed-post]').forEach(b => b.addEventListener('click', () => showStep(1)));
 }
 /* the ride sheet: what it costs, who you bring, join */
-const pick = {party: 1, cases: 0, bags: 0};
+const pick = {party: 1, cases: 0, bags: 0, time: 0};
 let riding = null;
 function openRide(i){
   riding = feed.rides[i];
   pick.party = 1; pick.cases = 0; pick.bags = 0;
+  pick.time = riding.departure;
   renderRide();
   $('#ride').showModal();
 }
@@ -901,7 +904,11 @@ function renderRide(){
       </span></div></li>`;
   $('#ride-in').innerHTML = `
     <div class="ride-top"><span class="t" id="ride-place">${esc(placeName(r.destination))}</span>
-      <span class="s">${esc(dirName(r.direction))} · ${esc(fmt(r.departure))} · ${esc(vehicleName(r.vehicle))}${esc(r.final !== r.destination ? ' · on the way to ' + placeName(r.final) : '')}</span></div>
+      <span class="s">${esc(dirName(r.direction))} · ${esc(fmt(pick.time))} · ${esc(vehicleName(r.vehicle))}${esc(r.final !== r.destination ? ' · on the way to ' + placeName(r.final) : '')}</span></div>
+    ${(r.times || []).length > 1 ? `<p class="hdr">Pick a time</p>
+      <div class="chips">${r.times.map(t => `<button type="button" class="chip" data-pick-time="${t}"
+        aria-pressed="${t === pick.time}">${esc(dayName(t) === 'Today' ? timeOf(t) : fmt(t))}</button>`).join('')}</div>
+      <p class="ftr" style="margin-top:0">They can go at any of these times. Pick yours and you ride together.</p>` : ''}
     <div class="ride-seats">${seatDots(r.going, r.seats)}<span>${plural(r.going, 'person', 'people')} going · ${plural(r.seats_free, 'seat')} left</span></div>
     <div class="ride-share"><b>${legs && pick.party > 1 ? 'about ' : ''}₹${share}</b><span>${pick.party > 1 ? `for your ${pick.party}` : 'your share'} · you save ₹${f.alone - share}</span></div>
     ${r.stops.length > 1 ? `<p class="hdr">Stops</p>${routeList(r.stops, r.direction)}` : ''}
@@ -927,6 +934,9 @@ function renderRide(){
     pick[k] = Math.min(max[k], Math.max(k === 'party' ? 1 : 0, pick[k] + +b.dataset.by));
     renderRide();
   }));
+  $$('[data-pick-time]').forEach(b => b.addEventListener('click', () => {
+    pick.time = +b.dataset.pickTime; renderRide();
+  }));
   $('#join-ride').addEventListener('click', joinRide);
   $('#ride-close').addEventListener('click', () => $('#ride').close());
 }
@@ -935,10 +945,10 @@ async function joinRide(){
   btn.disabled = true; btn.textContent = 'Joining…';
   try{
     const out = await call('POST', '/join', {destination: r.destination, direction: r.direction,
-      departure: r.departure, suitcases: pick.cases, handbags: pick.bags,
+      departure: pick.time, suitcases: pick.cases, handbags: pick.bags,
       party: pick.party, vehicle: r.vehicle});
     $('#ride').close();
-    say(out.state === 'grouped' ? `You’re in the ${timeOf(r.departure)} ride` : 'Posted for that time', 'good');
+    say(out.state === 'grouped' ? `You’re in the ${timeOf(pick.time)} ride` : 'Posted for that time', 'good');
     await refresh();
     showTab('trips');
     const t = mine.trips.find(t => t.request === out.request);

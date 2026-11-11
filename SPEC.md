@@ -175,13 +175,18 @@ a group is fixed.
   The same arrival 10 minutes before the slot → the group is unchanged.
 
 ### T9 — Never: identities hidden until the last 15 minutes
-No group member can see another member's name or contact until **both** are
-true: every member has accepted the group, and the slot starts within
-`REVEAL_BEFORE` (15 minutes). Before that, the group view shows only the
-destination, slot, number of riders and total luggage.
-- *Test:* everyone accepts 1 hour before → no names or contacts in the view.
-  15 minutes before, with one member not yet accepted → still hidden.
-  15 minutes before, all accepted → revealed.
+No group member can see another member's name or contact until the slot
+starts within `REVEAL_BEFORE` (15 minutes). Before that, the group view shows
+only the destination, slot, number of riders and total luggage. *Amended:
+there used to be a second condition, that every member had tapped Accept.
+Posting or joining a time already says "I am going then", the co-riders can
+change without asking anyone, and one rider who forgot to tap left the whole
+cab without names at the moment they needed them, so the Accept step is gone:
+a seat counts as accepted from the moment it is taken. Changing your mind is
+cancelling (T11).*
+- *Test:* everyone in the cab 1 hour before → no names or contacts in the
+  view. 15 minutes before, with nobody having tapped anything → revealed to
+  everyone in the cab. A rider seated by the final regroup is revealed too.
 
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle

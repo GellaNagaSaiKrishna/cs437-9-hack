@@ -1019,10 +1019,24 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         self.hidden(view)
         self.assertEqual(view["group"]["riders"], 2)
 
-    def test_fifteen_minutes_one_not_accepted(self):
-        self.s.accept(A, self.a)
+    def test_fifteen_minutes_with_nobody_tapping_accept(self):
+        """T9 amended: there is no Accept step; a seat is accepted when it
+        is taken, so at 15 minutes everyone in the cab is revealed."""
         at(self.s, SLOT, 15)
-        self.hidden(self.s.view(A, self.a))
+        view = self.s.view(A, self.a)
+        self.assertTrue(view["group"]["revealed"])
+        self.assertEqual(view["group"]["partners"],
+                         [{"name": "bhav", "contact": self.s._handle(B)}])
+
+    def test_a_rider_seated_by_the_final_regroup_is_revealed_too(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 40)
+        ids = {e: post(s, e) for e in (E, A, B, C)}
+        at(s, SLOT, 60)
+        post(s, D)                                  # E is pushed out (T8)
+        at(s, SLOT, 15)
+        s.regroup_due()                             # and seated again (T20)
+        self.assertTrue(s.view(E, ids[E])["group"]["revealed"])
 
     def test_fifteen_minutes_all_accepted(self):
         self.s.accept(A, self.a)
@@ -2111,7 +2125,7 @@ class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
         other = ride["riders"][1]
         self.assertEqual(other["contact"], self.s._handle(B))
         self.assertFalse(other["reported"])
-        self.assertNotIn("name", other)           # not accepted: never revealed
+        self.assertEqual(other["name"], "bhav")   # T9: revealed once fixed
         self.s.report_no_show(A, self.a, other["contact"])
         self.assertTrue(self.s.my_trips(A)["past"][0]["riders"][1]["reported"])
 

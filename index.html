@@ -425,7 +425,7 @@ dialog::backdrop{background:var(--scrim)}
         </span>
       </div>
       <div id="feed" aria-live="polite"></div>
-      <p class="ftr">You see how many are going and the room left, never who. Names appear 15 minutes before, once everyone accepts.</p>
+      <p class="ftr">You see how many are going and the room left, never who. Names appear 15 minutes before leaving.</p>
     </div>
 
     <!-- 1 -->
@@ -1011,7 +1011,7 @@ function renderRide(){
     </ul>
     <button type="button" class="join-btn" id="join-ride">Join this ride</button>
     <ul class="list"><li><button class="row tint" id="ride-close" style="justify-content:center">Not now</button></li></ul>
-    <p class="ftr">We seat you in this ride. You see who’s going 15 minutes before, once everyone accepts.</p>`;
+    <p class="ftr">We seat you in this ride. You see who’s going 15 minutes before leaving.</p>`;
   $$('[data-pick]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.pick;
     pick[k] = Math.min(max[k], Math.max(k === 'party' ? 1 : 0, pick[k] + +b.dataset.by));
@@ -1282,8 +1282,6 @@ function riderRow(t, r){
     if (!r.you && !t.settled)
       end = r.reported ? '<span class="end">Reported</span>'
         : `<button type="button" class="cap" data-noshow="${t.request}" data-handle="${esc(r.contact)}">Didn’t turn up</button>`;
-  } else {
-    end = r.accepted ? `<span class="end ok" title="Accepted">${svg('check')}</span>` : '<span class="end">Not yet</span>';
   }
   const sub = [r.party > 1 ? 'with ' + plural(r.party - 1, 'friend') : '', luggage(r),
                !r.you && r.contact && r.name ? r.contact : '', r.checked_in ? 'checked in' : ''].filter(Boolean).join(' · ');
@@ -1304,18 +1302,14 @@ function threadBlock(t){
     </li></ul>
     <p class="ftr">Messages show handles, not names, so you can plan before the reveal.</p>`;
 }
-/* an upcoming trip: when, who, accept, cancel, chat */
+/* an upcoming trip: when, who, check in, cancel, chat. Joining is
+   accepting, so there is no Accept step (T9). */
 function tripCard(t){
-  const pill = t.everyone_accepted ? `<span class="pill good">${svg('check')}Confirmed</span>`
-    : `<span class="pill info">${svg('users')}Grouped</span>`;
+  const pill = `<span class="pill good">${svg('check')}Grouped</span>`;
   const seats = t.seats_left ? `${plural(t.seats_left, 'seat')} free` : 'Full';
-  const accept = t.accepted
-    ? `<li><div class="row"><span class="grow"><span class="pill info">${svg('check')}${t.everyone_accepted ? 'Everyone accepted' : 'You accepted'}</span></span>
-        <span class="end">${t.everyone_accepted ? '' : 'Waiting for others'}</span></div></li>`
-    : `<li><button class="row tint" data-accept="${t.request}" style="justify-content:center">Accept this group</button></li>`;
   const lock = t.revealed ? '' : `<li><div class="row ico"><span class="glyph">${svg('lock')}</span>
-      <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`;
-  const status = !t.accepted ? `<span class="pill warn">Accept</span>` : pill;
+      <span class="grow locked">Names and contacts appear 15 minutes before departure.</span></div></li>`;
+  const status = pill;
   return card('t' + t.trip, t, esc(fmt(t.departure) + ' · ' + vehicleName(t.vehicle) + ' · ' + plural(t.people, 'person', 'people')
       + (t.final && t.final !== t.destination ? ' · on the way to ' + placeName(t.final) : '')
       + (t.fare ? ' · ₹' + t.fare.your_share + ' your share' : '')), status,
@@ -1326,7 +1320,7 @@ function tripCard(t){
     </ul>
     <p class="hdr">Riders</p>
     <ul class="list">${t.riders.map(r => riderRow(t, r)).join('')}${lock}</ul>
-    <ul class="list">${checkinRow(t)}${accept}${cancelRow(t)}</ul>${threadBlock(t)}`);
+    <ul class="list">${checkinRow(t)}${cancelRow(t)}</ul>${threadBlock(t)}`);
 }
 /* a request nobody has matched yet: the times it offers */
 function requestCard(q){
@@ -1448,7 +1442,6 @@ function renderTrips(){
     try { await call('POST', `/requests/${b.dataset.noshow}/no-show`, {handle: b.dataset.handle}); say('Reported', 'good'); await refresh(); }
     catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
-  $$('#trips [data-accept]').forEach(b => b.addEventListener('click', () => act(b.dataset.accept, 'accept', 'Accepted')));
   $$('#trips [data-older-trips]').forEach(b => b.addEventListener('click', async () => {
     b.disabled = true; pastWanted = mine.past.length + PAST_PAGE; await refresh();
   }));

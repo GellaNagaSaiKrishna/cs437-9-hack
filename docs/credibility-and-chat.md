@@ -106,8 +106,9 @@ there. If your trip is still *waiting*, there is no chat yet. (T16)
 - The handle is random. It is not made from your email, so nobody can work
   out who you are from it.
 - This means you can agree on a meeting point **before** names are revealed.
-  Names appear only when everyone in the group has pressed **Accept this
-  group** and departure is 15 minutes away (T9).
+  Names appear to everyone in the cab 15 minutes before departure (T9).
+  There is no Accept button: posting or joining a time already means you
+  are going; if your plans change, cancel.
 - The same handle is what appears next to a co-rider for **Didn't turn up**.
 
 ### Rules

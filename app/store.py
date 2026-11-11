@@ -572,8 +572,10 @@ class Store:
 
     # --- grouping (callers hold the lock) -----------------------------
     def _seat(self, rid, cab_id):
+        # posting or joining a time already says "I am going then", so a
+        # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
-                        "accepted=0 WHERE id=?", (cab_id, rid))
+                        "accepted=1 WHERE id=?", (cab_id, rid))
 
     def _unseat(self, rid):
         """Back to waiting, offering again only the times the student has not
@@ -1411,6 +1413,8 @@ class Store:
 
     # --- what a student may do with their own request -----------------
     def accept(self, email, rid):
+        """Kept so older clients still work; a seat is accepted from the
+        moment it is taken (T9), so this changes nothing."""
         with self.lock:
             row = self._own(email, rid)
             if row["state"] != "grouped":
@@ -1480,7 +1484,7 @@ class Store:
                  "handbags": sum(r["handbags"] for r in rows),
                  "suitcases": sum(r["suitcases"] for r in rows),
                  "everyone_accepted": everyone, "fixed": soon,
-                 "revealed": everyone and soon, "partners": [],
+                 "revealed": soon, "partners": [],
                  # where the cab stops, with counts only (T9, T26)
                  "stops": self._stops(self._members(row["cab_id"]),
                                       row["direction"], row["destination"]),
@@ -1943,7 +1947,7 @@ class Store:
         trip = context["trip"]
         departed = self.clock() >= trip.departure
         fixed = self._fixed(trip.departure)
-        revealed = trip.everyone_accepted and fixed
+        revealed = fixed          # from 15 minutes before, for everyone (T9)
         handle, checked = context["handle"], context["checked"]
         reported = context["reported"] if departed else set()
         riders, n = [], 1

@@ -385,11 +385,14 @@ or a cursor the server did not make, is refused.
 ### T27 — Nothing a client sends is unbounded
 A request body larger than `MAX_BODY` (64 KB) is refused with 413 without
 being read, and a `Content-Length` that is not a number with 400; nothing
-the app takes comes near that size (a Google token is about 2 KB). A trip
-offers at most `MAX_SLOTS` (12) times.
+the app takes comes near that size (a Google token is about 2 KB). A
+connection that sends nothing, or never finishes its request, is dropped
+after `REQUEST_TIMEOUT` (30 seconds), since each one holds a server thread.
+A trip offers at most `MAX_SLOTS` (12) times.
 - *Test:* a body claiming a gigabyte gets 413 and stores nothing; a
   nonsense length gets 400; a body just under the limit is read and
-  answered; 13 times are refused and 12 are accepted.
+  answered; a half-sent request is hung up on after the timeout; 13 times
+  are refused and 12 are accepted.
 
 ## Future scope (not in this version)
 

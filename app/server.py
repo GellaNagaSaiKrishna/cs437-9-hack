@@ -74,10 +74,15 @@ SECURITY_HEADERS = (
 
 
 MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T27)
+REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T27)
 
 
 def make_handler(store, verifier=None):
     class Handler(BaseHTTPRequestHandler):
+        # every connection holds a thread: one that sends nothing, or a
+        # request a byte at a time, is dropped rather than kept for ever
+        timeout = REQUEST_TIMEOUT
+
         def log_message(self, *a):      # keep the test output quiet
             pass
 

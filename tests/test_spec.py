@@ -2881,6 +2881,19 @@ class T27_NothingAClientSendsIsUnbounded(unittest.TestCase):
                            token)
         self.assertEqual(code, 400)               # no destination: refused
 
+    def test_a_connection_that_never_finishes_is_dropped(self):
+        import socket
+        import time
+        from app import server
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 0.5):
+            app = live(self, fresh())
+        host, port = app.base.replace("http://", "").split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as c:
+            c.sendall(b"GET /config HTTP/1.1\r\nHost: x\r\n")   # never ends
+            started = time.monotonic()
+            self.assertEqual(c.recv(1024), b"")         # the server hung up
+            self.assertLess(time.monotonic() - started, 4)
+
     def test_at_most_max_slots_times(self):
         from app.store import MAX_SLOTS
         s = fresh(A)
@@ -2890,6 +2903,45 @@ class T27_NothingAClientSendsIsUnbounded(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 0)
         rid = post(s, A, slots=too_many[:MAX_SLOTS])
         self.assertEqual(len(s.view(A, rid)["slots"]), MAX_SLOTS)
+
+
+class Scale_ReadsDoNotWaitForAWrite(unittest.TestCase):
+    """On Postgres, reads outside a write go to a small pool of connections
+    (docs/scale-review.md), so one slow write does not stall every page
+    load; the write still sees its own changes and commits all or nothing.
+    SQLite keeps one connection, so this only runs on Postgres."""
+
+    def setUp(self):
+        self.s = fresh(A)
+        if not self.s.db.readers:
+            self.skipTest("one shared connection (SQLite or DB_POOL=1)")
+
+    def test_a_read_goes_ahead_while_a_write_is_open(self):
+        s = self.s
+        inside, done = threading.Event(), threading.Event()
+
+        def writer():
+            with s.lock:
+                s.db.execute("UPDATE users SET name='Mid write' WHERE email=?",
+                             (A,))
+                # the writer sees its own change before it commits
+                self.seen = s.db.one("SELECT name FROM users WHERE email=?",
+                                     (A,))["name"]
+                inside.set()
+                done.wait(5)
+        t = threading.Thread(target=writer)
+        t.start()
+        self.assertTrue(inside.wait(5))
+        try:
+            # not blocked by the open write, and never sees it half-done
+            self.assertEqual(s.db.one("SELECT name FROM users WHERE email=?",
+                                      (A,))["name"], "asha")
+        finally:
+            done.set()
+            t.join(5)
+        self.assertEqual(self.seen, "Mid write")
+        self.assertEqual(s.db.one("SELECT name FROM users WHERE email=?",
+                                  (A,))["name"], "Mid write")
 
 
 if __name__ == "__main__":

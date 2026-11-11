@@ -220,7 +220,7 @@ def bench(s, users, rnd, reps):
 
 def http_bench(s, users, threads, per_thread):
     from app.server import serve
-    httpd = serve(s, port=int(os.environ.get("PORT", "8100")))
+    httpd = serve(s, port=int(os.environ.get("PORT", "0")))
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     out = {}

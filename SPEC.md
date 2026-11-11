@@ -297,7 +297,7 @@ points for one, even if a report came first.
   outside the radius it is refused and says how far away you are; a position
   that is not a real one is refused; inside the window and radius it is
   accepted and counts as riding; reporting a checked-in rider is refused; a
-  rider reported before checking in still gains 10 at settlement; a waiting
+  rider reported before checking in still gains 5 (T17) at settlement; a waiting
   rider and another student cannot check in.
 
 ### T19 — Each trip shows an estimated fare and each rider's share
@@ -612,6 +612,14 @@ so common ones can be added as stops.
 
 *T21, amended:* `/me` shows the score after old mistakes have faded, the same
 number as the credibility details beside it (it used to lag one load behind).
+The fade is timed from the last change that cost or earned points, from the
+score it left: free actions (cancelling a waiting trip, cancelling early) and
+the fading itself no longer restart it. Before, a student below the start who
+kept using the app never recovered, while one who stayed away did. *Test:*
+posting and cancelling a waiting trip every 3 days for 90 days fades exactly as
+staying away does (60 → 68); reading the score daily for 60 days gives 67 and
+the history still adds up; a new late cancel starts the fade again from its
+own score.
 
 ## Future scope (not in this version)
 

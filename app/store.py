@@ -352,11 +352,23 @@ class Store:
         now_score = self._user(email)["score"]
         if now_score >= credibility.START:
             return
-        last = self.db.one("SELECT MAX(created) AS t FROM score_log "
-                           "WHERE email=?", (email,))
+        # Measured from the last real change, not the last row: a free
+        # cancel writes a 0-point row, and fading writes its own rows, so
+        # timing from any row restarted the clock - a rider who kept using
+        # the app never recovered, while one who stayed away did. The gap
+        # halves from the score that change left, minus what has already
+        # faded back since, so whole-point rounding is not lost each time.
+        last = self.db.one(
+            "SELECT MAX(created) AS t FROM score_log WHERE email=? "
+            "AND reason<>'fading' AND change<>0", (email,))
         if last is None or last["t"] is None:
             return
-        target = credibility.faded(now_score, self.clock() - last["t"])
+        back = self.db.one(
+            "SELECT COALESCE(SUM(change), 0) AS n FROM score_log WHERE "
+            "email=? AND reason='fading' AND created>=?",
+            (email, last["t"]))["n"]
+        target = credibility.faded(now_score - back,
+                                   self.clock() - last["t"])
         gain = int(target - now_score)
         if credibility.START - target < 1:      # the last part of a point
             gain = credibility.START - now_score

@@ -4468,6 +4468,55 @@ class T21_TheScoreShownIsTheFadedOne(unittest.TestCase):
         self.assertEqual(me["score"], s.score(A))
 
 
+class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
+    """T21: fading was timed from the newest row of the score history, and a
+    free cancel writes a 0-point row, so a rider below the start who kept
+    posting and cancelling waiting trips restarted the clock every time and
+    never recovered, while one who stayed away did."""
+
+    def late_cancel(self, s):
+        a, _ = post(s, A), post(s, B)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                                   # 70 -> 60
+        return s.box["t"]
+
+    def test_free_cancels_do_not_restart_the_clock(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)
+        for d in range(3, 91, 3):
+            s.box["t"] = t0 + d * DAY
+            w = post(s, A, slots=(s.box["t"] + 10 * DAY,))
+            s.cancel(A, w)                               # free, 0 points
+        idle = fresh(A, B)
+        idle.box["t"] = self.late_cancel(idle) + 90 * DAY
+        self.assertEqual(s.score(A), idle.score(A))
+        self.assertEqual(s.score(A), 68)                 # gap 10 -> 1.25
+
+    def test_reading_the_score_daily_fades_like_not_reading_it(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)
+        for d in range(1, 61):
+            s.box["t"] = t0 + d * DAY
+            s.score(A)
+        self.assertEqual(s.score(A), 67)                 # gap 10 -> 2.5
+        total = s.db.one("SELECT SUM(change) AS t FROM score_log "
+                         "WHERE email=?", (A,))["t"]
+        self.assertEqual(credibility.START + total, s.score(A))
+
+    def test_a_new_mistake_starts_the_fade_again(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)                         # 60
+        s.box["t"] = t0 + 30 * DAY
+        self.assertEqual(s.score(A), 65)
+        a, _ = (post(s, A, slots=(s.box["t"] + 5 * HOUR,)),
+                post(s, B, slots=(s.box["t"] + 5 * HOUR,)))
+        s.box["t"] += 4 * HOUR
+        s.cancel(A, a)                                   # 65 -> 55
+        self.assertEqual(s.score(A), 55)
+        s.box["t"] += 30 * DAY
+        self.assertEqual(s.score(A), 62)                 # gap 15 -> 7.5
+
+
 class T32_TheAppKeepsAnsweringWhenTheDatabaseIsSlow(unittest.TestCase):
     """T32: one stuck database call used to freeze the whole live app:
     every request queued behind the lock, threads piled up, and even the

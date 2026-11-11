@@ -116,12 +116,12 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("users", "gender", "TEXT")
         self.db.add_column_if_missing("requests", "party",
                                       "INTEGER NOT NULL DEFAULT 1")
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
-        self.db.add_column_if_missing("users", "gender", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "rode",

@@ -136,6 +136,7 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("users", "gender", "TEXT")
         self.db.add_column_if_missing("requests", "party",
                                       "INTEGER NOT NULL DEFAULT 1")
         self.db.add_column_if_missing("requests", "vehicle",
@@ -205,7 +206,23 @@ class Store:
     def profile(self, email):
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": u["score"],
+                "gender": u["gender"],
                 "credibility": self.credibility(email)}
+
+    GENDERS = ("woman", "man", "non_binary")
+
+    def set_gender(self, email, gender):
+        """Optional, self-described (#55). None removes it. A co-rider sees it
+        only alongside the name, after the reveal (T9)."""
+        if gender is not None and (not isinstance(gender, str)
+                                   or gender not in self.GENDERS):
+            raise Error("choose woman, man, non-binary, or prefer not to say")
+        self._user(email)
+        with self.lock:
+            self.db.execute("UPDATE users SET gender=? WHERE email=?",
+                            (gender, email))
+            self.db.commit()
+        return self.profile(email)
 
     # --- how a score was worked out (#54) -------------------------------
     HISTORY_SHOWN = 20
@@ -1089,7 +1106,9 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": self._handle(r["email"])})
+                        {"name": u["name"], "contact": self._handle(r["email"]),
+                         # revealed with the name, and only if given (#55)
+                         **({"gender": u["gender"]} if u["gender"] else {})})
         out["group"] = group
         return out
 
@@ -1326,6 +1345,9 @@ class Store:
                 rider["contact"] = self._handle(m.email)
             if not you and revealed:
                 rider["name"] = self.student(m.email).name
+                gender = self._user(m.email)["gender"]
+                if gender:                        # with the name only (#55)
+                    rider["gender"] = gender
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
             rider["checked_in"] = bool(self._row(m.id)["checked_in"])

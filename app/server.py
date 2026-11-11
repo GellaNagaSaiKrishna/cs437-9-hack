@@ -235,6 +235,11 @@ def make_handler(store, verifier=None):
                         store.unblock(who, self._body().get("email"))
                         return 200, {"blocked": store.blocked(who)}
 
+                # live updates (T31) hold a connection open per open app; on
+                # Azure that froze the whole site, so they are off unless
+                # LIVE_EVENTS=1, and the page falls back to polling
+                if parts and parts[0] == "events" and os.environ.get("LIVE_EVENTS") != "1":
+                    return 404, {"error": "live updates are off"}
                 if method == "POST" and parts == ["events", "ticket"]:
                     return 200, {"ticket": store.live_ticket(self._who())}
                 if method == "GET" and parts == ["events"]:

@@ -4023,9 +4023,50 @@ class T30_RealPricesFromRiders(unittest.TestCase):
         cards = [s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C)]
         self.assertTrue(all(f["total"] == quote for f in cards))
         self.assertEqual(sum(f["your_share"] for f in cards), quote)
-        self.assertEqual(cards[0]["price_source"], "quote")
+        # one stop: A's quote is to the ride's last stop, so it prices the cab
+        self.assertEqual(cards[0]["price_source"], "quote_final")
         self.assertEqual(cards[0]["your_quote"], quote)
         self.assertTrue(b and c)
+
+    def test_the_last_stops_quote_prices_the_whole_ride(self):
+        """2 riders to the metro, 1 to Rakshashakti, 1 to the airport, all
+        quoting: the airport quote is the cab's price (it drives there
+        anyway); short trips' quotes, dearer per km, do not skew it."""
+        from app import fares
+        s = fresh(A, B, C, D)
+        air = fares.raw(s.route_km("airport")[0])
+        for e, stop, k in ((A, "dholakuva_metro", 1.6), (B, "dholakuva_metro", 1.6),
+                           (C, "rakshashakti", 1.4)):
+            s.post_request(e, stop, "from_campus", [SLOT], 0, 0,
+                           quote=round(fares.raw(s.route_km(stop)[0]) * k))
+        s.post_request(D, "airport", "from_campus", [SLOT], 0, 0, quote=round(air * 1.1))
+        cards = {e: s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C, D)}
+        self.assertEqual(len({f["total"] for f in cards.values()}), 1)        # one cab
+        self.assertEqual(cards[D]["total"], round(air * 1.1))
+        self.assertEqual(cards[A]["price_source"], "quote_final")
+        self.assertEqual(sum(f["your_share"] for f in cards.values()), cards[D]["total"])
+        self.assertLess(cards[A]["your_share"], cards[C]["your_share"])
+        self.assertLess(cards[C]["your_share"], cards[D]["your_share"])
+
+    def test_without_the_last_stop_the_median_of_the_others(self):
+        from app import fares
+        s = fresh(A, B, C)
+        for e, k in ((A, 1.2), (B, 1.4)):
+            s.post_request(e, "dholakuva_metro", "from_campus", [SLOT], 0, 0,
+                           quote=round(fares.raw(s.route_km("dholakuva_metro")[0]) * k))
+        post(s, C, destination="airport")                    # no quote
+        fare = s.my_trips(C)["trips"][0]["fare"]
+        self.assertEqual(fare["price_source"], "quote")
+        self.assertAlmostEqual(fare["factor"], 1.3, delta=0.02)
+
+    def test_a_waiting_request_shows_its_own_quote(self):
+        s = fresh(A)
+        rid = post(s, A, destination="airport")
+        from app import fares
+        quote = fares.total(s.route_km("airport")[0]) + 50
+        s.set_quote(A, rid, quote)
+        fare = s.my_trips(A)["requests"][0]["fare"]
+        self.assertEqual(fare["total"], quote)
 
     def test_without_a_quote_the_rate_card(self):
         s = fresh(A, B)

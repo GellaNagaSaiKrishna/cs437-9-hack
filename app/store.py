@@ -1911,9 +1911,9 @@ class Store:
                 "server": geo.STATUS["server"],
                 "last_error": geo.STATUS["last_error"]}
 
-    def fare(self, place, riders, seat=0, people=1, vehicle="cab"):
+    def fare(self, place, riders, seat=0, people=1, vehicle="cab", reqs=()):
         km, source = self.route_km(place)
-        factor, price, n = self._price_factor([], vehicle)
+        factor, price, n = self._price_factor(list(reqs), vehicle)
         out = fares.estimate(km, riders, source, seat, people, vehicle, factor)
         out.update(price_source=price, quotes=n)
         return out
@@ -1951,7 +1951,7 @@ class Store:
             self.db.commit()
         return quote
 
-    def _price_factor(self, reqs, vehicle):
+    def _price_factor(self, reqs, vehicle, ride_km=None):
         """How far real prices are from the rate card, as a factor (T30):
         - the quotes riders in this ride entered, if any ("quote");
         - else the recent quotes from everyone for this vehicle, once there
@@ -1960,8 +1960,11 @@ class Store:
         Each quote is compared with the rate card for the same trip, so a
         quote to the airport and one to Kudasan teach the same thing. The
         median, so one odd quote moves nothing much."""
-        def factor_of(rows):
-            fs = sorted(r["quote"] / max(1.0, fares.raw(self.route_km(r["destination"])[0], vehicle))
+        def factor_of(rows, km=None):
+            # each quote against the rate card for the trip it was for; a
+            # quote to the last stop is for the whole route the cab drives
+            fs = sorted(r["quote"] / max(1.0, fares.raw(
+                km if km is not None else self.route_km(r["destination"])[0], vehicle))
                         for r in rows)
             if not fs:
                 return None
@@ -1974,9 +1977,14 @@ class Store:
             rows = self.db.query(
                 "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
                 f"AND id IN ({','.join('?' * len(ids))})", ids)
-            f = factor_of(rows)
+            # a quote to the ride's last stop prices the whole vehicle, since
+            # it drives there anyway; quotes to earlier stops are only a guide
+            # (short trips cost more per km on Ola/Uber, so they skew high)
+            final = places.farthest([r.destination for r in reqs])
+            whole = [r for r in rows if r["destination"] == final]
+            f = factor_of(whole, ride_km) if whole else factor_of(rows)
             if f is not None:
-                return f, "quote", len(rows)
+                return f, ("quote_final" if whole else "quote"), len(whole or rows)
         rows = self.db.query(
             "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
             "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
@@ -2001,7 +2009,7 @@ class Store:
         kms = [km for km, _ in legs]
         last = [stops.index(r.destination) for r in riders]
         vehicle = mine.vehicle or "cab"           # one vehicle per ride (T22)
-        factor, price, n = self._price_factor(riders, vehicle)   # T30
+        factor, price, n = self._price_factor(riders, vehicle, sum(kms))   # T30
         fare, shares, costs = fares.by_legs(
             kms, [(leg, r.party) for leg, r in zip(last, riders)], vehicle, factor)
         me = next(i for i, r in enumerate(riders) if r.id == mine.id)
@@ -2032,6 +2040,7 @@ class Store:
                 "per_km": fares.RATES[vehicle]["per_km"],
                 # where the price came from (T30)
                 "price_source": price, "quotes": n, "factor": round(factor, 3),
+                "final_stop": stops[-1],
                 "your_quote": self._row(mine.id)["quote"] if getattr(mine, "id", 0) else None}
 
     def _stops(self, reqs, direction, mine=None):
@@ -2222,7 +2231,7 @@ class Store:
         return len(done)
 
     def _request_card(self, req):
-        alone = self.fare(req.destination, 1, vehicle=req.vehicle)
+        alone = self.fare(req.destination, 1, vehicle=req.vehicle, reqs=[req])
         return {"request": req.id, "destination": req.destination,
                 "fare": {**alone, "full_cab_share": fares.split(
                     alone["total"],

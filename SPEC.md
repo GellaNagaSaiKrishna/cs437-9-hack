@@ -513,9 +513,13 @@ When posting, joining, or later on the trip's Fare tab, a rider may enter the
 price Ola or Uber shows for their trip; it is optional. A quote must be whole
 rupees and not wildly off the rate card (between 0.3x and 4x), which would be
 a typo. Prices then follow, in this order:
-1. **A quote in this ride:** the whole fare is the rate card scaled by the
-   median of the ride's quotes, each compared with the rate card for that
-   rider's own trip, so with one rider and one quote the fare is the quote.
+1. **A quote in this ride:** a quote from a rider going to the ride's last
+   stop is the whole vehicle's price (it drives there anyway), measured
+   against the route the cab actually drives, so the fare is that quote;
+   everyone pays their stretch of it (T26). Without one, the rate card is
+   scaled by the median of the ride's quotes, each compared with the rate
+   card for that rider's own trip (short trips cost more per km on Ola/Uber,
+   which is why they only guide). A waiting request uses its own quote.
    Shares and per-leg parts (T26) scale with it and still add up exactly.
 2. **Recent quotes from everyone:** with at least three quotes for that
    vehicle in the last 30 days, every other estimate (the feed, waiting

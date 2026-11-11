@@ -163,7 +163,7 @@ push a group over any limit goes to another group or keeps waiting.
   form groups of at most four.
 
 ### T7 — Higher-credibility students are grouped together
-Each student has a credibility score (starts at 70, see T21). When there are more
+Each student has a credibility score (starts at 100, see T21). When there are more
 compatible requests than fit in one cab, the system fills groups starting from
 the highest credibility, so reliable riders end up together.
 - *Test:* five compatible requests with credibility 100, 100, 100, 100, 60;
@@ -339,18 +339,21 @@ group never changes (T8).
   nobody. A rider whose co-riders changed gets a notice and keeps their
   acceptance; a lone rider stays waiting.
 
-### T21 — Everyone starts in the middle, and old mistakes fade
-A new student starts at 70 (`credibility.START`), not at the maximum of 100,
-so a reliable record can rise above a newcomer's. A score below the start
-recovers on its own: the gap halves every 30 days
-(`FADE_HALF_LIFE_DAYS`), in whole points, and each recovery is recorded in
-the score history as "Old mistakes fading", so the start plus every
-recorded change is still the score. A score at or above the start never
-fades, and nothing fades past the start.
-- *Test:* a new student is at 70; 25 below the start, after 30 days the
-  score is 12.5 back (12 whole points), recorded as `fading`; after a
-  further long wait it reaches 70 and stops; a score of 90 is unchanged
-  after a year; the history still adds up to the score.
+### T21 — Everyone starts at 100, and old mistakes fade
+*Amended (Nov 2026): the start was 70.* A new student starts at 100
+(`credibility.START`), the maximum: everyone is trusted until they cancel
+late or don't turn up. Nothing rises above 100, so a ride's +5 (T17) only
+earns back points lost to a mistake, and a newcomer and a rider with a clean
+record both show 100. A score below the start recovers on its own: the gap
+halves every 30 days (`FADE_HALF_LIFE_DAYS`), in whole points, and each
+recovery is recorded in the score history as "Old mistakes fading", so the
+start plus every recorded change is still the score; nothing fades past the
+start. Scores kept on the old scale are moved once, by +30 and at most to
+100 (`Store.rescale_once`), with any cut by the cap recorded as "rescaled".
+- *Test:* a new student is at 100; 20 below the start, after 30 days the
+  score is 10 back, recorded as `fading`; after a further long wait it
+  reaches 100 and stops; a ride at 100 stays 100; the history still adds up
+  to the score; old-scale scores 70, 50 and 85 become 100, 80 and 100, once.
 
 ### T22 — A rider says the vehicle and how many people are travelling
 A request names a vehicle, **cab** (up to 4 people, 3 suitcases, 4 handbags) or

@@ -1599,6 +1599,29 @@ class Store:
                             (name, self.clock()))
         return True
 
+    RESCALE = "credibility-start-100"
+
+    def rescale_once(self):
+        """Move every score to the new start of 100 (T21 amended), once per
+        database: each score rises by the difference between the starts, at
+        most to 100, so a student keeps the same distance below the start.
+        Where the cap cut a score, the cut is recorded as "rescaled", so the
+        start plus every recorded change is still the score."""
+        return self._one_time(self.RESCALE, self._rescale)
+
+    def _rescale(self):
+        shift = credibility.START - credibility.PREVIOUS_START
+        for u in self.db.query("SELECT email, score FROM users"):
+            new = credibility.clamp(u["score"] + shift)
+            logged = self.db.one(
+                "SELECT COALESCE(SUM(change), 0) AS n FROM score_log "
+                "WHERE email=?", (u["email"],))["n"]
+            self.db.execute("UPDATE users SET score=? WHERE email=?",
+                            (new, u["email"]))
+            cut = new - (credibility.START + logged)
+            if cut:
+                self._note(u["email"], "rescaled", cut, None)
+
     def _clean_start(self):
         """Delete every trip, request, chat, report, notification and score
         change, and put every score back to the start; keep accounts,

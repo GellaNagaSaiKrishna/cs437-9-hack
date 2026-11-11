@@ -98,10 +98,11 @@ def start_background_jobs(store):
         store._jobs_started = True
 
     def run():
-        try:
-            store.clean_start_once()
-        except Exception:
-            traceback.print_exc()
+        for job in (store.clean_start_once, store.rescale_once):
+            try:
+                job()
+            except Exception:
+                traceback.print_exc()
         store.start_route_lookup()
     threading.Thread(target=run, daemon=True, name="start-up jobs").start()
     return True

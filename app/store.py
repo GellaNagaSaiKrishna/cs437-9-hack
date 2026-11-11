@@ -10,6 +10,7 @@ module un-masked - see `new_handle` and SPEC T10.
 import math
 import re
 import secrets
+import sys
 import threading
 import time
 
@@ -62,6 +63,26 @@ def trip_shape(party, vehicle):
         raise Error(f"by {vehicle}, 1 to {most} people can travel together, "
                     f"so there is a seat left to share")
     return party, vehicle
+
+
+NOTE_MAX = 60
+
+
+def clean_place_note(value):
+    """Where exactly a rider is going, when it is not on the list (#56).
+
+    Optional free text, shown to the group. Matching, fares and check-in use
+    the listed stop the rider picked as nearest, never this note."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise Error("where exactly must be text")
+    if any(ord(c) < 32 for c in value):
+        raise Error("where exactly must be one line")
+    value = " ".join(value.split())
+    if len(value) > NOTE_MAX:
+        raise Error(f"where exactly can be at most {NOTE_MAX} characters")
+    return value or None
 
 
 def luggage_counts(handbags, suitcases, vehicle="cab"):
@@ -129,11 +150,13 @@ class Store:
         self.db.script(schema(self.db))
         # columns added after the live database was created (see db.py)
         self.db.add_column_if_missing("requests", "notice", "TEXT")
+        self.db.add_column_if_missing("users", "gender", "TEXT")
         self.db.add_column_if_missing("requests", "party",
                                       "INTEGER NOT NULL DEFAULT 1")
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        self.db.add_column_if_missing("requests", "place_note", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "rode",
@@ -219,7 +242,23 @@ class Store:
     def profile(self, email):
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": u["score"],
+                "gender": u["gender"],
                 "credibility": self.credibility(email)}
+
+    GENDERS = ("woman", "man", "non_binary")
+
+    def set_gender(self, email, gender):
+        """Optional, self-described (#55). None removes it. A co-rider sees it
+        only alongside the name, after the reveal (T9)."""
+        if gender is not None and (not isinstance(gender, str)
+                                   or gender not in self.GENDERS):
+            raise Error("choose woman, man, non-binary, or prefer not to say")
+        self._user(email)
+        with self.lock:
+            self.db.execute("UPDATE users SET gender=? WHERE email=?",
+                            (gender, email))
+            self.db.commit()
+        return self.profile(email)
 
     # --- how a score was worked out (#54) -------------------------------
     HISTORY_SHOWN = 20
@@ -328,7 +367,7 @@ class Store:
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,
                      handbags=None, suitcases=None, party=1, vehicle="cab",
-                     quote=None):
+                     quote=None, place_note=None):
         """A trip with one or more departure slots (T2), its luggage (T3), its
         vehicle and how many people travel on it (T22)."""
         self._user(email)
@@ -341,6 +380,7 @@ class Store:
             raise Error("say how many suitcases and handbags you are carrying")
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
+        note = clean_place_note(place_note)
         try:
             slots = sorted({float(s) for s in (slots or [])})
         except (TypeError, ValueError):
@@ -369,7 +409,15 @@ class Store:
             if quote is not None:
                 self.db.execute("UPDATE requests SET quote=? WHERE id=?",
                                 (quote, rid))
+            self._set_note(rid, note)
             return rid
+
+    def _set_note(self, rid, note):
+        """Store where exactly (#56). Caller holds the lock."""
+        if note:
+            self.db.execute("UPDATE requests SET place_note=? WHERE id=?",
+                            (note, rid))
+            self.db.commit()
 
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
@@ -953,7 +1001,8 @@ class Store:
                 "fare": self.trip_fare(members, me, way)}
 
     def join_time(self, email, destination, direction, departure,
-                  handbags=0, suitcases=0, party=1, vehicle="cab", quote=None):
+                  handbags=0, suitcases=0, party=1, vehicle="cab",
+                  quote=None, place_note=None):
         """Join a time from `open_slots`, but only if it is still open.
 
         The list a student sees can be stale: between loading it and pressing
@@ -969,6 +1018,7 @@ class Store:
             raise Error("that is not a time")
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
+        note = clean_place_note(place_note)
         with self.lock:
             still_open = {o["departure"] for o in self.open_slots(
                 email, destination, direction, handbags, suitcases,
@@ -985,6 +1035,7 @@ class Store:
             if quote is not None:
                 self.db.execute("UPDATE requests SET quote=? WHERE id=?",
                                 (quote, rid))
+            self._set_note(rid, note)
             return rid
 
     def _why_not_open(self, email, destination, direction, departure,
@@ -1454,6 +1505,46 @@ class Store:
                                created - credibility.REPORT_WINDOW))["n"]
         return earlier < credibility.REPORT_CAP
 
+    # --- one-time jobs ---------------------------------------------------
+    # The team's go-live (12 Nov 2026): everything until now was testing, so
+    # the live database starts clean. Runs once per database, recorded in
+    # `maintenance`, so a restart or a later deploy never wipes again.
+    CLEAN_START = "clean-start-2026-11-12"
+    TRIP_TABLES = ("request_slots", "requests", "cabs", "messages", "reports",
+                   "regroups", "notifications", "score_log")
+
+    def clean_start_once(self):
+        """Called by the running server only (main(), or the first request on
+        Azure), never merely by opening a store, so tests and tools that
+        open an old database keep its data."""
+        if getattr(self, "_clean_checked", False):
+            return False
+        self._clean_checked = True
+        return self._one_time(self.CLEAN_START, self._clean_start)
+
+    def _one_time(self, name, job):
+        with self.lock:
+            if self.db.one("SELECT 1 AS x FROM maintenance WHERE name=?", (name,)):
+                return False
+            job()
+            self.db.execute("INSERT INTO maintenance(name, done) VALUES (?, ?)",
+                            (name, self.clock()))
+        return True
+
+    def _clean_start(self):
+        """Delete every trip, request, chat, report, notification and score
+        change, and put every score back to the start; keep accounts,
+        sessions, block lists, profile and notification settings, and the
+        cached road distances."""
+        counts = {t: self.db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]
+                  for t in self.TRIP_TABLES}
+        for table in self.TRIP_TABLES:
+            self.db.execute(f"DELETE FROM {table}")
+        self.db.execute("UPDATE users SET score=?", (credibility.START,))
+        if any(counts.values()):
+            print("clean start: removed " + ", ".join(
+                f"{n} {t}" for t, n in counts.items() if n), file=sys.stderr, flush=True)
+
     # --- live updates (T31) --------------------------------------------
     # A change counter per student and one for the feed. A write bumps the
     # counters of everyone it affects once it has committed; the live
@@ -1786,6 +1877,7 @@ class Store:
                "handbags": row["handbags"], "suitcases": row["suitcases"],
                "accepted": bool(row["accepted"]), "group": None,
                "party": row["party"], "vehicle": row["vehicle"],
+               "place_note": row["place_note"],
                "notice": row["notice"]}
         # history rather than an upcoming trip: cancelled, or every offered
         # time has passed (the page must not call it "your trip" any more)
@@ -1831,7 +1923,9 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": self._handle(r["email"])})
+                        {"name": u["name"], "contact": self._handle(r["email"]),
+                         # revealed with the name, and only if given (#55)
+                         **({"gender": u["gender"]} if u["gender"] else {})})
         out["group"] = group
         return out
 
@@ -2312,6 +2406,7 @@ class Store:
                 "direction": req.direction, "slots": list(req.slots),
                 "over": all(s <= self.clock() for s in req.slots),
                 "handbags": req.handbags, "suitcases": req.suitcases,
+                "place_note": self._row(req.id)["place_note"],
                 "party": req.party, "vehicle": req.vehicle,
                 "notice": req.notice}
 
@@ -2369,9 +2464,14 @@ class Store:
                 rider["contact"] = handle(m.email)
             if not you and revealed:
                 rider["name"] = self.student(m.email).name
+                gender = self._user(m.email)["gender"]
+                if gender:                        # with the name only (#55)
+                    rider["gender"] = gender
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
             rider["checked_in"] = bool(checked.get(m.id))
+            # where exactly (#56): a place, never a person, so the group sees it
+            rider["place_note"] = self._row(m.id)["place_note"]
             riders.append(rider)
         return {"trip": trip.id, "request": mine.id,
                 "fare": self.trip_fare(trip.members, mine, trip.direction),

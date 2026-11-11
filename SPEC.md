@@ -109,10 +109,16 @@ session.
 A signed-in student posts a trip: a destination from the known list, a
 direction (leaving campus or returning to it), and one or more departure slots
 (e.g. 17:30 and 19:30), each in the future. It immediately shows as `waiting`,
-with every slot listed.
+with every slot listed. The list can be searched; for a place that is not on
+it the student writes where exactly (one line, at most 60 characters) and picks
+the nearest listed stop. Matching, fares and check-in use that stop; the exact
+place is a note the group can read, never tied to a name before the reveal.
 - *Test:* post with two slots; read the student's requests back; expect one
   `waiting` request carrying both slots exactly as sent. A request with no
-  slots, a past slot, or an unknown destination is refused.
+  slots, a past slot, or an unknown destination is refused. A note is trimmed
+  and stored, a blank one counts as none, and one that is too long, not text,
+  or more than one line is refused; riders with and without a note at the same
+  stop are grouped; co-riders see the note but no address.
 
 ### T3 — Declare luggage when posting
 Every request states how many suitcases and how many handbags the student is
@@ -183,10 +189,16 @@ Posting or joining a time already says "I am going then", the co-riders can
 change without asking anyone, and one rider who forgot to tap left the whole
 cab without names at the moment they needed them, so the Accept step is gone:
 a seat counts as accepted from the moment it is taken. Changing your mind is
-cancelling (T11).*
+cancelling (T11).* A student may add their gender in Settings (woman, man,
+non-binary, or prefer not to say); it is optional, and a co-rider sees it only
+together with the name, under the same rule. No phone number is collected:
+the group reaches each other through the relay chat (T10, T16).
 - *Test:* everyone in the cab 1 hour before → no names or contacts in the
   view. 15 minutes before, with nobody having tapped anything → revealed to
-  everyone in the cab. A rider seated by the final regroup is revealed too.
+  everyone in the cab. A rider seated by the final regroup is revealed too. A
+  gender given in Settings is absent before the reveal, shown with the name
+  after it, and left out when not given; only the offered choices are
+  accepted.
 
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle

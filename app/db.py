@@ -281,6 +281,7 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS users (
             email TEXT PRIMARY KEY, name TEXT NOT NULL,
             phone TEXT NOT NULL, score {real} NOT NULL,
+            gender TEXT,
             handle TEXT)""",
         f"""CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY, email TEXT NOT NULL,
@@ -324,6 +325,9 @@ def schema(db):
             email TEXT NOT NULL, category TEXT NOT NULL,
             enabled INTEGER NOT NULL,
             PRIMARY KEY (email, category))""",
+        # one-time jobs that have run on this database, e.g. a clean start
+        f"""CREATE TABLE IF NOT EXISTS maintenance (
+            name TEXT PRIMARY KEY, done {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,
@@ -337,6 +341,7 @@ def schema(db):
             id {db.serial_pk},
             email TEXT NOT NULL, destination TEXT NOT NULL,
             direction TEXT NOT NULL,
+            place_note TEXT,
             handbags INTEGER NOT NULL, suitcases INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'waiting',
             cleared INTEGER NOT NULL DEFAULT 0,

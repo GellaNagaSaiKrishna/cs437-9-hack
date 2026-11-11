@@ -171,6 +171,7 @@ def make_handler(store, verifier=None):
             # app may be started without main(), so the first request starts
             # the road-distance lookup instead. Once; never in tests.
             if os.environ.get("WEBSITE_HOSTNAME"):
+                store.clean_start_once()           # the go-live wipe, once
                 store.start_route_lookup()
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
@@ -208,7 +209,8 @@ def make_handler(store, verifier=None):
                         self._who(), b.get("destination"),
                         b.get("direction", "from_campus"), b.get("departure"),
                         b.get("handbags", 0), b.get("suitcases", 0),
-                        b.get("party", 1), b.get("vehicle", "cab"), b.get("quote"))
+                        b.get("party", 1), b.get("vehicle", "cab"),
+                        quote=b.get("quote"), place_note=b.get("place_note"))
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["browse"]:
@@ -277,6 +279,11 @@ def make_handler(store, verifier=None):
                     # tidy My trips: only this student's finished trips (T23)
                     return 200, {"cleared": store.clear_history(self._who())}
 
+                if method == "POST" and parts == ["me", "gender"]:
+                    # optional; shown to co-riders only with the name (#55, T9)
+                    return 200, store.set_gender(self._who(),
+                                                 self._body().get("gender"))
+
                 if method == "GET" and parts == ["me"]:
                     return 200, store.profile(self._who())
 
@@ -307,7 +314,8 @@ def make_handler(store, verifier=None):
                             who, b.get("destination"),
                             b.get("direction", "from_campus"), b.get("slots"),
                             b.get("handbags"), b.get("suitcases"),
-                            b.get("party", 1), b.get("vehicle", "cab"), b.get("quote"))
+                            b.get("party", 1), b.get("vehicle", "cab"),
+                            quote=b.get("quote"), place_note=b.get("place_note"))
                         return 201, store.view(who, rid)
 
                 if len(parts) in (2, 3) and parts[0] == "requests" \
@@ -483,6 +491,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
+    store.clean_start_once()               # the go-live wipe, once
     store.start_route_lookup()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()

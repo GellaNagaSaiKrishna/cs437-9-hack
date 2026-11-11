@@ -99,6 +99,7 @@ main{max-width:600px;margin:0 auto;
 .progress span{font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums}
 
 /* ---- inset grouped lists ------------------------------------------------- */
+#place-note{border:0;background:transparent;color:var(--label);font:inherit;font-size:17px;padding:10px 0;width:100%;min-height:var(--tap)}
 .list{background:var(--cell);border-radius:var(--r);overflow:hidden;margin:0 0 8px;
       padding:0;list-style:none}
 .hdr{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--secondary);
@@ -401,6 +402,17 @@ dialog::backdrop{background:var(--scrim)}
   .chip,.seg button,.cap{transition:background .15s, color .15s}
 }
 @media (min-width:700px){ main{padding-top:20px} }
+/* laptops (#59): Find a ride and My trips side by side; phones unchanged */
+.wide-only{display:none}
+@media (min-width:1100px){
+  body.wide .nav-in, body.wide .tabs{max-width:1180px}
+  body.wide main{max-width:1180px;display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:40px;align-items:start}
+  body.wide #find{grid-column:1;grid-row:1}
+  body.wide #trips{grid-column:2;grid-row:1;padding-top:6px}
+  body.wide .actions{max-width:1180px;padding-right:calc(50% + 20px)}
+  body.wide .wide-only{display:inline-flex}
+}
 </style>
 </head>
 <body>
@@ -476,7 +488,18 @@ dialog::backdrop{background:var(--scrim)}
         <button type="button" data-dir="from_campus" aria-pressed="true">Leaving campus</button>
         <button type="button" data-dir="to_campus" aria-pressed="false">Back to campus</button>
       </div>
+      <label class="where">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <span class="sr">Search the destinations</span>
+        <input id="place-q" type="search" placeholder="Search a place" autocomplete="off">
+      </label>
       <ul class="list" role="radiogroup" aria-label="Destination" id="places"></ul>
+      <p class="hdr">Not on the list?</p>
+      <ul class="list"><li><div class="row">
+        <label class="sr" for="place-note">Where exactly are you going?</label>
+        <input id="place-note" class="grow" maxlength="60" placeholder="Other place, e.g. Infocity, Sector 21" autocomplete="off">
+      </div></li></ul>
+      <p class="ftr">Then pick the nearest stop above. You’re matched and priced by that stop, and your group sees where exactly you’re going.</p>
     </div>
 
     <!-- 2 -->
@@ -550,6 +573,14 @@ dialog::backdrop{background:var(--scrim)}
   <!-- settings -->
   <section id="settings" hidden>
     <h1 class="large">Settings</h1>
+    <p class="hdr">Profile</p>
+    <div class="seg" role="group" aria-label="Gender" id="gender-seg">
+      <button type="button" data-gender="woman" aria-pressed="false">Woman</button>
+      <button type="button" data-gender="man" aria-pressed="false">Man</button>
+      <button type="button" data-gender="non_binary" aria-pressed="false">Non-binary</button>
+      <button type="button" data-gender="" aria-pressed="true">Prefer not to say</button>
+    </div>
+    <p class="ftr">Optional. Your co-riders see it only with your name, 15 minutes before departure. We don’t ask for your phone number: your group can message each other in the app.</p>
     <p class="hdr">Never ride with</p>
     <form class="list block-add" id="block-form" autocomplete="off">
       <label class="sr" for="block-email">IITGN email to block</label>
@@ -662,7 +693,7 @@ let openKey = (/^#trip\/([tpr]\d+)(?:\/\w+)?$/.exec(location.hash) || [])[1] || 
 let step = 1, tab = 'find';
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0,
-               party: 1, vehicle: 'cab'};
+               party: 1, vehicle: 'cab', place_note: ''};
 // what each vehicle holds; replaced by GET /vehicles, the matcher's own rule
 let VEHICLES = {cab: {seats: 4, suitcases: 3, handbags: 4},
                 auto: {seats: 3, suitcases: 1, handbags: 3}};
@@ -748,10 +779,15 @@ const placeName = (id) => (places.find(p => p.id === id) || {}).name || id;
 const dirName = (d) => d === 'to_campus' ? 'Back to campus' : 'Leaving campus';
 
 /* ---- tabs and screens ----------------------------------------------------- */
+// laptops (#59): from 1100px, Find a ride and My trips show side by side
+const WIDE = window.matchMedia ? matchMedia('(min-width:1100px)') : {matches: false};
+const sideBySide = (which) => WIDE.matches && which !== 'settings';
 function showTab(which){
   tab = which;
-  $('#find').hidden = which !== 'find';
-  $('#trips').hidden = which !== 'trips';
+  const both = sideBySide(which);
+  document.body.classList.toggle('wide', both);
+  $('#find').hidden = !(which === 'find' || both);
+  $('#trips').hidden = !(which === 'trips' || both);
   $('#settings').hidden = which !== 'settings';
   $('#tab-find').setAttribute('aria-selected', which === 'find');
   $('#tab-trips').setAttribute('aria-selected', which === 'trips');
@@ -765,7 +801,7 @@ function showTab(which){
 }
 
 function updateChrome(){
-  const finding = tab === 'find';
+  const finding = tab === 'find' || document.body.classList.contains('wide');
   $('#back').hidden = !((finding && step > 0) || (tab === 'trips' && openKey));
   $('#back').setAttribute('aria-label', finding ? (step === 1 ? 'Back to rides' : 'Back to the previous question') : 'Back to My trips');
   $('#actions').hidden = !finding;
@@ -800,8 +836,15 @@ function showStep(n, focus = true){
 }
 
 /* ---- step 1: where -------------------------------------------------------- */
+let placeQ = '';
 function renderPlaces(){
-  $('#places').innerHTML = places.map(p => `
+  const q = placeQ.trim().toLowerCase();
+  const shown = places.filter(p => !q || p.name.toLowerCase().includes(q) || p.id.includes(q));
+  if (!shown.length){
+    $('#places').innerHTML = `<li><div class="row"><span class="grow s">No stop matches “${esc(placeQ.trim())}”. Write it under “Not on the list?” and pick the nearest stop.</span></div></li>`;
+    return;
+  }
+  $('#places').innerHTML = shown.map(p => `
     <li><button type="button" class="row" role="radio" aria-checked="${p.id === draft.destination}" data-place="${esc(p.id)}">
       <span class="grow"><span class="t">${esc(p.name)}</span>
         <span class="s">About ₹${p.fare.total} alone · ₹${Math.ceil(p.fare.total / 4)} each in a full cab</span></span>
@@ -1166,7 +1209,8 @@ async function joinTime(departure, btn){
     // list can't leave you alone at a time while saying you joined someone
     const out = await call('POST', '/join', {destination: draft.destination,
       direction: draft.direction, departure, suitcases: draft.cases, handbags: draft.bags,
-      party: draft.party, vehicle: draft.vehicle, ...(draft.quote ? {quote: draft.quote} : {})});
+      party: draft.party, vehicle: draft.vehicle, place_note: draft.place_note,
+      ...(draft.quote ? {quote: draft.quote} : {})});
     say(out.state === 'grouped' ? `You’re in the ${timeOf(departure)} ride` : 'Posted for that time', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){
@@ -1232,7 +1276,8 @@ async function postTrip(){
     const quote = draft.quote;
     const out = await call('POST', '/requests', {destination: draft.destination,
       direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags,
-      party: draft.party, vehicle: draft.vehicle, ...(quote ? {quote} : {})});
+      party: draft.party, vehicle: draft.vehicle, place_note: draft.place_note,
+      ...(quote ? {quote} : {})});
     say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
     resetDraft(); await refresh(); showTab('trips');
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
@@ -1242,6 +1287,9 @@ function resetDraft(){
   draft.destination = null; draft.direction = 'from_campus';
   draft.cases = 0; draft.bags = 0; draft.party = 1; times = []; day = '';
   draft.quote = ''; $$('.draft-quote').forEach(i => { i.value = ''; });
+  draft.place_note = ''; placeQ = '';
+  if ($('#place-q')) $('#place-q').value = '';
+  if ($('#place-note')) $('#place-note').value = '';
   setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
   renderPlaces(); showStep(0, false);
@@ -1379,7 +1427,8 @@ function cancelRow(x){
 }
 /* one row per rider: you, then "Rider 2"... until the reveal gives a name */
 function riderRow(t, r){
-  const who = r.you ? 'You' : (r.name || r.label);
+  const GENDER = {woman: 'Woman', man: 'Man', non_binary: 'Non-binary'};
+  const who = r.you ? 'You' : (r.name ? r.name + (GENDER[r.gender] ? ' · ' + GENDER[r.gender] : '') : r.label);
   const initial = r.you ? (me && (me.name || me.email) || 'Y').trim()[0].toUpperCase()
     : r.name ? r.name.trim()[0].toUpperCase() : r.label.replace(/\D/g, '');
   let end = '';
@@ -1388,7 +1437,7 @@ function riderRow(t, r){
       end = r.reported ? '<span class="end">Reported</span>'
         : `<button type="button" class="cap" data-noshow="${t.request}" data-handle="${esc(r.contact)}">Didn’t turn up</button>`;
   }
-  const sub = [r.party > 1 ? 'with ' + plural(r.party - 1, 'friend') : '', luggage(r),
+  const sub = [r.place_note ? 'to ' + r.place_note : '', r.party > 1 ? 'with ' + plural(r.party - 1, 'friend') : '', luggage(r),
                !r.you && r.contact && r.name ? r.contact : '', r.checked_in ? 'checked in' : ''].filter(Boolean).join(' · ');
   return `<li><div class="row ico rider">
       <span class="face${r.you ? ' you' : ''}" aria-hidden="true">${esc(initial)}</span>
@@ -1438,7 +1487,8 @@ function tripCard(t){
 /* a request nobody has matched yet: the times it offers */
 function requestCard(q){
   const when = q.slots.length === 1 ? fmt(q.slots[0]) : q.slots.length + ' times · from ' + fmt(q.slots[0]);
-  const sub = esc(when + ' · ' + vehicleName(q.vehicle) + (q.party > 1 ? ' · ' + plural(q.party, 'person', 'people') : ''));
+  const sub = esc(when + ' · ' + vehicleName(q.vehicle) + (q.party > 1 ? ' · ' + plural(q.party, 'person', 'people') : '')
+    + (q.place_note ? ' · to ' + q.place_note : ''));
   const pill = q.over ? `<span class="pill bad">${svg('x')}No match</span>`
     : `<span class="pill warn">${svg('clock')}Waiting</span>`;
   return card('r' + q.request, q, sub, pill,
@@ -1513,6 +1563,8 @@ async function sendInThread(rid, input){
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   finally{ input.disabled = false; input.focus(); }
 }
+// Ride history (#58): past rides have their own page, opened from My trips
+let historyOpen = false;
 function renderTrips(){
   const live = mine.trips.length + mine.requests.length;
   $('#trips-n').hidden = !live;
@@ -1537,14 +1589,26 @@ function renderTrips(){
   const updates = (changed.length || remind) ? `<h2 class="sect">Updates</h2><ul class="list">${remind}${changed.map(x =>
       noticeRow(x) + `<li><button type="button" class="row tint" data-open="${x.trip ? 't' + x.trip : 'r' + x.request}"
         style="justify-content:center">View ${esc(placeName(x.destination))} trip</button></li>`).join('')}</ul>` : '';
+  const historyRow = mine.past.length ? `<ul class="list"><li><button type="button" class="row ico" data-history>
+      <span class="glyph">${svg('clock')}</span>
+      <span class="grow"><span class="t">Ride history</span>
+        <span class="s">${esc(plural(mine.past.length, 'past trip'))}</span></span>${svg('chev', 'icon chev')}</button></li></ul>` : '';
+  $('#trips-h1').textContent = historyOpen ? 'Ride history' : 'My trips';
+  if (historyOpen){
+    $('#trip-list').innerHTML = `<button type="button" class="plain" data-history-close style="width:auto;padding:0">‹ My trips</button>`
+      + (mine.past.length
+        ? `<h2 class="sect sect-row">Past rides
+            <button type="button" class="cap" data-clear-history>Clear</button></h2>
+            <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>`
+          + (mine.past_next ? `<p class="feed-more"><button type="button" class="cap" data-older-trips>Show older trips</button></p>` : '')
+        : `<div class="empty">${svg('clock')}<b>No past rides</b>Rides you have taken, and requests nobody matched, show here.</div>`);
+  } else {
   $('#trip-list').innerHTML = live || mine.past.length
     ? updates + section('Upcoming', mine.trips, tripCard)
       + section('Waiting for a group', mine.requests, requestCard)
-      + (mine.past.length ? `<h2 class="sect sect-row">Past rides
-          <button type="button" class="cap" data-clear-history>Clear</button></h2>
-          <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>`
-          + (mine.past_next ? `<p class="feed-more"><button type="button" class="cap" data-older-trips>Show older trips</button></p>` : '') : '')
+      + historyRow
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
+  }
   renderDetail();
   $$('#trips .compose').forEach(f => {
     const rid = f.dataset.send, input = f.querySelector('input');
@@ -1555,6 +1619,10 @@ function renderTrips(){
   });
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
   $$('#trip-list [data-open]').forEach(b => b.addEventListener('click', () => openTrip(b.dataset.open)));
+  $$('#trip-list [data-history]').forEach(b => b.addEventListener('click', () => {
+    historyOpen = true; renderTrips(); window.scrollTo(0, 0); }));
+  $$('#trip-list [data-history-close]').forEach(b => b.addEventListener('click', () => {
+    historyOpen = false; renderTrips(); window.scrollTo(0, 0); }));
   $$('#trips [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
   $$('#trips [data-quote]').forEach(f => f.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1619,6 +1687,7 @@ function renderDetail(){
   const x = c.x, when = x.departure || (x.slots && x.slots[0]);
   if (!c.parts){                     // a request still waiting: one short page
     $('#trip-detail').innerHTML = `<header class="dhead">
+        <button type="button" class="plain wide-only" data-close-trip style="width:auto;padding:0">‹ My trips</button>
         <h1 class="large">${esc(placeName(x.destination))}</h1>
         <p class="sub">${esc(dirName(x.direction))}${when ? ' · ' + esc(fmt(when)) : ''}</p>${c.pill}
       </header>
@@ -1631,7 +1700,7 @@ function renderDetail(){
   const t = tripTab[openKey] || 'ride';
   const unread = chatUnread(x.trip);
   const share = x.fare ? x.fare.your_share : null;
-  $('#trip-detail').innerHTML = `<section class="tsum">
+  $('#trip-detail').innerHTML = `<button type="button" class="plain wide-only" data-close-trip style="width:auto;padding:0">‹ My trips</button><section class="tsum">
       <div class="tsum-top">
         <span class="grow"><span class="t">${esc(placeName(x.destination))}</span>
           <span class="s">${esc(dirName(x.direction))} · ${esc(fmt(when))}${when > Date.now()/1000 ? ' · ' + esc(inTime(when)) : ''}</span></span>
@@ -1930,6 +1999,7 @@ function renderCredibility(c){
 }
 function showSignedIn(m){
   me = m;
+  if (typeof showGender === 'function') showGender(m.gender);
   const name = m.name || m.email, initial = (name || '?').trim()[0].toUpperCase();
   $('#signin').hidden = true;
   $('#dock').hidden = false;
@@ -2020,6 +2090,14 @@ async function refresh(){
 }
 
 /* ---- wiring ---------------------------------------------------------------- */
+function showGender(g){
+  $$('[data-gender]').forEach(b => b.setAttribute('aria-pressed', b.dataset.gender === (g || '')));
+}
+$$('[data-gender]').forEach(b => b.addEventListener('click', async () => {
+  try { const out = await call('POST', '/me/gender', {gender: b.dataset.gender || null});
+        showGender(out.gender); say('Saved', 'good'); }
+  catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}));
 $('#tab-find').addEventListener('click', () => showTab('find'));
 $('#tab-settings').addEventListener('click', () => showTab('settings'));
 $('#bell').addEventListener('click', () => { renderNotes(); $('#notes').showModal(); loadNotes(); });
@@ -2041,11 +2119,18 @@ $('#block-form').addEventListener('submit', addBlock);
 $('#open-account').addEventListener('click', () => $('#sheet').showModal());
 $('#settings-signout').addEventListener('click', signOut);
 $('#tab-trips').addEventListener('click', () => {
-  if (tab === 'trips' && openKey) closeTrip(); else showTab('trips');   // like iOS
+  if (tab === 'trips' && openKey) { closeTrip(); return; }
+  if (tab === 'trips' && historyOpen) { historyOpen = false; renderTrips(); return; }
+  showTab('trips');   // like iOS
 });
 $('#back').addEventListener('click', () => {
-  if (tab === 'trips' && openKey) closeTrip(); else showStep(step - 1);
+  if (tab === 'trips' && openKey && !document.body.classList.contains('wide')) closeTrip();
+  else showStep(step - 1);
 });
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close-trip]')) closeTrip();
+});
+if (WIDE.addEventListener) WIDE.addEventListener('change', () => showTab(tab));
 $('#primary').addEventListener('click', () => {
   if (step === 0){ showStep(1); return; }
   if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }
@@ -2108,6 +2193,10 @@ async function restore(){
     setTimeout(restore, 5000);
   }
 }
+
+// destination search and 'Not on the list?' (#56)
+$('#place-q').addEventListener('input', (e) => { placeQ = e.target.value; renderPlaces(); });
+$('#place-note').addEventListener('input', (e) => { draft.place_note = e.target.value; });
 
 (async function start(){
   try { config = await call('GET', '/config'); } catch (_) { config = {}; }

@@ -423,6 +423,75 @@ class T2_PostIsAllOrNothing(unittest.TestCase):
         self.assertEqual(count(s, "request_slots"), 1)
 
 
+class T2_SearchADestinationOrSayOtherPlace(unittest.TestCase):
+    """#56 (Prof. Neeldhara): the destination list was a fixed scroll with no
+    search and no way to name a place that is not on it. A rider can now
+    search the list, and for a place not on it say where exactly they are
+    going and pick the nearest listed stop. Matching, fares and check-in use
+    that stop (T4, T18, T19); the exact place is a note the group can read."""
+
+    def test_a_request_can_carry_where_exactly(self):
+        s = fresh(A)
+        rid = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                             place_note="  Infocity,   Sector 21 ")
+        self.assertEqual(s.view(A, rid)["place_note"], "Infocity, Sector 21")
+
+    def test_no_note_is_the_default(self):
+        s = fresh(A)
+        self.assertIsNone(s.view(A, post(s, A))["place_note"])
+        rid = s.post_request(A, "kudasan", "from_campus", [SLOT + HOUR], 0, 0,
+                             place_note="   ")
+        self.assertIsNone(s.view(A, rid)["place_note"])
+
+    def test_a_bad_note_is_refused_and_nothing_is_written(self):
+        s = fresh(A)
+        for bad in ("x" * 61, 42, ["Infocity"], "line\nbreak"):
+            with self.subTest(note=bad):
+                with self.assertRaises(Error):
+                    s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                                   place_note=bad)
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_riders_are_matched_by_the_stop_not_the_note(self):
+        s = fresh(A, B)
+        a = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                           place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        self.assertEqual(s.view(A, a)["state"], "grouped")
+
+    def test_the_group_sees_the_note_but_never_who_wrote_it(self):
+        s = fresh(A, B)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        trip = s.my_trips(B)["trips"][0]
+        notes = [r.get("place_note") for r in trip["riders"]]
+        self.assertIn("Infocity", notes)
+        self.assertNotIn(A, json.dumps(trip))
+
+    def test_a_waiting_request_shows_its_note(self):
+        s = fresh(A)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        self.assertEqual(s.my_trips(A)["requests"][0]["place_note"], "Infocity")
+
+    def test_http_carries_the_note(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        code, text = server.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0, "place_note": "Infocity"}, a)
+        self.assertEqual(code, 201, text)
+        self.assertEqual(json.loads(text)["place_note"], "Infocity")
+
+    def test_the_page_searches_places_and_offers_other(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="place-q"', page)
+        self.assertIn('id="place-note"', page)
+        self.assertIn("place_note: draft.place_note", page)
+
+
 class T3_DeclareLuggage(unittest.TestCase):
     def test_missing_counts_refused(self):
         s = fresh(A)
@@ -1048,6 +1117,74 @@ class T9_NeverRevealedEarly(unittest.TestCase):
                          [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
+class T9_GenderIsOptionalAndRevealedOnlyWithTheName(unittest.TestCase):
+    """#55 (Prof. Neeldhara) and the SeshX testers asked for a profile with
+    details such as gender; our survey's top worries were safety and not
+    knowing the other passengers. A student may say their gender in Settings.
+    It is optional, and a co-rider sees it only when they see the name: after
+    everyone accepted and within 15 minutes of the slot (T9). No phone number
+    is collected; riders reach each other through the relay chat (T10, T16)."""
+
+    def group(self, s):
+        a, b = post(s, A), post(s, B)
+        s.accept(A, a)
+        s.accept(B, b)
+        return a, b
+
+    def test_it_is_optional_and_can_be_changed_or_removed(self):
+        s = fresh(A)
+        self.assertIsNone(s.profile(A)["gender"])
+        s.set_gender(A, "woman")
+        self.assertEqual(s.profile(A)["gender"], "woman")
+        s.set_gender(A, None)
+        self.assertIsNone(s.profile(A)["gender"])
+
+    def test_only_the_offered_choices(self):
+        s = fresh(A)
+        for bad in ("female ", "robot", 3, True, ["woman"]):
+            with self.subTest(value=bad):
+                with self.assertRaises(Error):
+                    s.set_gender(A, bad)
+        for good in ("woman", "man", "non_binary"):
+            s.set_gender(A, good)
+
+    def test_never_shown_before_the_reveal(self):
+        s = fresh(A, B)
+        s.set_gender(A, "woman")
+        a, b = self.group(s)
+        at(s, SLOT, 60)                          # accepted, but an hour out
+        self.assertNotIn("woman", json.dumps(s.my_trips(B)))
+        self.assertNotIn("woman", json.dumps(s.view(B, b)))
+
+    def test_shown_with_the_name_after_the_reveal(self):
+        s = fresh(A, B)
+        s.set_gender(A, "woman")
+        a, b = self.group(s)
+        at(s, SLOT, 10)
+        partner = s.view(B, b)["group"]["partners"][0]
+        self.assertEqual(partner["gender"], "woman")
+        riders = s.my_trips(B)["trips"][0]["riders"]
+        other = [r for r in riders if not r["you"]][0]
+        self.assertEqual((other["name"], other["gender"]), ("asha", "woman"))
+
+    def test_left_out_when_not_given(self):
+        s = fresh(A, B)
+        a, b = self.group(s)
+        at(s, SLOT, 10)
+        self.assertNotIn("gender", s.view(B, b)["group"]["partners"][0])
+
+    def test_http_needs_a_session_and_no_phone_is_asked(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        self.assertEqual(server.call("POST", "/me/gender", {"gender": "man"})[0], 401)
+        code, text = server.call("POST", "/me/gender", {"gender": "man"}, a)
+        self.assertEqual((code, json.loads(text)["gender"]), (200, "man"))
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-gender="non_binary"', page)
+        self.assertNotIn('type="tel"', page)
+
+
 class T10_NeverRawPhone(unittest.TestCase):
     def test_store(self):
         s = fresh(A, B)
@@ -1118,6 +1255,42 @@ class T10_NeverRawPhone(unittest.TestCase):
             s.sign_in("t", lambda t: claims(A))
         self.assertNotEqual(one._handle(A), two._handle(A))
         self.assertNotIn("asha", one._handle(A))
+
+
+class Page_RideHistoryHasItsOwnPage(unittest.TestCase):
+    """#58 (Prof. Neeldhara): "separate pages for available rides and ride
+    history". Available rides are the front-page feed (T24). Past rides now
+    live on their own Ride history page, opened from My trips, so My trips
+    is only what is still to come."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def render_trips(self):
+        page = self.page()
+        body = page[page.index("function renderTrips(){"):]
+        return body[:body.index("\nfunction ")]
+
+    def test_my_trips_links_to_history_instead_of_listing_it(self):
+        body = self.render_trips()
+        self.assertIn("data-history", body)
+        main = body[body.index("? updates"):]
+        main = main[:main.index("renderDetail();")]
+        self.assertNotIn("mine.past.map", main)      # past rides are not inline
+
+    def test_the_history_page_lists_past_rides_with_clear_and_a_way_back(self):
+        body = self.render_trips()
+        page = body[body.index("if (historyOpen)"):]
+        self.assertIn("mine.past.map", page)
+        self.assertIn("data-clear-history", page)
+        self.assertIn("data-history-close", page)
+
+    def test_the_my_trips_tab_returns_from_history(self):
+        page = self.page()
+        handler = page[page.index("$('#tab-trips').addEventListener"):]
+        handler = handler[:handler.index("});")]
+        self.assertIn("historyOpen = false", handler)
 
 
 class T11_CancelWindow(unittest.TestCase):
@@ -1233,6 +1406,35 @@ class T12_NeverActOnAnothersRequest(unittest.TestCase):
             code, _ = app.call(method, path, {} if method == "POST" else None, b)
             self.assertEqual(code, 403, path)
         self.assertEqual(s.view(A, rid)["state"], "waiting")
+
+
+class Page_UsesTheScreenOnLaptops(unittest.TestCase):
+    """#59 (Prof. Neeldhara): on a laptop the app was one phone-width column
+    in the middle of the screen. From 1100px wide, Find a ride and My trips
+    sit side by side; on a phone nothing changes."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def test_wide_screens_get_two_columns(self):
+        page = self.page()
+        self.assertIn("@media (min-width:1100px)", page)
+        self.assertIn("grid-template-columns:minmax(0,1fr) minmax(0,1fr)", page)
+        self.assertIn("matchMedia('(min-width:1100px)')", page)
+
+    def test_both_columns_show_on_find_and_trips_but_not_settings(self):
+        page = self.page()
+        body = page[page.index("function showTab(which){"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("sideBySide(which)", body)
+        self.assertIn("$('#find').hidden = !(which === 'find' || both)", body)
+        self.assertIn("$('#trips').hidden = !(which === 'trips' || both)", body)
+        self.assertIn("which !== 'settings'", page)
+
+    def test_an_open_trip_can_be_closed_without_the_top_back_button(self):
+        page = self.page()
+        self.assertIn("data-close-trip", page)
 
 
 class T13_NeverMoney(unittest.TestCase):
@@ -4185,6 +4387,52 @@ class T31_ChangesReachThePageAsTheyHappen(unittest.TestCase):
         from app.auth import AuthError
         with self.assertRaises(AuthError):
             s.use_ticket(ticket)
+
+
+
+class Release_ACleanStartOnce(unittest.TestCase):
+    """Going live: the test trips and test scores are wiped once; accounts,
+    blocks and settings stay; a restart never wipes again."""
+
+    def test_opening_a_store_alone_never_wipes(self):
+        s = fresh(A, B)
+        post(s, A)
+        s.db.execute("DELETE FROM maintenance")
+        Store(s.db.url)                                        # not the server
+        self.assertEqual(count(s, "requests"), 1)
+
+    def test_wipes_trips_and_scores_once_and_keeps_accounts(self):
+        import os
+        import tempfile
+        path = "sqlite://" + os.path.join(tempfile.mkdtemp(), "live.db")
+        box = {"t": NOW}
+        s = Store(path, clock=lambda: box["t"])
+        for e in (A, B):
+            s.sign_in("t", lambda t, e=e: claims(e))
+        s.block(A, C)
+        s.set_notify_prefs(A, {"messages": False})
+        a, b = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0), \
+            s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        s.send_message(A, a, "test message")
+        set_score(s, A, 33)
+        # pretend this database predates the clean start
+        s.db.execute("DELETE FROM maintenance")
+        s.db.commit()
+        with mock.patch("sys.stderr"):
+            live = Store(path, clock=lambda: box["t"])          # the new release
+            self.assertTrue(live.clean_start_once())            # the server starts
+        for table in Store.TRIP_TABLES:
+            self.assertEqual(count(live, table), 0, table)
+        self.assertEqual(live.score(A), credibility.START)
+        self.assertEqual(count(live, "users"), 2)
+        self.assertEqual(live.blocked(A), [C])
+        self.assertFalse(live.notify_prefs(A)["messages"])
+        # a restart, or the next deploy: nothing is wiped again
+        post_again = live.post_request(A, "kudasan", "from_campus", [LATER], 0, 0)
+        again = Store(path, clock=lambda: box["t"])
+        self.assertFalse(again.clean_start_once())
+        self.assertEqual(again.request(post_again).id, post_again)
+        self.assertEqual(count(again, "requests"), 1)
 
 
 if __name__ == "__main__":

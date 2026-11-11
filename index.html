@@ -1203,6 +1203,8 @@ async function sendInThread(rid, input){
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   finally{ input.disabled = false; input.focus(); }
 }
+// Ride history (#58): past rides have their own page, opened from My trips
+let historyOpen = false;
 function renderTrips(){
   const live = mine.trips.length + mine.requests.length;
   $('#trips-n').hidden = !live;
@@ -1218,13 +1220,25 @@ function renderTrips(){
   const updates = changed.length ? `<h2 class="sect">Updates</h2><ul class="list">${changed.map(x =>
       noticeRow(x) + `<li><button type="button" class="row tint" data-open="${x.trip ? 't' + x.trip : 'r' + x.request}"
         style="justify-content:center">View ${esc(placeName(x.destination))} trip</button></li>`).join('')}</ul>` : '';
+  const historyRow = mine.past.length ? `<ul class="list"><li><button type="button" class="row ico" data-history>
+      <span class="glyph">${svg('clock')}</span>
+      <span class="grow"><span class="t">Ride history</span>
+        <span class="s">${esc(plural(mine.past.length, 'past trip'))}</span></span>${svg('chev', 'icon chev')}</button></li></ul>` : '';
+  $('#trips-h1').textContent = historyOpen ? 'Ride history' : 'My trips';
+  if (historyOpen){
+    $('#trip-list').innerHTML = `<button type="button" class="plain" data-history-close style="width:auto;padding:0">‹ My trips</button>`
+      + (mine.past.length
+        ? `<h2 class="sect sect-row">Past rides
+            <button type="button" class="cap" data-clear-history>Clear</button></h2>
+            <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>`
+        : `<div class="empty">${svg('clock')}<b>No past rides</b>Rides you have taken, and requests nobody matched, show here.</div>`);
+  } else {
   $('#trip-list').innerHTML = live || mine.past.length
     ? updates + section('Upcoming', mine.trips, tripCard)
       + section('Waiting for a group', mine.requests, requestCard)
-      + (mine.past.length ? `<h2 class="sect sect-row">Past rides
-          <button type="button" class="cap" data-clear-history>Clear</button></h2>
-          <ul class="list">${mine.past.map(x => x.trip ? pastCard(x) : requestCard(x)).join('')}</ul>` : '')
+      + historyRow
     : `<div class="empty">${svg('car')}<b>No trips yet</b>Find a ride to get started.</div>`;
+  }
   renderDetail();
   $$('#trips .compose').forEach(f => {
     const rid = f.dataset.send, input = f.querySelector('input');
@@ -1235,6 +1249,10 @@ function renderTrips(){
   });
   if (focused){ const el = document.getElementById(focused); if (el) el.focus(); }
   $$('#trip-list [data-open]').forEach(b => b.addEventListener('click', () => openTrip(b.dataset.open)));
+  $$('#trip-list [data-history]').forEach(b => b.addEventListener('click', () => {
+    historyOpen = true; renderTrips(); window.scrollTo(0, 0); }));
+  $$('#trip-list [data-history-close]').forEach(b => b.addEventListener('click', () => {
+    historyOpen = false; renderTrips(); window.scrollTo(0, 0); }));
   $$('#trips [data-checkin]').forEach(b => b.addEventListener('click', () => checkIn(b.dataset.checkin, b)));
   $$('#trips [data-seen]').forEach(b => b.addEventListener('click', () => act(b.dataset.seen, 'seen', '')));
   $$('#trips [data-rode]').forEach(b => b.addEventListener('click', () => act(b.dataset.rode, 'rode', 'Thanks, ride confirmed')));
@@ -1466,7 +1484,9 @@ $('#block-form').addEventListener('submit', addBlock);
 $('#open-account').addEventListener('click', () => $('#sheet').showModal());
 $('#settings-signout').addEventListener('click', signOut);
 $('#tab-trips').addEventListener('click', () => {
-  if (tab === 'trips' && openKey) closeTrip(); else showTab('trips');   // like iOS
+  if (tab === 'trips' && openKey) { closeTrip(); return; }
+  if (tab === 'trips' && historyOpen) { historyOpen = false; renderTrips(); return; }
+  showTab('trips');   // like iOS
 });
 $('#back').addEventListener('click', () => {
   if (tab === 'trips' && openKey) closeTrip(); else showStep(step - 1);

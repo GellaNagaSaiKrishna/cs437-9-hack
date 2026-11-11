@@ -4451,5 +4451,310 @@ class Release_ACleanStartOnce(unittest.TestCase):
         self.assertEqual(count(again, "requests"), 1)
 
 
+class T21_TheScoreShownIsTheFadedOne(unittest.TestCase):
+    """T21: /me returned the score read before the fade ran, so the number
+    on screen lagged one load behind the account sheet beside it."""
+
+    def test_the_first_read_after_a_month_shows_the_recovered_score(self):
+        s = fresh(A)
+        set_score(s, A, 45)
+        s.db.execute("INSERT INTO score_log(email,reason,change,destination,"
+                     "created) VALUES(?,?,?,?,?)",
+                     (A, "no_show", -25, "kudasan", NOW - 60 * DAY))
+        s.db.commit()
+        me = s.profile(A)
+        self.assertGreater(me["score"], 45)
+        self.assertEqual(me["score"], me["credibility"]["score"])
+        self.assertEqual(me["score"], s.score(A))
+
+
+class T32_TheAppKeepsAnsweringWhenTheDatabaseIsSlow(unittest.TestCase):
+    """T32: one stuck database call used to freeze the whole live app:
+    every request queued behind the lock, threads piled up, and even the
+    page itself stopped loading until Azure restarted the app."""
+
+    def hold_the_database(self, s):
+        """Hold the store's lock from another thread until the test ends."""
+        held, done = threading.Event(), threading.Event()
+
+        def holder():
+            with s.db.lock:
+                held.set()
+                done.wait(10)
+        threading.Thread(target=holder, daemon=True).start()
+        held.wait(5)
+        self.addCleanup(done.set)
+        return done
+
+    def test_a_request_that_cannot_get_the_database_is_told_to_retry(self):
+        import time
+        from app import db
+        s = fresh()
+        app = live(self, s)
+        token = app.sign_in(A)
+        body = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        with mock.patch.object(db, "LOCK_WAIT", 0.3):
+            release = self.hold_the_database(s)
+            started = time.monotonic()
+            code, text = app.call("POST", "/requests", body, token)
+            self.assertEqual(code, 503, text)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertIn("try again", text)
+            release.set()
+            time.sleep(0.1)
+            code, _ = app.call("POST", "/requests", body, token)
+        self.assertEqual(code, 201)
+        self.assertEqual(count(s, "requests"), 1)
+
+    def test_health_answers_while_the_database_is_held(self):
+        s = fresh(A)
+        app = live(self, s)
+        self.hold_the_database(s)
+        code, text = app.call("GET", "/health")       # no session needed
+        self.assertEqual(code, 200)
+        out = json.loads(text)
+        self.assertIsNotNone(out["db_busy_for_s"])
+        self.assertEqual(out["engine"], s.db.engine)
+        self.assertNotIn("@", text)
+
+    def test_health_says_whether_the_database_survives_a_deploy(self):
+        from app.db import Database
+        from app.server import default_database
+        d = Database("sqlite://:memory:")
+        d.url = "sqlite:///home/site/wwwroot/rides.db"   # inside the zip
+        self.assertFalse(d.describe()["kept_across_deploys"])
+        d.url = "sqlite:///home/data/rides.db"
+        self.assertTrue(d.describe()["kept_across_deploys"])
+        env = {"WEBSITE_HOSTNAME": "cabsharing.azurewebsites.net"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch("os.makedirs"):
+            import os
+            os.environ.pop("DATABASE_URL", None)
+            self.assertEqual(default_database(), "sqlite:///home/data/rides.db")
+
+    def test_one_time_jobs_never_hold_up_a_request(self):
+        import time
+        s = fresh()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        s.clean_start_once = lambda: gate.wait(10)      # a stuck start-up job
+        s.start_route_lookup = lambda: None
+        app = live(self, s)
+        with mock.patch.dict("os.environ", {"WEBSITE_HOSTNAME": "x"}):
+            started = time.monotonic()
+            code, _ = app.call("GET", "/config")
+            self.assertEqual(code, 200)
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_past_max_threads_a_request_is_answered_503_at_once(self):
+        import socket
+        import time
+        from app import server
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 5):
+            httpd = server.serve(fresh(), 0, max_threads=1)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = httpd.server_address[1]
+        idle = socket.create_connection(("127.0.0.1", port), timeout=5)
+        time.sleep(0.3)                    # the one thread is now taken
+        base = f"http://127.0.0.1:{port}"
+        started = time.monotonic()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(base + "/config", timeout=5)
+        self.assertEqual(caught.exception.code, 503)
+        self.assertLess(time.monotonic() - started, 2)
+        idle.close()                       # the thread comes free again
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen(base + "/config", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    break
+            except urllib.error.HTTPError:
+                time.sleep(0.1)
+        else:
+            self.fail("the server did not recover")
+
+    def test_live_streams_are_capped(self):
+        from app import server
+        app = live(self, fresh())
+        token = app.sign_in(A)
+        ticket = json.loads(app.call("POST", "/events/ticket", {}, token)[1])["ticket"]
+        with mock.patch.object(server, "MAX_LIVE", 0):
+            code, _ = app.call("GET", f"/events?ticket={ticket}")
+        self.assertEqual(code, 503)
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("liveRetry", page)            # the page backs off
+        self.assertIn("60000", page)
+
+    def test_the_page_is_compressed_and_revalidated(self):
+        import gzip
+        app = live(self, fresh())
+        req = urllib.request.Request(app.base + "/",
+                                     headers={"Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.headers["Content-Encoding"], "gzip")
+            etag = r.headers["ETag"]
+            self.assertIn("script-src", r.headers["Content-Security-Policy"])
+            self.assertEqual(gzip.decompress(r.read()), PAGE.read_bytes())
+        req = urllib.request.Request(app.base + "/",
+                                     headers={"If-None-Match": etag})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(caught.exception.code, 304)
+        with urllib.request.urlopen(app.base + "/", timeout=5) as r:
+            self.assertIsNone(r.headers["Content-Encoding"])   # not asked for
+            self.assertEqual(r.read(), PAGE.read_bytes())
+
+    def test_postgres_connections_time_out_and_notice_a_dead_link(self):
+        from app.db import pg_connect_args
+        args = pg_connect_args()
+        self.assertTrue(args["autocommit"])
+        self.assertLessEqual(args["connect_timeout"], 15)
+        self.assertEqual(args["keepalives"], 1)
+        self.assertLessEqual(args["keepalives_idle"]
+                             + args["keepalives_interval"]
+                             * args["keepalives_count"], 90)
+
+
+class T33_FindAPlaceOnTheMap(unittest.TestCase):
+    """T33: "Not on the list?" searches OpenStreetMap through Photon, limited
+    to Gujarat, cached and spaced out; what students write is logged without
+    who wrote it; and the stop map pins every stop with the rides a student
+    could join there, counts only."""
+
+    INFOCITY = {"type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [72.6366, 23.1919]},
+                "properties": {"name": "Infocity", "city": "Gandhinagar"}}
+    MUMBAI = {"type": "Feature",
+              "geometry": {"type": "Point", "coordinates": [72.8777, 19.0760]},
+              "properties": {"name": "Infocity", "city": "Mumbai"}}
+
+    def setUp(self):
+        from app import geocode
+        geocode.clear_cache()
+        self.addCleanup(geocode.clear_cache)
+
+    def answer(self, *features):
+        calls = []
+
+        def fetch(q):
+            calls.append(q)
+            return {"features": list(features)}
+        return fetch, calls
+
+    def test_results_are_in_gujarat_with_the_nearest_stop(self):
+        from app import geocode
+        fetch, _ = self.answer(self.INFOCITY, self.MUMBAI, self.INFOCITY)
+        results, source = geocode.search("Infocity", fetch, now=lambda: 100.0)
+        self.assertEqual(source, "photon")
+        self.assertEqual(len(results), 1)                 # Mumbai and repeat gone
+        hit = results[0]
+        self.assertEqual(hit["label"], "Infocity, Gandhinagar")
+        self.assertIn(hit["nearest"], all_place_ids())
+        self.assertNotEqual(hit["nearest"], "iitgn")
+        self.assertLess(hit["km_to_nearest"], 5)
+
+    def test_the_same_search_is_answered_from_the_cache(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        geocode.search("Infocity", fetch, now=lambda: 100.0)
+        _, source = geocode.search("  infocity ", fetch, now=lambda: 200.0)
+        self.assertEqual(source, "cache")
+        self.assertEqual(len(calls), 1)
+
+    def test_lookups_are_spaced_out_and_failures_not_cached(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        geocode.search("Infocity", fetch, now=lambda: 100.0)
+        results, source = geocode.search("Sector 21", fetch, now=lambda: 100.1)
+        self.assertEqual((results, source), ([], "busy"))
+        self.assertEqual(len(calls), 1)
+
+        def broken(q):
+            raise OSError("down")
+        self.assertEqual(geocode.search("Sector 21", broken, now=lambda: 105.0),
+                         ([], "unavailable"))
+        geocode.search("Sector 21", fetch, now=lambda: 110.0)
+        self.assertEqual(len(calls), 2)                   # tried again, not cached
+
+    def test_short_long_and_switched_off_searches(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        for bad in ("ab", "x" * 61, None, 5):
+            with self.assertRaises(geocode.SearchError):
+                geocode.search(bad, fetch)
+        with mock.patch.dict("os.environ", {"GEOCODE": "off"}):
+            self.assertEqual(geocode.search("Infocity", fetch), ([], "off"))
+        self.assertEqual(calls, [])
+
+    def test_over_http_search_needs_a_session(self):
+        from app import geocode
+        app = live(self, fresh())
+        self.assertEqual(app.call("GET", "/geocode?q=Infocity")[0], 401)
+        token = app.sign_in(A)
+        fetch, _ = self.answer(self.INFOCITY)
+        with mock.patch.object(geocode, "fetch", fetch):
+            code, text = app.call("GET", "/geocode?q=Infocity", session=token)
+            self.assertEqual(code, 200, text)
+            self.assertEqual(json.loads(text)["results"][0]["label"],
+                             "Infocity, Gandhinagar")
+            self.assertEqual(app.call("GET", "/geocode?q=ab", session=token)[0], 400)
+
+    def test_other_places_are_logged_without_who(self):
+        s = fresh(A, B)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0,
+                       place_note="infocity ")
+        s.post_request(B, "sargasan", "from_campus", [SLOT + DAY], 0, 0,
+                       place_note="Sector 21")
+        post(s, A, slots=(SLOT + 2 * DAY,))                # no note: not logged
+        self.assertEqual(count(s, "other_places"), 3)
+        report = s.other_places_report()
+        self.assertEqual(report[0]["times"], 2)
+        self.assertEqual(report[0]["nearest_stop"], "kudasan")
+        self.assertEqual(report[1]["place"], "Sector 21")
+        self.assertNotIn("@", json.dumps(report))
+        s.box["t"] = NOW + 8 * DAY                        # last week only
+        self.assertEqual(s.other_places_report(days=7), [])
+
+    def test_the_map_pins_rides_you_can_join_and_never_who(self):
+        s = fresh(A, B, C)
+        post(s, A)                                        # to Kudasan
+        m = s.ride_map(B, "from_campus")
+        pins = {p["id"]: p for p in m["stops"]}
+        self.assertEqual(set(pins), set(all_place_ids()) - {"iitgn"})
+        self.assertEqual(pins["kudasan"]["rides"], 1)
+        self.assertEqual(pins["kudasan"]["next"], SLOT)
+        self.assertEqual(pins["airport"]["rides"], 0)      # another branch
+        self.assertEqual(m["campus"]["id"], "iitgn")
+        self.assertNotIn("@", json.dumps(m))
+        own = {p["id"]: p for p in s.ride_map(A, "from_campus")["stops"]}
+        self.assertEqual(own["kudasan"]["rides"], 0)       # own ride left out
+        s.block(C, A)                                     # T25: never hinted
+        self.assertEqual({p["id"]: p for p in s.ride_map(C)["stops"]}
+                         ["kudasan"]["rides"], 0)
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/ride-map")[0], 401)
+
+    def test_the_page_searches_through_our_server_only(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn('id="ride-map"', page)
+        self.assertIn('id="place-hits"', page)
+        self.assertIn("/geocode?q=", page)
+        self.assertIn("OpenStreetMap", page)              # the data's licence
+        script = page.split("<script>")[1]
+        self.assertNotIn("photon.komoot.io/api", script)
+        self.assertNotIn("nominatim", page.lower())
+        self.assertNotIn("maps.googleapis", page)
+
+
+def all_place_ids():
+    from app import places
+    return list(places.PLACES)
+
+
 if __name__ == "__main__":
     unittest.main()

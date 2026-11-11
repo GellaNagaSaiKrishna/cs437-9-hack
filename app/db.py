@@ -15,6 +15,7 @@ import sys
 import re
 import sqlite3
 import threading
+import time
 
 
 class Rows:
@@ -39,6 +40,40 @@ class Rows:
         return f"Row({self._d})"
 
 
+class Busy(Exception):
+    """The database did not become free within `LOCK_WAIT` seconds (T32).
+
+    The server answers 503 and the page tries again, instead of the request
+    queueing behind a stuck one for as long as that one takes."""
+
+
+# Seconds a request waits for the database before it is told to try again
+# (T32). Before this, every request queued behind the one holding the lock
+# for however long it took: one stalled connection froze the whole app.
+LOCK_WAIT = float(os.environ.get("DB_LOCK_WAIT", "20"))
+# A write holding the lock longer than this is logged, so the next slow
+# spell shows up in the App Service log stream with its duration.
+SLOW_LOCK = float(os.environ.get("DB_SLOW_LOCK", "2"))
+# Postgres only: the longest one statement may run, in milliseconds.
+STATEMENT_TIMEOUT_MS = int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "15000"))
+
+
+def pg_connect_args():
+    """Keyword arguments for every Postgres connection (T32).
+
+    Without them a connection whose TCP link was dropped silently - Azure's
+    load balancers drop idle flows after about four minutes - makes the next
+    statement wait for the kernel's retransmission timeout, many minutes,
+    while holding the lock every other request needs. Keepalives find a dead
+    link in under a minute and `connect_timeout` bounds a reconnect. They are
+    client-side libpq settings, so a pooler in front of Postgres (PgBouncer)
+    accepts them; the statement timeout is set with SET after connecting for
+    the same reason."""
+    return {"autocommit": True, "connect_timeout": 10, "keepalives": 1,
+            "keepalives_idle": 30, "keepalives_interval": 10,
+            "keepalives_count": 3}
+
+
 class Transaction:
     """`with db.lock:` - one thread at a time, and all or nothing.
 
@@ -47,6 +82,9 @@ class Transaction:
     store. If the block raises, everything it wrote is rolled back on both
     engines. Re-entrant, so a locked method may call another; only the
     outermost block commits.
+
+    Waiting for the lock is bounded by `LOCK_WAIT`: past it, `Busy` is raised
+    (T32), so a stuck holder cannot make every other request wait for ever.
     """
 
     def __init__(self, db):
@@ -55,15 +93,45 @@ class Transaction:
         self._depth = 0
         self._tx = None
         self.owner = None           # the thread inside the block, if any
+        self.since = None           # time.monotonic() the outermost block began
         self._after = []            # run once the outermost block commits
 
+    def acquire(self):
+        """Take the mutex, waiting at most `LOCK_WAIT`; re-entrant."""
+        if not self._mutex.acquire(timeout=LOCK_WAIT):
+            raise Busy("the app is busy right now; please try again")
+
+    @contextlib.contextmanager
+    def held(self):
+        """The mutex alone, for one statement on the shared connection."""
+        self.acquire()
+        try:
+            yield
+        finally:
+            self._mutex.release()
+
+    def held_for(self):
+        """Seconds the current outermost block has held the lock, or None."""
+        since = self.since
+        return None if since is None else time.monotonic() - since
+
     def __enter__(self):
-        self._mutex.acquire()
-        self._depth += 1
-        self.owner = threading.get_ident()
-        if self._depth == 1 and self.db.engine == "postgres":
-            self._tx = self.db.conn.transaction()
-            self._tx.__enter__()
+        self.acquire()
+        try:
+            self._depth += 1
+            self.owner = threading.get_ident()
+            if self._depth == 1:
+                self.since = time.monotonic()
+                if self.db.engine == "postgres":
+                    self.db.reconnect_if_broken()
+                    self._tx = self.db.conn.transaction()
+                    self._tx.__enter__()
+        except BaseException:
+            self._depth -= 1
+            if self._depth == 0:
+                self.owner = self.since = None
+            self._mutex.release()
+            raise
         return self
 
     def __exit__(self, kind, value, tb):
@@ -80,7 +148,11 @@ class Transaction:
             self._depth -= 1
             after = []
             if self._depth == 0:
-                self.owner = None
+                took = self.held_for() or 0
+                if took > SLOW_LOCK:
+                    print(f"slow write: held the database for {took:.1f}s",
+                          file=sys.stderr, flush=True)
+                self.owner = self.since = None
                 after, self._after = self._after, []
             self._mutex.release()
         if kind is None:
@@ -108,8 +180,7 @@ class Database:
         self.url = url or os.environ.get("DATABASE_URL") or "sqlite://:memory:"
         if self.url.startswith("postgres"):
             self.engine = "postgres"
-            import psycopg                      # only needed in deployment
-            self.conn = psycopg.connect(self.url, autocommit=True)
+            self.conn = self._pg_connect()
             # Reads outside a write transaction go to a small pool of
             # extra connections, so a page load waiting on the database
             # does not hold up every other thread (docs/scale-review.md).
@@ -123,9 +194,51 @@ class Database:
             self.engine = "sqlite"
             self.readers = 0        # one connection: an in-memory database
             path = self.url.replace("sqlite://", "") or ":memory:"
-            self.conn = sqlite3.connect(path, check_same_thread=False)
+            # `timeout`: how long a statement waits for another process's
+            # lock on the file (a deploy briefly runs two app processes)
+            self.conn = sqlite3.connect(path, check_same_thread=False,
+                                        timeout=10)
             self.conn.row_factory = sqlite3.Row
         self.lock = Transaction(self)
+
+    # --- connections (T32) ---------------------------------------------
+    def _pg_connect(self):
+        import psycopg                          # only needed in deployment
+        conn = psycopg.connect(self.url, **pg_connect_args())
+        try:
+            conn.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        except Exception as e:                  # a pooler may refuse SET
+            print(f"warning: statement_timeout not set: {e}",
+                  file=sys.stderr, flush=True)
+        return conn
+
+    def reconnect_if_broken(self):
+        """Replace the shared Postgres connection once it is closed or
+        broken. Before this, one dropped connection failed every write until
+        the app was restarted."""
+        if self.engine == "postgres" and (self.conn.closed or self.conn.broken):
+            print("database connection lost; reconnecting", file=sys.stderr,
+                  flush=True)
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = self._pg_connect()
+
+    def describe(self):
+        """What /health says about storage: the engine, and for SQLite
+        whether the file survives a deploy. A zip deploy replaces
+        /home/site/wwwroot, so a database file inside it - the default
+        `rides.db` when DATABASE_URL is unset - loses every account,
+        trip and score on each deploy."""
+        if self.engine == "postgres":
+            return {"engine": "postgres", "kept_across_deploys": True}
+        path = self.url.replace("sqlite://", "") or ":memory:"
+        if path == ":memory:":
+            return {"engine": "sqlite", "kept_across_deploys": False}
+        full = os.path.abspath(path).replace("\\", "/")
+        return {"engine": "sqlite",
+                "kept_across_deploys": "/site/wwwroot" not in full}
 
     # --- dialect differences, all of them ----------------------------
     @property
@@ -156,14 +269,16 @@ class Database:
                     self._made += 1
             if make:
                 try:
-                    import psycopg
-                    conn = psycopg.connect(self.url, autocommit=True)
+                    conn = self._pg_connect()
                 except Exception:
                     with self._pool_lock:
                         self._made -= 1
                     raise
             else:
-                conn = self._idle.get()
+                try:                            # bounded, like the lock (T32)
+                    conn = self._idle.get(timeout=LOCK_WAIT)
+                except queue.Empty:
+                    raise Busy("the app is busy right now; please try again")
         try:
             yield conn
         finally:
@@ -183,7 +298,9 @@ class Database:
                 return cur
         # threads share one connection, so reads take the lock too; it is
         # re-entrant, so this costs nothing inside a write transaction
-        with self.lock._mutex:
+        with self.lock.held():
+            if not self.lock.active:
+                self.reconnect_if_broken()
             cur = self.conn.cursor()
             cur.execute(self._sql(sql), tuple(params))
             return cur
@@ -193,7 +310,7 @@ class Database:
             cur = self.execute(sql, params)
             rows = cur.fetchall()
         else:
-            with self.lock._mutex:
+            with self.lock.held():
                 cur = self.execute(sql, params)
                 rows = cur.fetchall()
         if self.engine == "sqlite":
@@ -325,6 +442,12 @@ def schema(db):
             email TEXT NOT NULL, category TEXT NOT NULL,
             enabled INTEGER NOT NULL,
             PRIMARY KEY (email, category))""",
+        # what students wrote under "Not on the list?" and the stop they
+        # picked, with no email, so the common places can be added (T33)
+        f"""CREATE TABLE IF NOT EXISTS other_places (
+            id {db.serial_pk},
+            note TEXT NOT NULL, stop TEXT NOT NULL,
+            created {real} NOT NULL)""",
         # one-time jobs that have run on this database, e.g. a clean start
         f"""CREATE TABLE IF NOT EXISTS maintenance (
             name TEXT PRIMARY KEY, done {real} NOT NULL)""",

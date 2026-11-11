@@ -85,6 +85,22 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |
 | `CANONICAL_HOST` | `www.cabshare-iitgn.live`; requests for the bare domain are redirected there |
 | `DB_POOL` | Postgres only: connections in all, one for writes and the rest for reads; default 4, `1` = one shared connection (see [`docs/scale-review.md`](docs/scale-review.md)) |
+| `DB_LOCK_WAIT`, `DB_STATEMENT_TIMEOUT_MS` | how long a request waits for the database before a 503 (default 20 s), and the longest one Postgres statement may run (default 15000 ms) (T32) |
+| `MAX_THREADS`, `MAX_LIVE` | connections served at once (default 256) and live-update streams (default 150); past either a request gets 503 at once (T32) |
+| `GEOCODE`, `PHOTON_URL` | `GEOCODE=off` turns off "Not on the list?" search; `PHOTON_URL` replaces the public Photon server (T33) |
+
+**Is it healthy?** `GET /health` (no sign-in) says how long the database has
+been busy, how many threads and live streams are open, and whether the database
+survives a deploy. If `kept_across_deploys` is `false`, every deploy wipes all
+accounts, trips and credibility scores: set `DATABASE_URL`. Without it, on Azure
+the app now keeps its SQLite file in `/home/data`. Turn on **Always On** in the
+web app's configuration so the app is not unloaded when idle (the first visit
+after that takes a cold start).
+
+**Places people ask for.** `python tools/other_places.py --days 7` (with the
+live `DATABASE_URL`) lists what students wrote under "Not on the list?" this
+week, most asked first, with the stop they picked. Add the common ones to
+`app/places.py` through a PR.
 
 GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
 secrets — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — and

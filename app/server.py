@@ -12,14 +12,16 @@ import os
 import pathlib
 import time
 import sys
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__ in (None, ""):         # `python app/server.py` from the repo root
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from app import matching, places       # noqa: E402
+from app import geocode, matching, places   # noqa: E402
 from app.auth import AuthError         # noqa: E402
+from app.db import Busy                # noqa: E402
 from app.store import Error, NotYours, Store, page_size   # noqa: E402
 
 # Google Identity Services is loaded from accounts.google.com and renders its
@@ -75,6 +77,60 @@ SECURITY_HEADERS = (
 
 MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T28)
 REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T28)
+# Connections served at once, and how many of them may be live-update
+# streams, which each hold a thread for up to half an hour (T32). Past
+# either, a request is answered 503 at once rather than given a thread that
+# would queue behind the rest: unbounded threads let one slow spell snowball
+# into an app that answered nothing, not even the page itself.
+MAX_THREADS = int(os.environ.get("MAX_THREADS", "256"))
+MAX_LIVE = int(os.environ.get("MAX_LIVE", "150"))
+STARTED = time.monotonic()
+
+
+def start_background_jobs(store):
+    """The one-time go-live wipe and the road-distance lookup, in a thread of
+    their own, once per store (T32). They used to run before the server
+    took its first request (and again on Azure's first request), so a slow
+    database at start-up left the port open but nothing answered."""
+    with _jobs_lock:
+        if getattr(store, "_jobs_started", False):
+            return False
+        store._jobs_started = True
+
+    def run():
+        try:
+            store.clean_start_once()
+        except Exception:
+            traceback.print_exc()
+        store.start_route_lookup()
+    threading.Thread(target=run, daemon=True, name="start-up jobs").start()
+    return True
+
+
+_jobs_lock = threading.Lock()
+
+
+class _Page:
+    """index.html as sent: read once per change, with a gzip copy and an
+    ETag, so a reload costs a 304 instead of 130 KB (T32)."""
+    _lock = threading.Lock()
+    _cache = {}
+
+    @classmethod
+    def get(cls, path):
+        stamp = path.stat().st_mtime_ns
+        with cls._lock:
+            hit = cls._cache.get(path)
+            if hit and hit[0] == stamp:
+                return hit[1]
+        import gzip
+        import hashlib
+        body = path.read_bytes()
+        page = {"body": body, "gzip": gzip.compress(body, 6),
+                "etag": '"' + hashlib.sha256(body).hexdigest()[:20] + '"'}
+        with cls._lock:
+            cls._cache[path] = (stamp, page)
+        return page
 
 
 def make_handler(store, verifier=None):
@@ -140,12 +196,27 @@ def make_handler(store, verifier=None):
             path = (ROOT / name).resolve()
             if ROOT not in path.parents or not path.is_file():
                 return 404, {"error": "no such file"}
-            body = path.read_bytes()
+            page = _Page.get(path)
             kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            if self.headers.get("If-None-Match") == page["etag"]:
+                self.send_response(304)
+                self._secure()
+                self.send_header("ETag", page["etag"])
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return None
+            zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+            body = page["gzip"] if zipped else page["body"]
             self.send_response(200)
             self._secure()
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
+            if zipped:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("ETag", page["etag"])
+            # always revalidated, so a deploy is picked up on the next load
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -171,12 +242,23 @@ def make_handler(store, verifier=None):
             # app may be started without main(), so the first request starts
             # the road-distance lookup instead. Once; never in tests.
             if os.environ.get("WEBSITE_HOSTNAME"):
-                store.clean_start_once()           # the go-live wipe, once
-                store.start_route_lookup()
+                start_background_jobs(store)       # never waits for them (T32)
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
                 if method == "GET" and parts in ([], ["index.html"]):
                     return self._static("index.html")
+
+                if method == "GET" and parts == ["health"]:
+                    # no session and no lock wait: it must answer while the
+                    # rest of the app is stuck, to say why (T32)
+                    held = store.db.lock.held_for()
+                    return 200, {
+                        "ok": held is None or held < 5,
+                        "uptime_s": round(time.monotonic() - STARTED),
+                        "db_busy_for_s": None if held is None else round(held, 1),
+                        "threads": threading.active_count(),
+                        "live_streams": Handler.live_now,
+                        **store.db.describe()}
 
                 if method == "GET" and parts == ["config"]:
                     return 200, {
@@ -212,6 +294,21 @@ def make_handler(store, verifier=None):
                         b.get("party", 1), b.get("vehicle", "cab"),
                         quote=b.get("quote"), place_note=b.get("place_note"))
                     return 201, store.view(self._who(), rid)
+
+                if method == "GET" and parts == ["geocode"]:
+                    # "Not on the list?" search through Photon (T33); a
+                    # session first, so the shared lookup cannot be used
+                    # by anyone on the internet
+                    self._who()
+                    try:
+                        results, source = geocode.search(self._query()("q"))
+                    except geocode.SearchError as e:
+                        raise Error(str(e))
+                    return 200, {"results": results, "source": source}
+
+                if method == "GET" and parts == ["ride-map"]:
+                    return 200, store.ride_map(
+                        self._who(), self._query()("direction") or None)
 
                 if method == "GET" and parts == ["browse"]:
                     # the front page's feed of rides to join (T24), a page
@@ -365,6 +462,8 @@ def make_handler(store, verifier=None):
                 return 401, {"error": str(e)}
             except NotYours as e:
                 return 403, {"error": str(e)}
+            except Busy as e:
+                return 503, {"error": str(e)}
             except Error as e:
                 return 400, {"error": str(e)}
             except (KeyError, TypeError, ValueError) as e:
@@ -424,10 +523,26 @@ def make_handler(store, verifier=None):
         LIVE_MAX = 30 * 60        # a connection lasts this long, then the
                                   # page reconnects with a new ticket
 
+        live_now = 0              # open streams, at most MAX_LIVE (T32)
+        _live_lock = threading.Lock()
+
         def _live(self):
             from urllib.parse import parse_qs, urlparse
             ticket = parse_qs(urlparse(self.path).query).get("ticket", [""])[0]
             email = store.use_ticket(ticket)          # AuthError -> 401
+            with Handler._live_lock:
+                if Handler.live_now >= MAX_LIVE:
+                    # the page falls back to polling and retries later
+                    return 503, {"error": "too many live connections; "
+                                          "updates will come by polling"}
+                Handler.live_now += 1
+            try:
+                return self._stream(email)
+            finally:
+                with Handler._live_lock:
+                    Handler.live_now -= 1
+
+        def _stream(self, email):
             self.send_response(200)
             self._secure()
             self.send_header("Content-Type", "text/event-stream")
@@ -475,24 +590,90 @@ def make_handler(store, verifier=None):
     return Handler
 
 
-def serve(store=None, port=0, host="127.0.0.1", verifier=None):
+_BUSY_BODY = b'{"error": "the app is busy; please try again soon"}'
+BUSY_REPLY = (b"HTTP/1.1 503 Service Unavailable\r\n"
+              b"Content-Type: application/json\r\nRetry-After: 2\r\n"
+              b"Connection: close\r\nContent-Length: "
+              + str(len(_BUSY_BODY)).encode() + b"\r\n\r\n" + _BUSY_BODY)
+
+
+class BoundedServer(ThreadingHTTPServer):
+    """A thread per connection, as before, but at most `max_threads` at once
+    (T32). One more is answered 503 straight away on the accepting thread,
+    so the server keeps answering even when every worker is stuck."""
+    daemon_threads = True
+
+    def __init__(self, address, handler, max_threads=None):
+        super().__init__(address, handler)
+        self.max_threads = max_threads or MAX_THREADS
+        self._slots = threading.BoundedSemaphore(self.max_threads)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                # read what the client already sent (briefly: this is the
+                # accepting thread), or closing with it unread resets the
+                # connection and the client never sees the 503
+                request.settimeout(0.2)
+                try:
+                    request.recv(MAX_BODY)
+                except OSError:
+                    pass
+                request.settimeout(2)
+                request.sendall(BUSY_REPLY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def serve(store=None, port=0, host="127.0.0.1", verifier=None,
+          max_threads=None):
     """Start the app. Port 0 picks a free port, which the tests rely on."""
     # threaded, so one slow call to Google cannot hold up other students (#33);
     # the store's transactional lock serialises every database access
-    httpd = ThreadingHTTPServer((host, port), make_handler(store or Store(), verifier))
-    httpd.daemon_threads = True
-    return httpd
+    return BoundedServer((host, port),
+                         make_handler(store or Store(), verifier), max_threads)
+
+
+def default_database():
+    """DATABASE_URL, or else a SQLite file. On Azure (WEBSITE_HOSTNAME is
+    set) that file is kept in /home/data, which survives deploys and
+    restarts; `rides.db` in the app folder was replaced by every zip deploy,
+    taking every account, trip and credibility score with it (T32)."""
+    url = os.environ.get("DATABASE_URL")
+    if url:
+        return url
+    if os.environ.get("WEBSITE_HOSTNAME"):
+        os.makedirs("/home/data", exist_ok=True)
+        return "sqlite:///home/data/rides.db"
+    return "sqlite://rides.db"
 
 
 def main():  # pragma: no cover - entrypoint
     """Run the app. HOST=0.0.0.0 in deployment; DATABASE_URL picks the store."""
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "127.0.0.1")
-    store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
+    store = Store(default_database())
     httpd = serve(store, port, host)
-    # road distances from the maps service, without delaying start-up (T19)
-    store.clean_start_once()               # the go-live wipe, once
-    store.start_route_lookup()
+    # the go-live wipe and road distances run beside the server, never
+    # before it answers (T32, T19)
+    start_background_jobs(store)
+    where = store.db.describe()
+    if not where["kept_across_deploys"]:
+        print("WARNING: the database file is replaced on every deploy; "
+              "set DATABASE_URL", file=sys.stderr, flush=True)
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()
 

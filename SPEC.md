@@ -562,6 +562,57 @@ once, for a minute, and only for its own student.
   commits; over HTTP a ticket needs a session, works once, and the stream
   sends a change event when a co-rider writes.
 
+### T32 — The app keeps answering when the database is slow
+One stuck database call must never freeze the whole app. A request waits at
+most `DB_LOCK_WAIT` (20 s) for the database and is then answered 503 "try
+again", with nothing half-written. Postgres connections give up connecting
+after 10 s, use TCP keepalives so a link dropped by the network is noticed in
+under a minute, cap each statement at `DB_STATEMENT_TIMEOUT_MS` (15 s), and a
+broken connection is replaced instead of failing every later write. The server
+serves at most `MAX_THREADS` connections at once and at most `MAX_LIVE` live
+streams (T31); one more is answered 503 straight away, and the page backs off
+its live reconnects from 3 s to a minute. Start-up jobs (the go-live wipe, road
+distances) run beside the server, never before its first answer. `GET /health`
+answers without a session and without waiting for the database, saying how long
+the database has been busy and whether the database survives a deploy (a SQLite
+file inside the app folder does not; on Azure without `DATABASE_URL` the file is
+kept in `/home/data`). The page is sent gzip-compressed with an ETag, so a
+reload costs a 304.
+- *Test:* while another thread holds the database, a post is answered 503 within
+  seconds and stores nothing, and succeeds once it is free; `/health` answers
+  meanwhile with no email in it; a SQLite file under `wwwroot` is flagged and the
+  Azure default is in `/home/data`; a stuck start-up job does not delay
+  `/config`; with one thread taken, the next request gets 503 at once and the
+  server recovers; with no live slots `/events` is 503 and the page backs off;
+  the page comes gzip-compressed and a matching ETag gets 304; Postgres
+  connections carry a connect timeout and keepalives.
+
+### T33 — Find a place by name, and see where rides are going on a map
+The list of stops stays fixed, since matching, fares and check-in depend on it.
+Step 1 shows a map of the stops drawn from their coordinates (no map service and
+no key), with a pin on each stop. A pin's number is how many rides the student
+could join there: the same rides as the front page (T24), so their own ride and
+rides with someone they blocked (T25) are not counted, and only counts are
+shown, never who (T9). Choosing a pin picks that stop. Under "Not on the list?",
+typing at least 3 letters searches OpenStreetMap through Photon, via our server
+only, limited to Gujarat, cached for a day and at most one lookup every half
+second (the public Nominatim server is not used: its rules forbid search as you
+type). Each result suggests its nearest listed stop, which the student can
+change. What students write there is logged with the stop they picked and no
+email, and `tools/other_places.py` lists the most asked-for places of the week,
+so common ones can be added as stops.
+- *Test:* results outside Gujarat and repeats are dropped and each carries its
+  nearest stop; the same search, in any case or spacing, is answered from the
+  cache; a second lookup within half a second is "busy" and a failure is not
+  cached; too short, too long, non-text and `GEOCODE=off` never reach Photon;
+  `/geocode` and `/ride-map` need a session; notes are logged and grouped
+  without any email, last week only; the map pins a joinable ride's stop,
+  leaves out the student's own ride and a blocked student's, and shows no email;
+  the page searches only through our server and credits OpenStreetMap.
+
+*T21, amended:* `/me` shows the score after old mistakes have faded, the same
+number as the credibility details beside it (it used to lag one load behind).
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

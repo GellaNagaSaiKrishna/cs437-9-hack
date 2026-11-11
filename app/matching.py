@@ -1,10 +1,14 @@
 """The rules for who may share one cab, kept free of storage and time.
 
-Requests share only when they have the same destination, the same direction
-and a common slot (SPEC T4), and a group must always fit in one cab (T6).
+Requests share only when they go the same direction at a common slot and
+their stops lie on one route from campus, so one vehicle drops (or picks up)
+everyone with no detour (SPEC T4, T26); a group must always fit in one cab
+(T6).
 Credibility orders candidates so reliable riders end up together (T7); the
 store uses these helpers when it places, displaces and refills (T8, T11).
 """
+
+from app import places
 
 MAX_SEATS = 4
 MAX_SUITCASES = 3
@@ -48,11 +52,18 @@ def people(reqs):
     return sum(r.party for r in reqs)
 
 
+def on_one_route(reqs):
+    """Every request's stop is on one path from campus (T26). Stops on
+    diverging branches never share: no detour is allowed."""
+    return places.one_route(r.destination for r in reqs)
+
+
 def fits(reqs):
     """Can these requests ride in one vehicle together? All must want the
-    same vehicle, and its seats count people, not requests (T22)."""
+    same vehicle, its seats count people, not requests (T22), and every
+    stop must be on one route (T26)."""
     kinds = {r.vehicle for r in reqs}
-    if len(kinds) > 1:
+    if len(kinds) > 1 or not on_one_route(reqs):
         return False
     cap = VEHICLES[kinds.pop() if kinds else "cab"]
     return (people(reqs) <= cap["seats"]
@@ -61,8 +72,9 @@ def fits(reqs):
 
 
 def compatible(a, b, slot):
-    """Same destination, direction and vehicle, and both can leave at `slot`."""
-    return (a.destination == b.destination and a.direction == b.direction
+    """On one route, same direction and vehicle, and both can leave at `slot`."""
+    return (places.can_share(a.destination, b.destination)
+            and a.direction == b.direction
             and a.vehicle == b.vehicle
             and slot in a.slots and slot in b.slots)
 

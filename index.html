@@ -178,6 +178,21 @@ button.row:active{background:var(--fill)}
 .dots{display:inline-flex;gap:3px;vertical-align:middle}
 .dots i{width:9px;height:9px;border-radius:50%;background:var(--label)}
 .dots i.free{background:none;box-shadow:inset 0 0 0 1.5px var(--secondary)}
+.ride .via{display:flex;align-items:center;gap:4px;font-size:14px;color:var(--tint);margin-top:3px}
+.ride .via .icon{width:15px;height:15px}
+#feed-to{margin-top:-6px}
+/* a ride's stops in order (T26): a line through the dots */
+.route .row{position:relative}
+.route .stop{width:30px;flex:none;display:grid;place-items:center;align-self:stretch;position:relative}
+.route .stop i{width:11px;height:11px;border-radius:50%;background:var(--cell);
+               box-shadow:inset 0 0 0 2.5px var(--secondary);position:relative;z-index:1}
+.route .stop.you i{width:15px;height:15px;background:var(--tint);box-shadow:none}
+.route .stop.end i{border-radius:3px;background:var(--label);box-shadow:none}
+.route .stop::before{content:"";position:absolute;left:50%;top:-12px;bottom:-12px;width:2px;
+                     margin-left:-1px;background:var(--fill-2)}
+.route li:first-child .stop::before{top:50%}
+.route li:last-child .stop::before{bottom:50%}
+.route .you-tag{color:var(--tint);font-weight:600}
 .feed-empty{text-align:center;color:var(--secondary);padding:30px 16px}
 .feed-empty b{display:block;color:var(--label);font-size:19px;margin-bottom:4px}
 .feed-empty .cap{margin-top:14px}
@@ -382,6 +397,7 @@ dialog::backdrop{background:var(--scrim)}
         <span class="sr">Search destinations</span>
         <input id="feed-q" type="search" placeholder="Search a place" autocomplete="off">
       </label>
+      <div id="feed-to" class="chips" role="group" aria-label="Your stop" hidden></div>
       <div id="active" hidden></div>
       <div class="seg" role="group" aria-label="Direction">
         <button type="button" data-feed-dir="from_campus" aria-pressed="true">Leaving campus</button>
@@ -710,7 +726,7 @@ function setVehicle(v){
 }
 
 /* ---- step 0: every ride you can join (T24) --------------------------------- */
-const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', rides: [], loaded: false};
+const feed = {dir: 'from_campus', day: '', vehicle: '', q: '', to: '', rides: [], loaded: false};
 const VEH_ICON = `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13v4H4z"/></svg>`;
 function inTime(t){
   const m = Math.round((t - Date.now()/1000) / 60);
@@ -732,14 +748,60 @@ function shareOf(total, people, mine){        // the same whole-rupee split as t
 async function loadFeed(){
   if (!session) return;
   try{
-    feed.rides = (await call('GET', `/browse?direction=${feed.dir}`)).rides;
+    // with a stop picked, the rides that pass it or can go on to it (T26)
+    const to = feed.to ? `&to=${encodeURIComponent(feed.to)}` : '';
+    feed.rides = (await call('GET', `/browse?direction=${feed.dir}${to}`)).rides;
     feed.loaded = true;
   }catch (e){ if (e.message === 'signed out') return; }
   renderFeed();
 }
-function renderFeed(){
+/* T26: a ride's stops, in the order the vehicle reaches them */
+const stopName = (id) => id === 'iitgn' ? 'IITGN campus' : placeName(id);
+const routeText = (stops) => stops.map(x => placeName(x.place)).join(' → ');
+const offOn = (dir) => dir === 'to_campus' ? 'on' : 'off';
+function routeList(stops, dir){
+  const back = dir === 'to_campus';
+  const all = back ? [...stops, {place: 'iitgn', campus: true}] : [{place: 'iitgn', campus: true}, ...stops];
+  return `<ul class="list route" aria-label="Stops in order">${all.map((x, i) => {
+    const last = i === all.length - 1;
+    const sub = x.campus ? (back ? 'Everyone gets off' : 'Everyone gets in')
+      : x.you ? `<span class="you-tag">You get ${offOn(dir)} here</span>`
+        + (x.people > 1 ? ` · ${esc(plural(x.people, 'person', 'people'))} in all` : '')
+      : esc(`${plural(x.people, 'person', 'people')} ${x.people === 1 ? 'gets' : 'get'} ${offOn(dir)}`);
+    return `<li><div class="row"><span class="stop${x.you ? ' you' : ''}${last ? ' end' : ''}"><i></i></span>
+      <span class="grow"><span class="t">${esc(stopName(x.place))}</span><span class="s">${sub}</span></span></div></li>`;
+  }).join('')}</ul>`;
+}
+/* each leg's cost, shared by whoever is aboard it; yours is what you pay */
+function legRows(f){
+  return (f.legs || []).map(l => `<li><div class="row ico"><span class="glyph">${svg('car')}</span>
+      <span class="grow"><span class="t">${esc(stopName(l.from))} → ${esc(stopName(l.to))}</span>
+        <span class="s">${esc(`${l.km} km · ₹${l.cost} shared by ${plural(l.people, 'person', 'people')}`)}</span></span>
+      <span class="end${l.you ? '' : ' s'}">${l.you ? '₹' + l.your_part : 'not you'}</span></div></li>`).join('');
+}
+/* your share for a party: exact with one stop, close enough with several */
+function partyShare(f, party){
+  if (party === 1) return f.your_share;
+  if ((f.legs || []).length < 2) return shareOf(f.total, f.riders - 1 + party, party);
+  return Math.round(f.legs.reduce((sum, l) => sum + (l.you ? l.cost * party / (l.people - 1 + party) : 0), 0));
+}
+function renderFeedTo(){
   const q = feed.q.trim().toLowerCase();
-  const byPlace = feed.rides.filter(r => !q || placeName(r.destination).toLowerCase().includes(q));
+  const hits = q && !feed.to ? places.filter(p => p.name.toLowerCase().includes(q)).slice(0, 4) : [];
+  $('#feed-to').hidden = !hits.length;
+  $('#feed-to').innerHTML = hits.map(p => `<button type="button" class="chip" data-feed-to="${esc(p.id)}"
+      aria-pressed="false">${svg('pin')} Going to ${esc(p.name)}</button>`).join('');
+  $$('[data-feed-to]').forEach(b => b.addEventListener('click', () => {
+    feed.to = b.dataset.feedTo; feed.q = placeName(feed.to); $('#feed-q').value = feed.q;
+    feed.loaded = false; renderFeed(); loadFeed();
+  }));
+}
+function renderFeed(){
+  renderFeedTo();
+  const q = feed.q.trim().toLowerCase();
+  // a stop picked: the server already chose the rides; else match any stop
+  const byPlace = feed.to ? feed.rides : feed.rides.filter(r => !q
+    || r.stops.some(x => placeName(x.place).toLowerCase().includes(q)));
   // All days, Today, Tomorrow, and a calendar for any other date
   const now = Date.now()/1000, today = dayKey(now), tomorrow = dayKey(now + 86400);
   const picked = feed.day && feed.day !== today && feed.day !== tomorrow;
@@ -769,7 +831,8 @@ function renderFeed(){
     $('#feed').innerHTML = Object.values(groups).map(list => `<h2 class="sect">${esc(dayName(list[0].departure))}</h2>
       <ul class="rides">${list.map(r => `<li><button type="button" class="ride" data-ride="${feed.rides.indexOf(r)}">
         <span class="when"><b>${esc(timeOf(r.departure))}</b><small>${esc(inTime(r.departure))}</small></span>
-        <span class="what"><span class="t">${esc(placeName(r.destination))}</span>
+        <span class="what"><span class="t">${esc(routeText(r.stops))}</span>
+          ${r.destination !== r.final ? `<span class="via">${svg('pin')}via ${esc(placeName(r.destination))}, your stop</span>` : ''}
           <span class="s">${VEH_ICON}${esc(vehicleName(r.vehicle))} · ${seatDots(r.going, r.seats)}
             ${r.seats_free === 1 ? 'last seat' : `${r.seats_free} seats left`}</span></span>
         <span class="price"><b>₹${r.fare.your_share}</b><small>each</small></span>
@@ -789,7 +852,8 @@ function openRide(i){
 }
 function renderRide(){
   const r = riding, f = r.fare, people = r.going + pick.party;
-  const share = shareOf(f.total, people, pick.party);
+  const share = partyShare(f, pick.party);
+  const legs = (f.legs || []).length > 1;
   const max = {party: r.seats_free, cases: r.suitcases_free, bags: r.handbags_free};
   const stepper = (key, label, sub) => `<li><div class="row">
       <span class="grow"><span class="t">${label}</span><span class="s">${sub}</span></span>
@@ -800,16 +864,18 @@ function renderRide(){
       </span></div></li>`;
   $('#ride-in').innerHTML = `
     <div class="ride-top"><span class="t" id="ride-place">${esc(placeName(r.destination))}</span>
-      <span class="s">${esc(dirName(r.direction))} · ${esc(fmt(r.departure))} · ${esc(vehicleName(r.vehicle))}</span></div>
+      <span class="s">${esc(dirName(r.direction))} · ${esc(fmt(r.departure))} · ${esc(vehicleName(r.vehicle))}${esc(r.final !== r.destination ? ' · on the way to ' + placeName(r.final) : '')}</span></div>
     <div class="ride-seats">${seatDots(r.going, r.seats)}<span>${plural(r.going, 'person', 'people')} going · ${plural(r.seats_free, 'seat')} left</span></div>
-    <div class="ride-share"><b>₹${share}</b><span>${pick.party > 1 ? `for your ${pick.party}` : 'your share'} · you save ₹${f.total - share}</span></div>
+    <div class="ride-share"><b>${legs && pick.party > 1 ? 'about ' : ''}₹${share}</b><span>${pick.party > 1 ? `for your ${pick.party}` : 'your share'} · you save ₹${f.alone - share}</span></div>
+    ${r.stops.length > 1 ? `<p class="hdr">Stops</p>${routeList(r.stops, r.direction)}` : ''}
     <p class="hdr">Fare estimate</p>
     <ul class="list">
       <li><div class="row"><span class="grow"><span class="t">Whole ${esc(vehicleName(r.vehicle).toLowerCase())}</span>
         <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km${f.source === 'maps' ? ' by road' : ' (rough distance)'}</span></span><span class="end">₹${f.total}</span></div></li>
-      <li><div class="row"><span class="grow"><span class="t">Split between</span><span class="s">everyone going, you included</span></span>
-        <span class="end">${plural(people, 'person', 'people')}</span></div></li>
+      ${legs ? legRows(f) : `<li><div class="row"><span class="grow"><span class="t">Split between</span><span class="s">everyone going, you included</span></span>
+        <span class="end">${plural(people, 'person', 'people')}</span></div></li>`}
     </ul>
+    ${legs ? '<p class="ftr">Each stretch is split between the people in the car for it, so you pay nothing past your stop.</p>' : ''}
     <p class="hdr">You’re bringing</p>
     <ul class="list">
       ${stepper('party', 'People', 'You, plus friends with you')}
@@ -1023,24 +1089,26 @@ function fareBlock(x){
   const full = (VEHICLES[x.vehicle] || VEHICLES.cab).seats;
   const each = grouped ? f.your_share : f.full_cab_share * mine;
   const save = grouped ? f.you_save : f.total - each;
+  const legs = grouped && (f.legs || []).length > 1;          // dropped on the way (T26)
   const forWhom = mine > 1 ? ` for ${plural(mine, 'person', 'people')}` : '';
   return `<div class="hero">
       <span class="big">₹${each}</span>
       <span class="s">${esc(grouped ? `your share of the ${v}${forWhom} · ${plural(f.riders, 'person', 'people')} in all`
                                     : `${mine > 1 ? 'for ' + plural(mine, 'person', 'people') : 'each'}, if the ${v} fills up`)}</span>
     </div>
+    ${grouped && x.stops ? `<p class="hdr">Route</p>${routeList(x.stops, x.direction)}` : ''}
     <p class="hdr">Fare estimate</p>
     <ul class="list">
       <li><div class="row ico"><span class="glyph">${svg('pin')}</span><span class="grow"><span class="t">Distance</span>
         <span class="s">${km}</span></span><span class="end">${f.km} km</span></div></li>
       <li><div class="row ico"><span class="glyph">${svg('car')}</span><span class="grow"><span class="t">${esc('Whole ' + v)}</span>
         <span class="s">₹${f.base} + ₹${f.per_km} per km × ${f.km} km</span></span><span class="end">₹${f.total}</span></div></li>
-      <li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${esc(grouped ? 'Split between' : 'In a full ' + v)}</span>
-        <span class="s">${esc(plural(grouped ? f.riders : full, 'person', 'people'))}</span></span><span class="end">₹${esc(mine > 1 ? each + ' for ' + mine : each + ' each')}</span></div></li>
+      ${legs ? legRows(f) : `<li><div class="row ico"><span class="glyph">${svg('users')}</span><span class="grow"><span class="t">${esc(grouped ? 'Split between' : 'In a full ' + v)}</span>
+        <span class="s">${esc(plural(grouped ? f.riders : full, 'person', 'people'))}</span></span><span class="end">₹${esc(mine > 1 ? each + ' for ' + mine : each + ' each')}</span></div></li>`}
       <li><div class="row ico"><span class="glyph">${svg('rupee')}</span><span class="grow"><span class="t">You save</span>
-        <span class="s">${esc('against taking the ' + v + ' alone')}</span></span><span class="end save">₹${save}</span></div></li>
+        <span class="s">${esc(legs ? `against ₹${f.alone} for the ${v} alone to ${placeName(f.stop)}` : 'against taking the ' + v + ' alone')}</span></span><span class="end save">₹${save}</span></div></li>
     </ul>
-    <p class="ftr">An estimate to help you plan. The app never takes payment: pay the driver together.</p>`;
+    <p class="ftr">${legs ? 'Each stretch is split between the people in the car for it, so nobody pays past their stop. ' : ''}An estimate to help you plan. The app never takes payment: pay the driver together.</p>`;
 }
 function luggage(r){
   if (!r.suitcases && !r.handbags) return 'No luggage';
@@ -1100,6 +1168,7 @@ function tripCard(t){
       <span class="grow locked">Names and contacts appear 15 minutes before departure, once everyone has accepted.</span></div></li>`;
   const status = !t.accepted ? `<span class="pill warn">Accept</span>` : pill;
   return card('t' + t.trip, t, esc(fmt(t.departure) + ' · ' + vehicleName(t.vehicle) + ' · ' + plural(t.people, 'person', 'people')
+      + (t.final && t.final !== t.destination ? ' · on the way to ' + placeName(t.final) : '')
       + (t.fare ? ' · ₹' + t.fare.your_share + ' your share' : '')), status,
     `<ul class="list trip" data-trip="${t.trip}">${noticeRow(t)}
       <li><div class="row ico"><span class="glyph">${svg('clock')}</span><span class="grow"><span class="t">${esc(fmt(t.departure))}</span></span></div></li>
@@ -1416,7 +1485,11 @@ $$('[data-feed-veh]').forEach(b => b.addEventListener('click', () => {
   $$('[data-feed-veh]').forEach(x => x.setAttribute('aria-pressed', x === b));
   renderFeed();
 }));
-$('#feed-q').addEventListener('input', (e) => { feed.q = e.target.value; renderFeed(); });
+$('#feed-q').addEventListener('input', (e) => {
+  feed.q = e.target.value;
+  if (feed.to && feed.q !== placeName(feed.to)){ feed.to = ''; feed.loaded = false; loadFeed(); }
+  renderFeed();
+});
 $('#feed-date').addEventListener('change', (e) => { if (e.target.value){ feed.day = e.target.value; renderFeed(); } });
 $('#ride').addEventListener('click', (e) => { if (e.target === $('#ride')) $('#ride').close(); });
 // the feed stays current while it is on screen

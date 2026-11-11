@@ -9,6 +9,7 @@ module un-masked - see `new_handle` and SPEC T10.
 """
 import math
 import secrets
+import threading
 import time
 
 from app import checkin, fares, geo, auth, credibility, matching, models, places
@@ -1046,6 +1047,18 @@ class Store:
                 self.db.execute("INSERT INTO routes(place, km, source) "
                                 "VALUES (?, ?, 'maps')", (place, km))
         return missing
+
+    _lookup_lock = threading.Lock()
+
+    def start_route_lookup(self):
+        """Start `keep_routes_warm` in the background, once per store."""
+        with self._lookup_lock:
+            if getattr(self, "_lookup_thread", None):
+                return False
+            self._lookup_thread = threading.Thread(
+                target=self.keep_routes_warm, daemon=True)
+        self._lookup_thread.start()
+        return True
 
     def keep_routes_warm(self, tries=12, every=600, sleep=time.sleep):
         """Start-up job: fetch every road distance, then retry whichever

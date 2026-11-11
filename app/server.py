@@ -219,6 +219,11 @@ def make_handler(store, verifier=None):
                     # tidy My trips: only this student's finished trips (T23)
                     return 200, {"cleared": store.clear_history(self._who())}
 
+                if method == "POST" and parts == ["me", "gender"]:
+                    # optional; shown to co-riders only with the name (#55, T9)
+                    return 200, store.set_gender(self._who(),
+                                                 self._body().get("gender"))
+
                 if method == "GET" and parts == ["me"]:
                     return 200, store.profile(self._who())
 

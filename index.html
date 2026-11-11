@@ -475,6 +475,14 @@ dialog::backdrop{background:var(--scrim)}
   <!-- settings -->
   <section id="settings" hidden>
     <h1 class="large">Settings</h1>
+    <p class="hdr">Profile</p>
+    <div class="seg" role="group" aria-label="Gender" id="gender-seg">
+      <button type="button" data-gender="woman" aria-pressed="false">Woman</button>
+      <button type="button" data-gender="man" aria-pressed="false">Man</button>
+      <button type="button" data-gender="non_binary" aria-pressed="false">Non-binary</button>
+      <button type="button" data-gender="" aria-pressed="true">Prefer not to say</button>
+    </div>
+    <p class="ftr">Optional. Your co-riders see it only with your name, 15 minutes before departure once everyone has accepted. We don’t ask for your phone number: your group can message each other in the app.</p>
     <p class="hdr">Never ride with</p>
     <form class="list block-add" id="block-form" autocomplete="off">
       <label class="sr" for="block-email">IITGN email to block</label>
@@ -1094,7 +1102,8 @@ function cancelRow(x){
 }
 /* one row per rider: you, then "Rider 2"... until the reveal gives a name */
 function riderRow(t, r){
-  const who = r.you ? 'You' : (r.name || r.label);
+  const GENDER = {woman: 'Woman', man: 'Man', non_binary: 'Non-binary'};
+  const who = r.you ? 'You' : (r.name ? r.name + (GENDER[r.gender] ? ' · ' + GENDER[r.gender] : '') : r.label);
   const initial = r.you ? (me && (me.name || me.email) || 'Y').trim()[0].toUpperCase()
     : r.name ? r.name.trim()[0].toUpperCase() : r.label.replace(/\D/g, '');
   let end = '';
@@ -1386,6 +1395,7 @@ function renderCredibility(c){
 }
 function showSignedIn(m){
   me = m;
+  if (typeof showGender === 'function') showGender(m.gender);
   const name = m.name || m.email, initial = (name || '?').trim()[0].toUpperCase();
   $('#signin').hidden = true;
   $('#dock').hidden = false;
@@ -1460,6 +1470,14 @@ async function refresh(){
 }
 
 /* ---- wiring ---------------------------------------------------------------- */
+function showGender(g){
+  $$('[data-gender]').forEach(b => b.setAttribute('aria-pressed', b.dataset.gender === (g || '')));
+}
+$$('[data-gender]').forEach(b => b.addEventListener('click', async () => {
+  try { const out = await call('POST', '/me/gender', {gender: b.dataset.gender || null});
+        showGender(out.gender); say('Saved', 'good'); }
+  catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}));
 $('#tab-find').addEventListener('click', () => showTab('find'));
 $('#tab-settings').addEventListener('click', () => showTab('settings'));
 $('#block-form').addEventListener('submit', addBlock);

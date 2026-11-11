@@ -173,10 +173,16 @@ a group is fixed.
 No group member can see another member's name or contact until **both** are
 true: every member has accepted the group, and the slot starts within
 `REVEAL_BEFORE` (15 minutes). Before that, the group view shows only the
-destination, slot, number of riders and total luggage.
+destination, slot, number of riders and total luggage. A student may add their
+gender in Settings (woman, man, non-binary, or prefer not to say); it is
+optional, and a co-rider sees it only together with the name, under the same
+rule. No phone number is collected: the group reaches each other through the
+relay chat (T10, T16).
 - *Test:* everyone accepts 1 hour before → no names or contacts in the view.
   15 minutes before, with one member not yet accepted → still hidden.
-  15 minutes before, all accepted → revealed.
+  15 minutes before, all accepted → revealed. A gender given in Settings is
+  absent before the reveal, shown with the name after it, and left out when
+  not given; only the offered choices are accepted.
 
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle

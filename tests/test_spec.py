@@ -1034,6 +1034,74 @@ class T9_NeverRevealedEarly(unittest.TestCase):
                          [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
+class T9_GenderIsOptionalAndRevealedOnlyWithTheName(unittest.TestCase):
+    """#55 (Prof. Neeldhara) and the SeshX testers asked for a profile with
+    details such as gender; our survey's top worries were safety and not
+    knowing the other passengers. A student may say their gender in Settings.
+    It is optional, and a co-rider sees it only when they see the name: after
+    everyone accepted and within 15 minutes of the slot (T9). No phone number
+    is collected; riders reach each other through the relay chat (T10, T16)."""
+
+    def group(self, s):
+        a, b = post(s, A), post(s, B)
+        s.accept(A, a)
+        s.accept(B, b)
+        return a, b
+
+    def test_it_is_optional_and_can_be_changed_or_removed(self):
+        s = fresh(A)
+        self.assertIsNone(s.profile(A)["gender"])
+        s.set_gender(A, "woman")
+        self.assertEqual(s.profile(A)["gender"], "woman")
+        s.set_gender(A, None)
+        self.assertIsNone(s.profile(A)["gender"])
+
+    def test_only_the_offered_choices(self):
+        s = fresh(A)
+        for bad in ("female ", "robot", 3, True, ["woman"]):
+            with self.subTest(value=bad):
+                with self.assertRaises(Error):
+                    s.set_gender(A, bad)
+        for good in ("woman", "man", "non_binary"):
+            s.set_gender(A, good)
+
+    def test_never_shown_before_the_reveal(self):
+        s = fresh(A, B)
+        s.set_gender(A, "woman")
+        a, b = self.group(s)
+        at(s, SLOT, 60)                          # accepted, but an hour out
+        self.assertNotIn("woman", json.dumps(s.my_trips(B)))
+        self.assertNotIn("woman", json.dumps(s.view(B, b)))
+
+    def test_shown_with_the_name_after_the_reveal(self):
+        s = fresh(A, B)
+        s.set_gender(A, "woman")
+        a, b = self.group(s)
+        at(s, SLOT, 10)
+        partner = s.view(B, b)["group"]["partners"][0]
+        self.assertEqual(partner["gender"], "woman")
+        riders = s.my_trips(B)["trips"][0]["riders"]
+        other = [r for r in riders if not r["you"]][0]
+        self.assertEqual((other["name"], other["gender"]), ("asha", "woman"))
+
+    def test_left_out_when_not_given(self):
+        s = fresh(A, B)
+        a, b = self.group(s)
+        at(s, SLOT, 10)
+        self.assertNotIn("gender", s.view(B, b)["group"]["partners"][0])
+
+    def test_http_needs_a_session_and_no_phone_is_asked(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        self.assertEqual(server.call("POST", "/me/gender", {"gender": "man"})[0], 401)
+        code, text = server.call("POST", "/me/gender", {"gender": "man"}, a)
+        self.assertEqual((code, json.loads(text)["gender"]), (200, "man"))
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-gender="non_binary"', page)
+        self.assertNotIn('type="tel"', page)
+
+
 class T10_NeverRawPhone(unittest.TestCase):
     def test_store(self):
         s = fresh(A, B)

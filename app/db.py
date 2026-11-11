@@ -199,6 +199,7 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS users (
             email TEXT PRIMARY KEY, name TEXT NOT NULL,
             phone TEXT NOT NULL, score {real} NOT NULL,
+            gender TEXT,
             handle TEXT)""",
         f"""CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY, email TEXT NOT NULL,

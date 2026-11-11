@@ -1290,6 +1290,35 @@ class T12_NeverActOnAnothersRequest(unittest.TestCase):
         self.assertEqual(s.view(A, rid)["state"], "waiting")
 
 
+class Page_UsesTheScreenOnLaptops(unittest.TestCase):
+    """#59 (Prof. Neeldhara): on a laptop the app was one phone-width column
+    in the middle of the screen. From 1100px wide, Find a ride and My trips
+    sit side by side; on a phone nothing changes."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def test_wide_screens_get_two_columns(self):
+        page = self.page()
+        self.assertIn("@media (min-width:1100px)", page)
+        self.assertIn("grid-template-columns:minmax(0,1fr) minmax(0,1fr)", page)
+        self.assertIn("matchMedia('(min-width:1100px)')", page)
+
+    def test_both_columns_show_on_find_and_trips_but_not_settings(self):
+        page = self.page()
+        body = page[page.index("function showTab(which){"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("sideBySide(which)", body)
+        self.assertIn("$('#find').hidden = !(which === 'find' || both)", body)
+        self.assertIn("$('#trips').hidden = !(which === 'trips' || both)", body)
+        self.assertIn("which !== 'settings'", page)
+
+    def test_an_open_trip_can_be_closed_without_the_top_back_button(self):
+        page = self.page()
+        self.assertIn("data-close-trip", page)
+
+
 class T13_NeverMoney(unittest.TestCase):
     # T13 amended: an estimated fare is shown (T19), payment never is
     WORDS = ("payment", "upi", "wallet", "checkout", "pay_url")

@@ -423,6 +423,75 @@ class T2_PostIsAllOrNothing(unittest.TestCase):
         self.assertEqual(count(s, "request_slots"), 1)
 
 
+class T2_SearchADestinationOrSayOtherPlace(unittest.TestCase):
+    """#56 (Prof. Neeldhara): the destination list was a fixed scroll with no
+    search and no way to name a place that is not on it. A rider can now
+    search the list, and for a place not on it say where exactly they are
+    going and pick the nearest listed stop. Matching, fares and check-in use
+    that stop (T4, T18, T19); the exact place is a note the group can read."""
+
+    def test_a_request_can_carry_where_exactly(self):
+        s = fresh(A)
+        rid = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                             place_note="  Infocity,   Sector 21 ")
+        self.assertEqual(s.view(A, rid)["place_note"], "Infocity, Sector 21")
+
+    def test_no_note_is_the_default(self):
+        s = fresh(A)
+        self.assertIsNone(s.view(A, post(s, A))["place_note"])
+        rid = s.post_request(A, "kudasan", "from_campus", [SLOT + HOUR], 0, 0,
+                             place_note="   ")
+        self.assertIsNone(s.view(A, rid)["place_note"])
+
+    def test_a_bad_note_is_refused_and_nothing_is_written(self):
+        s = fresh(A)
+        for bad in ("x" * 61, 42, ["Infocity"], "line\nbreak"):
+            with self.subTest(note=bad):
+                with self.assertRaises(Error):
+                    s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                                   place_note=bad)
+        self.assertEqual(count(s, "requests"), 0)
+
+    def test_riders_are_matched_by_the_stop_not_the_note(self):
+        s = fresh(A, B)
+        a = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                           place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        self.assertEqual(s.view(A, a)["state"], "grouped")
+
+    def test_the_group_sees_the_note_but_never_who_wrote_it(self):
+        s = fresh(A, B)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        trip = s.my_trips(B)["trips"][0]
+        notes = [r.get("place_note") for r in trip["riders"]]
+        self.assertIn("Infocity", notes)
+        self.assertNotIn(A, json.dumps(trip))
+
+    def test_a_waiting_request_shows_its_note(self):
+        s = fresh(A)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        self.assertEqual(s.my_trips(A)["requests"][0]["place_note"], "Infocity")
+
+    def test_http_carries_the_note(self):
+        server = live(self, fresh())
+        a = server.sign_in(A)
+        code, text = server.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0, "place_note": "Infocity"}, a)
+        self.assertEqual(code, 201, text)
+        self.assertEqual(json.loads(text)["place_note"], "Infocity")
+
+    def test_the_page_searches_places_and_offers_other(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="place-q"', page)
+        self.assertIn('id="place-note"', page)
+        self.assertIn("place_note: draft.place_note", page)
+
+
 class T3_DeclareLuggage(unittest.TestCase):
     def test_missing_counts_refused(self):
         s = fresh(A)

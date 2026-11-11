@@ -179,7 +179,8 @@ def make_handler(store, verifier=None):
                         self._who(), b.get("destination"),
                         b.get("direction", "from_campus"), b.get("departure"),
                         b.get("handbags", 0), b.get("suitcases", 0),
-                        b.get("party", 1), b.get("vehicle", "cab"))
+                        b.get("party", 1), b.get("vehicle", "cab"),
+                        b.get("place_note"))
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["browse"]:
@@ -236,7 +237,8 @@ def make_handler(store, verifier=None):
                             who, b.get("destination"),
                             b.get("direction", "from_campus"), b.get("slots"),
                             b.get("handbags"), b.get("suitcases"),
-                            b.get("party", 1), b.get("vehicle", "cab"))
+                            b.get("party", 1), b.get("vehicle", "cab"),
+                            b.get("place_note"))
                         return 201, store.view(who, rid)
 
                 if len(parts) in (2, 3) and parts[0] == "requests" \

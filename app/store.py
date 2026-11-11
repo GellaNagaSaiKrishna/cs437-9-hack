@@ -52,6 +52,26 @@ def trip_shape(party, vehicle):
     return party, vehicle
 
 
+NOTE_MAX = 60
+
+
+def clean_place_note(value):
+    """Where exactly a rider is going, when it is not on the list (#56).
+
+    Optional free text, shown to the group. Matching, fares and check-in use
+    the listed stop the rider picked as nearest, never this note."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise Error("where exactly must be text")
+    if any(ord(c) < 32 for c in value):
+        raise Error("where exactly must be one line")
+    value = " ".join(value.split())
+    if len(value) > NOTE_MAX:
+        raise Error(f"where exactly can be at most {NOTE_MAX} characters")
+    return value or None
+
+
 def luggage_counts(handbags, suitcases, vehicle="cab"):
     """Both counts as whole numbers a single vehicle could carry (T3, #22, #23).
 
@@ -121,6 +141,7 @@ class Store:
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        self.db.add_column_if_missing("requests", "place_note", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "rode",
@@ -285,7 +306,8 @@ class Store:
 
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,
-                     handbags=None, suitcases=None, party=1, vehicle="cab"):
+                     handbags=None, suitcases=None, party=1, vehicle="cab",
+                     place_note=None):
         """A trip with one or more departure slots (T2), its luggage (T3), its
         vehicle and how many people travel on it (T22)."""
         self._user(email)
@@ -298,6 +320,7 @@ class Store:
             raise Error("say how many suitcases and handbags you are carrying")
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
+        note = clean_place_note(place_note)
         try:
             slots = sorted({float(s) for s in (slots or [])})
         except (TypeError, ValueError):
@@ -317,9 +340,18 @@ class Store:
             raise Error("a slot cannot be more than 30 days ahead")
         with self.lock:
             self._refuse_busy_times(email, slots)
-            return self._insert_and_place(email, destination, direction,
-                                          slots, handbags, suitcases,
-                                          party, vehicle)
+            rid = self._insert_and_place(email, destination, direction,
+                                         slots, handbags, suitcases,
+                                         party, vehicle)
+            self._set_note(rid, note)
+            return rid
+
+    def _set_note(self, rid, note):
+        """Store where exactly (#56). Caller holds the lock."""
+        if note:
+            self.db.execute("UPDATE requests SET place_note=? WHERE id=?",
+                            (note, rid))
+            self.db.commit()
 
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
@@ -572,7 +604,8 @@ class Store:
         return rides
 
     def join_time(self, email, destination, direction, departure,
-                  handbags=0, suitcases=0, party=1, vehicle="cab"):
+                  handbags=0, suitcases=0, party=1, vehicle="cab",
+                  place_note=None):
         """Join a time from `open_slots`, but only if it is still open.
 
         The list a student sees can be stale: between loading it and pressing
@@ -588,6 +621,7 @@ class Store:
             raise Error("that is not a time")
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
+        note = clean_place_note(place_note)
         with self.lock:
             still_open = {o["departure"] for o in self.open_slots(
                 email, destination, direction, handbags, suitcases,
@@ -595,9 +629,11 @@ class Store:
             if departure not in still_open:
                 raise Error("That ride just filled. Pick another time.")
             self._refuse_busy_times(email, [departure])
-            return self._insert_and_place(email, destination, direction,
-                                          [departure], handbags, suitcases,
-                                          party, vehicle)
+            rid = self._insert_and_place(email, destination, direction,
+                                         [departure], handbags, suitcases,
+                                         party, vehicle)
+            self._set_note(rid, note)
+            return rid
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
@@ -1010,6 +1046,7 @@ class Store:
                "handbags": row["handbags"], "suitcases": row["suitcases"],
                "accepted": bool(row["accepted"]), "group": None,
                "party": row["party"], "vehicle": row["vehicle"],
+               "place_note": row["place_note"],
                "notice": row["notice"]}
         # history rather than an upcoming trip: cancelled, or every offered
         # time has passed (the page must not call it "your trip" any more)
@@ -1263,6 +1300,7 @@ class Store:
                 "direction": req.direction, "slots": list(req.slots),
                 "over": all(s <= self.clock() for s in req.slots),
                 "handbags": req.handbags, "suitcases": req.suitcases,
+                "place_note": self._row(req.id)["place_note"],
                 "party": req.party, "vehicle": req.vehicle,
                 "notice": req.notice}
 
@@ -1291,6 +1329,8 @@ class Store:
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
             rider["checked_in"] = bool(self._row(m.id)["checked_in"])
+            # where exactly (#56): a place, never a person, so the group sees it
+            rider["place_note"] = self._row(m.id)["place_note"]
             riders.append(rider)
         # seats are people (T22): mine start after everyone posted before me
         seat = sum(m.party for m in trip.members if m.id < mine.id)

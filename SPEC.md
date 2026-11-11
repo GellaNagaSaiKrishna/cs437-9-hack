@@ -346,6 +346,21 @@ credibility (T11), so a stray tap never cancels a trip.
   unchanged and another student's past is untouched; `POST /history/clear`
   needs a session; the page has a Clear button and confirms every cancel.
 
+### T24 — The front page shows every ride a student can join
+The first thing a signed-in student sees is a feed of every ride they could
+join right now: every destination, both directions, cab and auto, soonest
+first. Each shows the place, time, vehicle, how many are going, the seats
+left and the fare share one more person would pay. It uses the same rules as
+joining a time (T4), so a ride is listed only if it is more than 15 minutes
+away and has room, and the student's own trips and times they already hold
+are left out (T5). Like T4 it shows counts, never who is going (T9). Joining
+from the feed asks for luggage and party size and then joins that time.
+- *Test:* rides to two places in both directions are listed soonest first;
+  a full cab, a cab leaving within 15 minutes and the student's own trip are
+  not listed; a time the student already holds is not listed; an auto ride
+  is listed as an auto; the feed carries no name, email or handle; joining a
+  listed ride groups the student into it; the endpoint needs a session.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the

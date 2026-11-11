@@ -2613,5 +2613,65 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         self.assertEqual(credibility.faded(45, 0), 45)
 
 
+
+class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
+    def test_every_place_and_direction_soonest_first(self):
+        s = fresh(A, B, C, D)
+        post(s, A, slots=(LATER,), destination="airport")
+        post(s, B, slots=(SLOT,), destination="kudasan", direction="to_campus")
+        rides = s.browse(D)
+        self.assertEqual([(r["destination"], r["direction"], r["departure"])
+                          for r in rides],
+                         [("kudasan", "to_campus", SLOT),
+                          ("airport", "from_campus", LATER)])
+        self.assertEqual(rides[0]["going"], 1)
+        self.assertEqual(rides[0]["seats_free"], matching.MAX_SEATS - 1)
+        self.assertEqual(rides[0]["fare"]["riders"], 2)
+        self.assertEqual([r["destination"] for r in s.browse(D, "from_campus")],
+                         ["airport"])
+
+    def test_full_soon_own_and_held_times_are_left_out(self):
+        s = fresh(A, B, C, D, E, F)
+        for e in (A, B, C, D):
+            post(s, e, slots=(SLOT,))                  # a full cab
+        post(s, E, slots=(LATER,))                     # E's own trip
+        self.assertEqual(s.browse(F), [r for r in s.browse(F)
+                                       if r["departure"] == LATER])
+        self.assertEqual(s.browse(E), [])              # own trip, full cab
+        post(s, F, slots=(LATER,), destination="gift_city")
+        self.assertEqual(s.browse(F), [])              # F already holds LATER
+        at(s, LATER, 10)
+        self.assertEqual(s.browse(C), [])              # within 15 minutes
+
+    def test_an_auto_is_listed_as_an_auto_and_nobody_is_named(self):
+        s = fresh(A, B)
+        s.post_request(A, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        rides = s.browse(B)
+        self.assertEqual([(r["vehicle"], r["seats"]) for r in rides],
+                         [("auto", matching.VEHICLES["auto"]["seats"])])
+        text = repr(rides)
+        for leak in ("asha", "@", s._handle(A)):
+            self.assertNotIn(leak, text)
+
+    def test_joining_a_listed_ride_groups_you_into_it(self):
+        s = fresh(A, B)
+        a = post(s, A, slots=(SLOT, LATER))
+        ride = s.browse(B)[0]
+        b = s.join_time(B, ride["destination"], ride["direction"],
+                        ride["departure"], 0, 0, 1, ride["vehicle"])
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+
+    def test_over_http_needs_a_session(self):
+        s = fresh(A, B)
+        post(s, A)
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/browse")[0], 401)
+        code, text = app.call("GET", "/browse?direction=from_campus",
+                              session=app.sign_in(B))
+        self.assertEqual(code, 200)
+        self.assertEqual(len(json.loads(text)["rides"]), 1)
+        self.assertNotIn("asha", text)
+
+
 if __name__ == "__main__":
     unittest.main()

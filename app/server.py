@@ -178,6 +178,12 @@ def make_handler(store, verifier=None):
                         b.get("party", 1), b.get("vehicle", "cab"))
                     return 201, store.view(self._who(), rid)
 
+                if method == "GET" and parts == ["browse"]:
+                    # the front page's feed of rides to join (T24)
+                    from urllib.parse import parse_qs, urlparse
+                    way = parse_qs(urlparse(self.path).query).get("direction", [None])[0]
+                    return 200, {"rides": store.browse(self._who(), way)}
+
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
                     qs = parse_qs(urlparse(self.path).query)

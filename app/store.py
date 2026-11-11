@@ -525,6 +525,45 @@ class Store:
                     - sum(m.handbags for m in members) - handbags})
         return out
 
+    def browse(self, email, direction=None):
+        """Every ride this student could join right now, everywhere (T24).
+
+        The front page's feed: for each destination, direction and vehicle,
+        the open times from `open_slots`, for one person with no luggage, so
+        the same rules decide what is open. Like `open_slots`, only counts:
+        how many are going and the room left, never who (T9). Times the
+        student already holds on a live trip are left out, since joining
+        them would be refused (T5). Each ride carries the fare share one more
+        person would pay (T19). Soonest first.
+        """
+        self.regroup_due()
+        self._user(email)
+        if direction is not None and direction not in DIRECTIONS:
+            raise Error(f"unknown direction: {direction}")
+        busy = self._busy_times(email)
+        rides = []
+        for way in ([direction] if direction else DIRECTIONS):
+            for place in places.PLACES:
+                if place == places.CAMPUS:
+                    continue
+                for vehicle in matching.VEHICLES:
+                    for s in self.open_slots(email, place, way, 0, 0, 1, vehicle):
+                        if s["departure"] in busy:
+                            continue
+                        going = s["riders"]
+                        rides.append({
+                            "destination": place, "direction": way,
+                            "vehicle": vehicle, "departure": s["departure"],
+                            "going": going,
+                            "seats": matching.VEHICLES[vehicle]["seats"],
+                            "seats_free": s["seats_left"] + 1,
+                            "suitcases_free": s["suitcases_left"],
+                            "handbags_free": s["handbags_left"],
+                            # what you would pay joining alone: the last seat
+                            "fare": self.fare(place, going + 1, seat=going)})
+        rides.sort(key=lambda r: (r["departure"], r["destination"]))
+        return rides
+
     def join_time(self, email, destination, direction, departure,
                   handbags=0, suitcases=0, party=1, vehicle="cab"):
         """Join a time from `open_slots`, but only if it is still open.

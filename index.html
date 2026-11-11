@@ -342,6 +342,17 @@ dialog::backdrop{background:var(--scrim)}
   .chip,.seg button,.cap{transition:background .15s, color .15s}
 }
 @media (min-width:700px){ main{padding-top:20px} }
+/* laptops (#59): Find a ride and My trips side by side; phones unchanged */
+.wide-only{display:none}
+@media (min-width:1100px){
+  body.wide .nav-in, body.wide .tabs{max-width:1180px}
+  body.wide main{max-width:1180px;display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:40px;align-items:start}
+  body.wide #find{grid-column:1;grid-row:1}
+  body.wide #trips{grid-column:2;grid-row:1;padding-top:6px}
+  body.wide .actions{max-width:1180px;padding-right:calc(50% + 20px)}
+  body.wide .wide-only{display:inline-flex}
+}
 </style>
 </head>
 <body>
@@ -658,10 +669,15 @@ const placeName = (id) => (places.find(p => p.id === id) || {}).name || id;
 const dirName = (d) => d === 'to_campus' ? 'Back to campus' : 'Leaving campus';
 
 /* ---- tabs and screens ----------------------------------------------------- */
+// laptops (#59): from 1100px, Find a ride and My trips show side by side
+const WIDE = window.matchMedia ? matchMedia('(min-width:1100px)') : {matches: false};
+const sideBySide = (which) => WIDE.matches && which !== 'settings';
 function showTab(which){
   tab = which;
-  $('#find').hidden = which !== 'find';
-  $('#trips').hidden = which !== 'trips';
+  const both = sideBySide(which);
+  document.body.classList.toggle('wide', both);
+  $('#find').hidden = !(which === 'find' || both);
+  $('#trips').hidden = !(which === 'trips' || both);
   $('#settings').hidden = which !== 'settings';
   $('#tab-find').setAttribute('aria-selected', which === 'find');
   $('#tab-trips').setAttribute('aria-selected', which === 'trips');
@@ -675,7 +691,7 @@ function showTab(which){
 }
 
 function updateChrome(){
-  const finding = tab === 'find';
+  const finding = tab === 'find' || document.body.classList.contains('wide');
   $('#back').hidden = !((finding && step > 0) || (tab === 'trips' && openKey));
   $('#back').setAttribute('aria-label', finding ? (step === 1 ? 'Back to rides' : 'Back to the previous question') : 'Back to My trips');
   $('#actions').hidden = !finding;
@@ -1283,6 +1299,7 @@ function renderDetail(){
   if (!c) return;
   const x = c.x, when = x.departure || (x.slots && x.slots[0]);
   $('#trip-detail').innerHTML = `<header class="dhead">
+      <button type="button" class="plain wide-only" data-close-trip style="width:auto;padding:0">‹ My trips</button>
       <h1 class="large">${esc(placeName(x.destination))}</h1>
       <p class="sub">${esc(dirName(x.direction))}${when ? ' · ' + esc(fmt(when)) : ''}</p>${c.pill}
     </header>
@@ -1469,8 +1486,13 @@ $('#tab-trips').addEventListener('click', () => {
   if (tab === 'trips' && openKey) closeTrip(); else showTab('trips');   // like iOS
 });
 $('#back').addEventListener('click', () => {
-  if (tab === 'trips' && openKey) closeTrip(); else showStep(step - 1);
+  if (tab === 'trips' && openKey && !document.body.classList.contains('wide')) closeTrip();
+  else showStep(step - 1);
 });
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close-trip]')) closeTrip();
+});
+if (WIDE.addEventListener) WIDE.addEventListener('change', () => showTab(tab));
 $('#primary').addEventListener('click', () => {
   if (step === 0){ showStep(1); return; }
   if (step === 1 && !draft.destination){ say('Choose where you’re going', 'bad'); return; }

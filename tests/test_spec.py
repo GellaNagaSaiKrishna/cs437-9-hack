@@ -1196,6 +1196,31 @@ class T4_AGroupIsNeverOnePerson(unittest.TestCase):
         self.assertEqual(sorted(s.group_of(a)), sorted([a, c]))
 
 
+class T12_NeverActOnAnothersRequest(unittest.TestCase):
+    def test_store(self):
+        s = fresh(A, B, C)
+        a, c = post(s, A), post(s, C)
+        before = s.view(A, a)
+        for action in (s.view, s.accept, s.cancel):
+            with self.assertRaises(NotYours):
+                action(B, a)
+        self.assertEqual(s.view(A, a), before)
+
+    def test_http(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        rid = json.loads(app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0}, a)[1])["request"]
+        for method, path in (("GET", f"/requests/{rid}"),
+                             ("POST", f"/requests/{rid}/accept"),
+                             ("POST", f"/requests/{rid}/cancel")):
+            code, _ = app.call(method, path, {} if method == "POST" else None, b)
+            self.assertEqual(code, 403, path)
+        self.assertEqual(s.view(A, rid)["state"], "waiting")
+
+
 class Page_UsesTheScreenOnLaptops(unittest.TestCase):
     """#59 (Prof. Neeldhara): on a laptop the app was one phone-width column
     in the middle of the screen. From 1100px wide, Find a ride and My trips
@@ -1223,31 +1248,6 @@ class Page_UsesTheScreenOnLaptops(unittest.TestCase):
     def test_an_open_trip_can_be_closed_without_the_top_back_button(self):
         page = self.page()
         self.assertIn("data-close-trip", page)
-
-
-class T12_NeverActOnAnothersRequest(unittest.TestCase):
-    def test_store(self):
-        s = fresh(A, B, C)
-        a, c = post(s, A), post(s, C)
-        before = s.view(A, a)
-        for action in (s.view, s.accept, s.cancel):
-            with self.assertRaises(NotYours):
-                action(B, a)
-        self.assertEqual(s.view(A, a), before)
-
-    def test_http(self):
-        s = fresh()
-        app = live(self, s)
-        a, b = app.sign_in(A), app.sign_in(B)
-        rid = json.loads(app.call("POST", "/requests", {
-            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
-            "suitcases": 0}, a)[1])["request"]
-        for method, path in (("GET", f"/requests/{rid}"),
-                             ("POST", f"/requests/{rid}/accept"),
-                             ("POST", f"/requests/{rid}/cancel")):
-            code, _ = app.call(method, path, {} if method == "POST" else None, b)
-            self.assertEqual(code, 403, path)
-        self.assertEqual(s.view(A, rid)["state"], "waiting")
 
 
 class T13_NeverMoney(unittest.TestCase):
@@ -2657,6 +2657,7 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         self.assertEqual(credibility.faded(45, 0), 45)
 
 
+
 class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
     def test_every_place_and_direction_soonest_first(self):
         s = fresh(A, B, C, D)
@@ -2714,6 +2715,7 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(len(json.loads(text)["rides"]), 1)
         self.assertNotIn("asha", text)
+
 
 
 class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
@@ -2826,6 +2828,7 @@ class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
         sb = app.sign_in(B)
         self.assertEqual(json.loads(app.call("GET", "/blocks", session=sb)[1]),
                          {"blocked": []})
+
 
 
 class T1_TwoSignInsAtOnceBothSucceed(unittest.TestCase):

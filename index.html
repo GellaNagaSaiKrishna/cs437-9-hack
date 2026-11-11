@@ -888,9 +888,13 @@ function renderFeed(){
   if (!feed.loaded){ $('#feed').innerHTML = `<p class="feed-empty">Looking for rides…</p>`; return; }
   if (!shown.length){
     const filtered = feed.rides.length > 0;
-    $('#feed').innerHTML = `<div class="feed-empty"><b>${filtered ? 'No rides match' : 'No rides to join yet'}</b>
-      ${filtered ? (feed.day ? `Nothing yet on ${esc(dayName(new Date(feed.day + 'T12:00').getTime()/1000))}. Post one and others can join you.` : 'Try another day, vehicle or place.')
-        : 'Be the first: post a ride and others can join you.'}
+    const title = feed.to ? `No rides going to ${esc(placeName(feed.to))} yet`
+      : filtered ? 'No rides match' : 'No rides to join yet';
+    const sub = feed.to ? 'Nobody is going there or past it on the way. Post your times and others can join you.'
+      : filtered ? (feed.day ? `Nothing yet on ${esc(dayName(new Date(feed.day + 'T12:00').getTime()/1000))}. Post one and others can join you.` : 'Try another day, vehicle or place.')
+      : 'Be the first: post a ride and others can join you.';
+    $('#feed').innerHTML = `<div class="feed-empty"><b>${title}</b>
+      ${sub}
       <br><button type="button" class="cap solid" data-feed-post>Post a ride</button></div>${feedMore()}`;
   } else {
     const groups = {};

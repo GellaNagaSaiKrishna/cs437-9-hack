@@ -286,6 +286,11 @@ dialog::backdrop{background:var(--scrim)}
 .trip-top .t{font-size:20px;font-weight:700;display:block;overflow-wrap:anywhere}
 .trip-top .s{font-size:15px;color:var(--secondary)}
 .locked{color:var(--secondary);font-size:15px}
+/* settings: who you never ride with (T25) */
+.block-add{display:flex;gap:8px;align-items:center;padding:8px 8px 8px 16px}
+.block-add input{flex:1;min-width:0;border:0;background:none;font-size:17px;color:var(--label);
+                 padding:8px 0;outline:none}
+#block-list:empty{display:none}
 .sect{font-size:22px;font-weight:700;letter-spacing:-.01em;margin:22px 0 10px}
 .sect-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .dhead{margin-bottom:6px}
@@ -467,6 +472,30 @@ dialog::backdrop{background:var(--scrim)}
     </div>
   </section>
 
+  <!-- settings -->
+  <section id="settings" hidden>
+    <h1 class="large">Settings</h1>
+    <p class="hdr">Never ride with</p>
+    <form class="list block-add" id="block-form" autocomplete="off">
+      <label class="sr" for="block-email">IITGN email to block</label>
+      <input id="block-email" type="email" inputmode="email" placeholder="name@iitgn.ac.in" maxlength="120">
+      <button class="cap solid" type="submit">Block</button>
+    </form>
+    <ul class="list" id="block-list"></ul>
+    <p class="ftr">You will never share a cab with anyone on this list, whoever posts first, and their rides won’t show in your feed. They are not told. If you’re already in a cab with them, you’re moved to another one for free.</p>
+    <p class="hdr">Appearance</p>
+    <div class="seg" role="group" aria-label="Appearance">
+      <button type="button" data-theme-set="auto" aria-pressed="true">Automatic</button>
+      <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+      <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+    </div>
+    <p class="hdr">Account</p>
+    <ul class="list">
+      <li><button class="row" id="open-account"><span class="grow"><span class="t">Your account and credibility</span></span><svg class="icon chev" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></li>
+      <li><button class="row danger" id="settings-signout" style="justify-content:center">Sign out</button></li>
+    </ul>
+  </section>
+
   <!-- my trips -->
   <section id="trips" hidden>
     <h1 class="large" id="trips-h1">My trips</h1>
@@ -489,6 +518,10 @@ dialog::backdrop{background:var(--scrim)}
       <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17h14M6 17v2M18 17v2M4 13l1.6-4.8A2 2 0 0 1 7.5 7h9a2 2 0 0 1 1.9 1.2L20 13M4 13h16v4H4z"/></svg>
       My trips
       <span class="badge-n" id="trips-n" hidden></span>
+    </button>
+    <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="settings">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      Settings
     </button>
   </nav>
 </div>
@@ -629,10 +662,14 @@ function showTab(which){
   tab = which;
   $('#find').hidden = which !== 'find';
   $('#trips').hidden = which !== 'trips';
+  $('#settings').hidden = which !== 'settings';
   $('#tab-find').setAttribute('aria-selected', which === 'find');
   $('#tab-trips').setAttribute('aria-selected', which === 'trips');
-  $('#nav-title').textContent = which === 'find' ? 'Find a ride'
+  $('#tab-settings').setAttribute('aria-selected', which === 'settings');
+  $('#nav-title').textContent = which === 'find' ? 'Find a ride' : which === 'settings' ? 'Settings'
     : openKey && cards[openKey] ? placeName(cards[openKey].x.destination) : 'My trips';
+  if (which === 'settings') loadBlocks();
+  if (which === 'find' && step === 0) loadFeed();      // never a stale list (e.g. after a block)
   updateChrome();
   window.scrollTo(0, 0);
 }
@@ -1282,6 +1319,36 @@ async function act(id, what, done){
   catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
 }
 
+/* ---- settings: never ride with (T25) ---------------------------------------- */
+let blocked = [];
+async function loadBlocks(){
+  try { blocked = (await call('GET', '/blocks')).blocked; renderBlocks(); }
+  catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+function renderBlocks(){
+  $('#block-list').innerHTML = blocked.map(b => `<li><div class="row ico">
+      <span class="glyph">${svg('user')}</span>
+      <span class="grow"><span class="t">${esc(b)}</span></span>
+      <button type="button" class="cap" data-unblock="${esc(b)}">Unblock</button></div></li>`).join('');
+  $$('[data-unblock]').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try{
+      blocked = (await call('POST', '/blocks/remove', {email: btn.dataset.unblock})).blocked;
+      renderBlocks(); say('Unblocked', 'good');
+    }catch (e){ btn.disabled = false; if (e.message !== 'signed out') say(e.message, 'bad'); }
+  }));
+}
+async function addBlock(e){
+  e.preventDefault();
+  const input = $('#block-email'), email = input.value.trim();
+  if (!email) return;
+  try{
+    blocked = (await call('POST', '/blocks', {email})).blocked;
+    input.value = ''; renderBlocks(); say('Blocked. You’ll never share a cab.', 'good');
+    await refresh();            // a cab you shared with them may have changed
+  }catch (err){ if (err.message !== 'signed out') say(err.message, 'bad'); }
+}
+
 /* ---- account ---------------------------------------------------------------- */
 function band(n){ return n >= 90 ? 'Very reliable' : n >= 70 ? 'Reliable' : n >= 50 ? 'Fair' : 'Unreliable'; }
 /* The score explains itself (#54): the rule comes from the server, so it can
@@ -1330,11 +1397,12 @@ function showSignedIn(m){
   $('#sheet-word').textContent = band(Math.round(m.score));
   $('#sheet-score').textContent = Math.round(m.score);
   if (m.credibility) renderCredibility(m.credibility);
-  if ($('#find').hidden && $('#trips').hidden) showTab('find');
+  if ($('#find').hidden && $('#trips').hidden && $('#settings').hidden) showTab('find');
 }
 function signedOut(text){
   session = null; store.clear();
   $('#signin').hidden = false; $('#find').hidden = true; $('#trips').hidden = true;
+  $('#settings').hidden = true;
   $('#dock').hidden = true; $('#me-btn').hidden = true; $('#back').hidden = true;
   if ($('#sheet').open) $('#sheet').close();
   if (text) say(text);
@@ -1393,6 +1461,10 @@ async function refresh(){
 
 /* ---- wiring ---------------------------------------------------------------- */
 $('#tab-find').addEventListener('click', () => showTab('find'));
+$('#tab-settings').addEventListener('click', () => showTab('settings'));
+$('#block-form').addEventListener('submit', addBlock);
+$('#open-account').addEventListener('click', () => $('#sheet').showModal());
+$('#settings-signout').addEventListener('click', signOut);
 $('#tab-trips').addEventListener('click', () => {
   if (tab === 'trips' && openKey) closeTrip(); else showTab('trips');   // like iOS
 });

@@ -1512,8 +1512,6 @@ $$('[data-feed-veh]').forEach(b => b.addEventListener('click', () => {
   renderFeed();
 }));
 $('#feed-q').addEventListener('input', (e) => { feed.q = e.target.value; renderFeed(); });
-$('#place-q').addEventListener('input', (e) => { placeQ = e.target.value; renderPlaces(); });
-$('#place-note').addEventListener('input', (e) => { draft.place_note = e.target.value; });
 $('#feed-date').addEventListener('change', (e) => { if (e.target.value){ feed.day = e.target.value; renderFeed(); } });
 $('#ride').addEventListener('click', (e) => { if (e.target === $('#ride')) $('#ride').close(); });
 // the feed stays current while it is on screen
@@ -1548,6 +1546,10 @@ async function restore(){
     setTimeout(restore, 5000);
   }
 }
+
+// destination search and 'Not on the list?' (#56)
+$('#place-q').addEventListener('input', (e) => { placeQ = e.target.value; renderPlaces(); });
+$('#place-note').addEventListener('input', (e) => { draft.place_note = e.target.value; });
 
 (async function start(){
   try { config = await call('GET', '/config'); } catch (_) { config = {}; }

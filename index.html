@@ -1859,11 +1859,17 @@ async function connectLive(){
       es.close(); if (live === es) live = null; liveOn = false;
       if (session) setTimeout(connectLive, 3000);
     };
-  }catch (_){ live = null; liveOn = false; if (session) setTimeout(connectLive, 10000); }
+  }catch (e){
+    live = null; liveOn = false;
+    // live updates switched off on this server: stop asking, keep polling
+    if (/live updates are off/.test(e.message || '')){ live = 'off'; return; }
+    if (session) setTimeout(connectLive, 10000);
+  }
 }
 function stopLive(){
   if (live && live.close) live.close();
-  live = null; liveOn = false;
+  if (live !== 'off') live = null;
+  liveOn = false;
 }
 async function applyLive(){
   const want = liveWant; liveWant = {mine: false, feed: false};

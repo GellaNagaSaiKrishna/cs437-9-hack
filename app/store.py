@@ -167,6 +167,9 @@ class Store:
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
         # what Ola or Uber showed the rider for their trip, if they said (T30)
         self.db.add_column_if_missing("requests", "quote", real_type(self.db))
+        # how many messages one unread chat notification stands for (T29)
+        self.db.add_column_if_missing("notifications", "times",
+                                      "INTEGER NOT NULL DEFAULT 1")
         # one reminder of each kind per trip, however often it is checked
         self.db.add_index("notifications_once", "notifications",
                           ["email", "dedupe"], unique=True,
@@ -1662,6 +1665,19 @@ class Store:
                     "SELECT 1 AS x FROM notifications WHERE email=? AND dedupe=?",
                     (email, dedupe)):
                 return False
+            if kind == "message" and trip:
+                # many messages in one ride are one notification, not many
+                old = self.db.one(
+                    "SELECT id, times FROM notifications WHERE email=? AND "
+                    "kind='message' AND trip=? AND read=0", (email, trip))
+                if old:
+                    n = old["times"] + 1
+                    self.db.execute(
+                        "UPDATE notifications SET title=?, body=?, created=?, "
+                        "times=? WHERE id=?",
+                        (f"{n} new messages · {self._where(trip)} ride"[:120],
+                         body[:300], self.clock(), n, old["id"]))
+                    return True
             self.db.execute(
                 "INSERT INTO notifications(email, kind, title, body, trip, "
                 "request, created, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1749,6 +1765,7 @@ class Store:
             sql += " AND id < ?"
             args.append(before)
         rows = self.db.query(sql + " ORDER BY id DESC LIMIT ?", args + [limit + 1])
+        rows.sort(key=lambda r: -r["created"])
         more = len(rows) > limit
         rows = rows[:limit]
         unread = self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
@@ -1758,7 +1775,7 @@ class Store:
                      "category": self.NOTIFY_CATEGORY.get(r["kind"], "group"),
                      "title": r["title"], "body": r["body"], "trip": r["trip"],
                      "request": r["request"], "at": r["created"],
-                     "read": bool(r["read"])} for r in rows],
+                     "read": bool(r["read"]), "times": r["times"]} for r in rows],
                 "unread": unread,
                 "older": rows[-1]["id"] if more and rows else None}
 

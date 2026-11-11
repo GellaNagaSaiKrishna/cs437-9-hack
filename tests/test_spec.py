@@ -2699,7 +2699,8 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
                               session=app.sign_in(B))
         self.assertEqual(code, 200)
         self.assertEqual(len(json.loads(text)["rides"]), 1)
-        self.assertNotIn("asha", text)
+        import re                     # whole words: "rakshashakti" contains "asha"
+        self.assertIsNone(re.search(r"\basha\b|@iitgn|relay-", text))
 
 
 class T27_LongListsComeAPageAtATime(unittest.TestCase):
@@ -3450,7 +3451,8 @@ class T24_SeveralTimesAreOneRideInTheFeed(unittest.TestCase):
         post(s, D, slots=(LATER + 6 * HOUR,), destination="gift_city")
         rides = s.browse(E)
         self.assertEqual(sorted(len(r["times"]) for r in rides), [1, 2, 2])
-        self.assertNotIn("asha", repr(rides))
+        import re
+        self.assertIsNone(re.search(r"\basha\b|@iitgn", repr(rides)))
 
 
 
@@ -3828,6 +3830,41 @@ class Usability_MessagesSayWhatToDo(unittest.TestCase):
         page = PAGE.read_text(encoding="utf-8")
         self.assertIn("const SOONEST = 20 * 60 * 1000;", page)
         self.assertIn('min="${esc(min)}"', page)
+
+
+
+class T26_ARideShowsTheStopsItPasses(unittest.TestCase):
+    """An airport ride showed only "SVP International Airport", though it
+    drives past Dholakuva metro and Rakshashakti: someone going there never
+    knew they could join."""
+
+    def test_the_airport_ride_lists_the_stops_on_its_road(self):
+        s = fresh(A, B)
+        post(s, A, destination="airport")
+        ride = s.browse(B)[0]
+        self.assertEqual(ride["final"], "airport")
+        self.assertEqual(ride["passes"], ["dholakuva_metro", "rakshashakti"])
+
+    def test_coming_back_the_order_is_reversed_and_picked_stops_are_not_repeated(self):
+        s = fresh(A, B, C)
+        post(s, A, destination="sargasan", direction="to_campus")
+        s.join_time(B, "kudasan", "to_campus", SLOT)
+        ride = s.browse(C, "to_campus")[0]
+        self.assertEqual(ride["passes"], ["rakshashakti", "dholakuva_metro"])
+        self.assertNotIn("kudasan", ride["passes"])
+
+    def test_choosing_a_passed_stop_prices_the_ride_for_it(self):
+        s = fresh(A, B)
+        post(s, A, destination="airport")
+        whole = s.browse(B)[0]["fare"]["your_share"]
+        part = s.browse(B, "from_campus", to="rakshashakti")[0]
+        self.assertEqual(part["final"], "airport")
+        self.assertLess(part["fare"]["your_share"], whole)
+
+    def test_the_page_offers_where_you_get_off(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("Where do you get off?", page)
+        self.assertIn("Passes ", page)
 
 
 if __name__ == "__main__":

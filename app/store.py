@@ -878,6 +878,14 @@ class Store:
         except ValueError:
             raise Error("that is not a page of the feed")
 
+    def _passes(self, reqs, way):
+        """Stops on the ride's road from campus to its final stop that no
+        rider has picked, in the order the vehicle reaches them."""
+        taken = {r.destination for r in reqs}
+        final = places.farthest(list(taken))
+        road = [p for p in places.path_from_campus(final)[1:-1] if p not in taken]
+        return list(reversed(road)) if way == "to_campus" else road
+
     def _ride(self, way, vehicle, departure, stop, members):
         """One feed entry for joining `members` to `stop`: counts, the stops
         in order and your share, never who (T9, T24, T26)."""
@@ -894,6 +902,9 @@ class Store:
                 "final": places.farthest(
                     [m.destination for m in members] + [stop]),
                 "stops": self._stops(members + [me], way, stop),
+                # places on the road it drives that nobody has picked yet:
+                # a student can join to get off (or on) at any of them (T26)
+                "passes": self._passes(members + [me], way),
                 # what you would pay joining alone: the last seat
                 "fare": self.trip_fare(members, me, way)}
 

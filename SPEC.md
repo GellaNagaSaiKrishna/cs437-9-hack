@@ -413,6 +413,7 @@ order with their own marked, each leg with its people aboard and their part,
 their share, and their saving against riding alone to their stop. The front
 page and the open times list rides the student could join on the way, with
 the ride's stops and the student's share, and still never who (T9).
+A feed ride also lists the stops its road passes that nobody has picked (leaving campus for the airport it passes Dholakuva metro and Rakshashakti), so a student going part of the way sees it, and the join sheet lets them choose where to get off and shows that stop's price.
 - *Test:* on-path stops share in either order and diverging branches never
   do, in the matcher and in `Trip.refusal`; three riders to Rakshashakti,
   Kudasan and Sargasan ride in one cab whose final stop is Sargasan, and an

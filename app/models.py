@@ -17,7 +17,7 @@ loads them and saves the changes.
 from dataclasses import dataclass, field
 from typing import Optional
 
-from app import matching
+from app import matching, places
 
 LIVE = ("waiting", "grouped")
 
@@ -73,7 +73,10 @@ class Request:
 
 @dataclass
 class Trip:
-    """A cab: one destination, one direction, one departure, its riders."""
+    """A cab: one direction, one departure, its riders.
+
+    `destination` is the cab's final stop: the member's stop farthest from
+    campus. Every member's stop is on the way to it (T26)."""
     id: int
     destination: str
     direction: str
@@ -106,6 +109,13 @@ class Trip:
         return cap["seats"] - self.riders
 
     @property
+    def stops(self):
+        """Each member's stop once, in the order the cab reaches them going
+        out from campus: nearest first, the final stop last (T26)."""
+        return places.order_for_drop(
+            [m.destination for m in self.members] or [self.destination])
+
+    @property
     def everyone_accepted(self):
         return bool(self.members) and all(m.accepted for m in self.members)
 
@@ -115,13 +125,15 @@ class Trip:
     def refusal(self, request):
         """Why `request` cannot take a seat in this trip, or None if it can.
 
-        The one place that answers the question. Checks, in order: same
-        destination and direction (T4), this trip's time among the times the
+        The one place that answers the question. Checks, in order: the
+        request's stop on this trip's route, so nobody makes a detour (T4,
+        T26), the same direction and this trip's time among the times the
         request offered (T4), the student not already aboard (T5), and room
         for one more rider and their luggage (T6).
         """
-        if request.destination != self.destination:
-            return "goes somewhere else"
+        if not places.one_route([self.destination, request.destination]
+                                + [m.destination for m in self.members]):
+            return "goes somewhere off this ride's route"
         if request.direction != self.direction:
             return "goes the other way"
         if self.departure not in request.slots:

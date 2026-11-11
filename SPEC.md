@@ -54,11 +54,11 @@ one person's story. Still real user input rather than us guessing.
 | "Continue with Google", verified `@iitgn.ac.in` accounts only | Any other identity provider, open sign-up |
 | One end of every trip is IITGN — leaving campus or returning to it | Trips between two off-campus places |
 | A fixed list of known destinations | Free-form addresses |
-| Grouping only with the **same** destination, direction and slot | Shared routes with several drop points |
+| Grouping riders whose stops lie on **one route** from campus, same direction and slot, dropped in order (T26) | Detours: stops on diverging branches never share |
 | One or more departure slots per request | Free-form time windows |
 | Luggage declared as suitcases and handbags | Oversized or special cargo |
 | Credibility score that decides who rides together | Bans, suspensions, appeals |
-| No money at all — no fares, no payment | Fare estimates, payment, splitting |
+| Fare estimates and each rider's share, split leg by leg (T19, T26) | Payment of any kind (T13) |
 
 ---
 
@@ -128,14 +128,19 @@ count, is refused.
   2 handbags` → stored with those counts.
 
 ### T4 — A student may pick a time; never a person
-Requests are grouped only when they share the same destination, the same
-direction, and at least one common slot. A student may see which departure
-times to their destination already have someone going and still have room
+*Amended: it used to say requests are grouped only with the **same**
+destination. Riders going somewhere on the way to someone else's stop can
+now share that cab and get off (or on) in between, with no detour (T26), so
+"same destination" became "on one route".* Requests are grouped only when
+their stops lie on one route from campus (one is on the way to the other),
+in the same direction, with at least one common slot. A student may see
+which departure times to their stop already have someone going that way and
+still have room
 for their luggage, and choose one of those times; they never see who is going,
 never see another student's request, and never pick their co-passengers. The
 system still decides who sits in which cab.
-- *Test:* two compatible requests → grouped together. Different destination,
-  opposite direction, or no common slot → never grouped. There is no endpoint
+- *Test:* two compatible requests → grouped together. A destination on a
+  diverging branch, opposite direction, or no common slot → never grouped. There is no endpoint
   that lists other students' requests. The open-times list carries counts only
   — no name, handle or address — omits the student's own requests, omits full
   cabs, times within 15 minutes and times their luggage would not fit; posting
@@ -176,19 +181,24 @@ a group is fixed.
   The same arrival 10 minutes before the slot → the group is unchanged.
 
 ### T9 — Never: identities hidden until the last 15 minutes
-No group member can see another member's name or contact until **both** are
-true: every member has accepted the group, and the slot starts within
-`REVEAL_BEFORE` (15 minutes). Before that, the group view shows only the
-destination, slot, number of riders and total luggage. A student may add their
-gender in Settings (woman, man, non-binary, or prefer not to say); it is
-optional, and a co-rider sees it only together with the name, under the same
-rule. No phone number is collected: the group reaches each other through the
-relay chat (T10, T16).
-- *Test:* everyone accepts 1 hour before → no names or contacts in the view.
-  15 minutes before, with one member not yet accepted → still hidden.
-  15 minutes before, all accepted → revealed. A gender given in Settings is
-  absent before the reveal, shown with the name after it, and left out when
-  not given; only the offered choices are accepted.
+No group member can see another member's name or contact until the slot
+starts within `REVEAL_BEFORE` (15 minutes). Before that, the group view shows
+only the destination, slot, number of riders and total luggage. *Amended:
+there used to be a second condition, that every member had tapped Accept.
+Posting or joining a time already says "I am going then", the co-riders can
+change without asking anyone, and one rider who forgot to tap left the whole
+cab without names at the moment they needed them, so the Accept step is gone:
+a seat counts as accepted from the moment it is taken. Changing your mind is
+cancelling (T11).* A student may add their gender in Settings (woman, man,
+non-binary, or prefer not to say); it is optional, and a co-rider sees it only
+together with the name, under the same rule. No phone number is collected:
+the group reaches each other through the relay chat (T10, T16).
+- *Test:* everyone in the cab 1 hour before → no names or contacts in the
+  view. 15 minutes before, with nobody having tapped anything → revealed to
+  everyone in the cab. A rider seated by the final regroup is revealed too. A
+  gender given in Settings is absent before the reveal, shown with the name
+  after it, and left out when not given; only the offered choices are
+  accepted.
 
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle
@@ -256,15 +266,25 @@ read or post, and a rider still waiting has no thread.
 ### T17 — Not turning up costs credibility, and riding earns it back
 After the cab has left, each member may confirm they took the ride, and may
 report a co-rider, by relay handle, as not having turned up. Two hours after
-departure the ride is settled once. A member loses 20 points only if they both
-never confirmed and were reported by at least one other member; a member who
-confirmed and was reported by nobody gains 10 back. A ride is never settled
+departure the ride is settled once. *Amended after the credibility simulation
+(`docs/credibility-simulation.md`):* a member loses 20 points when they did
+not check in by GPS (T18) and enough co-riders reported them - two different
+reporters, or the one other rider in a cab of two. Tapping "I took this ride"
+no longer cancels reports: it cost nothing, so a no-show who always tapped it
+never lost points. Each reporter's reports count at most 3 times in 30 days. A
+member who confirmed or checked in, and was not penalised, gains 5 (was 10:
+with 10 nearly everyone sat at 100). Until a departed ride settles, My trips
+reminds a member who has not confirmed or checked in. A ride is never settled
 twice, and nothing can be confirmed or reported before the cab leaves.
 - *Test:* confirming or reporting before departure is refused; reporting
   yourself or a handle outside your cab is refused; settling before the two
   hours is refused; after it, a member who neither confirmed nor was reported
-  is unchanged, one who was reported but never confirmed drops 20, one who
-  confirmed and was not reported gains 10, and settling again changes nothing.
+  is unchanged; in a cab of two, one report against a member who did not check
+  in costs 20 even if they tapped confirm; in a cab of three, one report is not
+  enough and two are; a checked-in member is never penalised; a member who
+  confirmed and was not penalised gains 5; a reporter's fourth report in 30
+  days does not count; settling again changes nothing; the page reminds an
+  unconfirmed rider.
 
 ### T18 — A rider checks in by GPS at the pickup point
 From 10 minutes before departure until 10 minutes after, a grouped rider can
@@ -284,11 +304,14 @@ points for one, even if a report came first.
 Every stop has map coordinates. The road distance from campus comes from a
 maps service (OSRM); until it answers, or if it cannot be reached, a
 straight-line distance × 1.3 stands in, and the estimate says which it is. A
-cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. It is split
-among the riders so the shares add up to the fare exactly and differ by at
-most one rupee. A grouped rider sees the fare, their share and what they save
-against riding alone; a waiting rider sees the solo fare and the share in a
-full cab.
+cab's fare is `FARE_BASE` + `FARE_PER_KM` × km, in whole rupees. *Amended:
+it used to split every fare equally. Now that riders can be dropped on the
+way (T26), the fare is split leg by leg: see T26.* The shares add up to the
+fare exactly, and riders with the same stop differ by at most one rupee;
+when everyone goes to one stop this is the old equal split. A grouped rider
+sees the fare, their share and what they save against riding alone to their
+own stop; a waiting rider sees the solo fare and the share in a full cab.
+*Amended: each vehicle has its own rate card. A cab is ₹60 + ₹16.5 per km (a city taxi benchmark); an auto is the Gujarat meter fare, ₹25 for the first 1.2 km then ₹20 per km (as reported in June 2026). The rates live in `fares.RATES` and can be overridden by environment variables.*
 - *Test:* the split of 403 among 4 is 101, 101, 101, 100; shares always add up
   to the fare; a trip of two shows half the fare each and the saving; with no
   maps answer the source is `estimate`, and after a maps answer it is `maps`
@@ -296,8 +319,10 @@ full cab.
 
 ### T20 — One final regroup at the freeze, then fixed
 Until `REVEAL_BEFORE` (15 minutes) before a departure, groups are provisional
-(T7, T8). At that moment the system regroups everyone leaving for the same
-place in the same direction at that time, once: every rider in a cab at that
+(T7, T8). At that moment the system regroups everyone leaving in the same
+direction at that time, once (*amended: it used to regroup each place on its
+own; riders to stops on one route can now share (T26), so every stop at that
+time regroups together and no cab ever gets stops on diverging branches*): every rider in a cab at that
 time and every waiting rider who offered it. First it seats as many riders as
 it can, so nobody is left out because of their score while there is room;
 then, among those riders, similar scores ride together. A rider who would be
@@ -367,11 +392,58 @@ joining a time (T4), so a ride is listed only if it is more than 15 minutes
 away and has room, and the student's own trips and times they already hold
 are left out (T5). Like T4 it shows counts, never who is going (T9). Joining
 from the feed asks for luggage and party size and then joins that time.
+*Amended: a student waiting alone who offered several times is one ride in the feed, listing those times, not one ride per time; whoever joins picks the time. A cab already grouped has one time.*
 - *Test:* rides to two places in both directions are listed soonest first;
   a full cab, a cab leaving within 15 minutes and the student's own trip are
   not listed; a time the student already holds is not listed; an auto ride
   is listed as an auto; the feed carries no name, email or handle; joining a
   listed ride groups the student into it; the endpoint needs a session.
+
+### T26 — Riders going the same way share, dropped in order, paying per leg
+Every trip has campus at one end, and the known places form a route tree
+rooted at campus (`app/places.py`: each stop's parent is the stop before it).
+Two requests can share a vehicle only if one's stop is on the other's path
+from campus: zero detour, so stops on diverging branches (Kudasan and the
+airport part at Rakshashakti) never share. A group's stops all lie on one
+path, and the cab's final stop is the farthest of them; it moves out when a
+farther rider joins and back when that rider leaves. Leaving campus the cab
+drives campus → nearest stop → … → final stop, dropping riders in that order;
+coming back it picks up the farthest rider first and ends at campus, and
+each rider checks in at their own stop (T18). Placing, joining, refilling
+and the final regroup at the freeze (T20, which now regroups every stop at
+one time and direction together) all use the one seating rule
+(`Trip.refusal` with `matching.fits`), so no group ever breaks this.
+
+The fare is split **per leg**: each leg costs `FARE_PER_KM` × its road km,
+and the flag-down `FARE_BASE` belongs to the campus leg, which everyone
+rides. Each person aboard a leg pays an equal part of it, so a rider dropped
+early pays nothing for the legs after their stop. The exact parts are scaled
+to the whole-rupee fare and rounded by largest remainder, earlier seats first
+on a tie, so the shares add up to the fare exactly. The leg from campus uses
+the campus road distance (the one a rider alone pays for); a stop-to-stop leg
+uses the maps service's road distance between those two stops, cached like
+campus distances, or a straight-line × 1.3 estimate until it answers. It is
+not worked out as the difference of two campus distances, because the
+shortest road to the farther stop need not pass the nearer one and the
+difference can come out short or negative. Each rider sees the stops in
+order with their own marked, each leg with its people aboard and their part,
+their share, and their saving against riding alone to their stop. The front
+page and the open times list rides the student could join on the way, with
+the ride's stops and the student's share, and still never who (T9).
+A feed ride also lists the stops its road passes that nobody has picked (leaving campus for the airport it passes Dholakuva metro and Rakshashakti), so a student going part of the way sees it, and the join sheet lets them choose where to get off and shows that stop's price.
+- *Test:* on-path stops share in either order and diverging branches never
+  do, in the matcher and in `Trip.refusal`; three riders to Rakshashakti,
+  Kudasan and Sargasan ride in one cab whose final stop is Sargasan, and an
+  airport rider does not join; the stops come in drop order leaving campus
+  and in pick-up order coming back; the final stop moves out when a farther
+  rider joins and back when they cancel; per-leg shares add up to the fare,
+  an earlier stop pays less, a longer last leg costs the earlier riders
+  nothing, and one stop is the equal split; each rider's saving is against
+  their own solo fare; legs use cached road distances; the regroup at the
+  freeze never puts diverging stops in one cab; the feed lists a ride that
+  passes or can be extended to the student's stop but not one on another
+  branch, and joining it seats them; no name, address or handle appears;
+  coming back each rider checks in at their own stop.
 
 ### T25 — Never: a student shares a cab with someone they blocked
 In Settings a student can block an IITGN email address (one that has not
@@ -393,13 +465,110 @@ told nothing.
   a non-IITGN address and nonsense are refused; the list shows only your
   own blocks; the endpoints need a session.
 
+### T27 — Long lists come a page at a time
+With thousands of riders, the lists
+that keep growing are sent in pages: the front-page feed (T24, 50 rides
+unless `limit` asks for fewer or more, at most 200), past trips in My trips
+(20, at most 100), a cab's chat (the latest 50, at most 200) and the list of
+one's own requests (20, at most 100). Each page carries a cursor for the
+next one (`next`, `past_next`, `older`), passed back as `after`,
+`past_before` or `before`; the last page's cursor is empty. A cursor names
+the last item shown, not a position, so a ride filling up or going between
+two pages never makes the feed skip or repeat one, and following the cursors
+gives exactly the whole list in its usual order. The page shows "Show more
+rides" (and loads more as you scroll to it), "Show older trips" and "Load
+older messages". A page size that is not a whole number of at least one,
+or a cursor the server did not make, is refused.
+- *Test:* the feed's pages add up to the whole feed for any page size,
+  including rides weeks apart; the default page and the cap; a ride on the
+  first page going away does not shift the second page; past trips come
+  newest first a page at a time; a chat shows its latest messages and loads
+  older ones; the same over HTTP, with bad sizes and cursors refused; the page
+  has the three buttons.
+
+### T28 — Nothing a client sends is unbounded
+A request body larger than `MAX_BODY` (64 KB) is refused with 413 without
+being read, and a `Content-Length` that is not a number with 400; nothing
+the app takes comes near that size (a Google token is about 2 KB). A
+connection that sends nothing, or never finishes its request, is dropped
+after `REQUEST_TIMEOUT` (30 seconds), since each one holds a server thread.
+A trip offers at most `MAX_SLOTS` (12) times.
+- *Test:* a body claiming a gigabyte gets 413 and stores nothing; a
+  nonsense length gets 400; a body just under the limit is read and
+  answered; a half-sent request is hung up on after the timeout; 13 times
+  are refused and 12 are accepted.
+
+### T29 — A student is told what happens to their rides
+A notification centre (the bell) lists, newest first and in pages: being
+grouped; someone joining or leaving your ride; your group changing (moved,
+back to waiting, final regroup); new group messages; a co-rider checking in;
+reminders (leaving in about an hour, names are in at 15 minutes, check-in
+open at 10, and after the ride two reminders to confirm or check in before it
+settles); a request whose times all passed with nobody; and the ride settling,
+with the score change. Each time-based reminder is sent once, only inside its
+own window, so a quiet spell never floods anyone with stale ones. Like the
+rest of the app, a notification never names a co-rider or shows an address
+(T9, T10): it says "a rider", and a message shows the sender's relay handle.
+A student can switch each kind (group changes, messages, check-ins,
+reminders, score) on or off and mark notifications read. While the app is
+open, new ones can also pop up as phone notifications if the student allows
+it.
+- *Test:* joining notifies the joiner and the riders already there; a
+  message notifies the others but not the sender, by handle; a check-in
+  notifies co-riders; a cancel tells those left; each reminder is sent once
+  in its window and not after it; settling reports the score change; a
+  switched-off kind is not sent; marking read lowers the unread count;
+  nothing names anyone or shows an email; the endpoints need a session.
+
+### T30 — Riders can enter what Ola or Uber shows, and fares follow real prices
+When posting, joining, or later on the trip's Fare tab, a rider may enter the
+price Ola or Uber shows for their trip; it is optional. A quote must be whole
+rupees and not wildly off the rate card (between 0.3x and 4x), which would be
+a typo. Prices then follow, in this order:
+1. **A quote in this ride:** a quote from a rider going to the ride's last
+   stop is the whole vehicle's price (it drives there anyway), measured
+   against the route the cab actually drives, so the fare is that quote;
+   everyone pays their stretch of it (T26). Without one, the rate card is
+   scaled by the median of the ride's quotes, each compared with the rate
+   card for that rider's own trip (short trips cost more per km on Ola/Uber,
+   which is why they only guide). A waiting request uses its own quote.
+   Shares and per-leg parts (T26) scale with it and still add up exactly.
+2. **Recent quotes from everyone:** with at least three quotes for that
+   vehicle in the last 30 days, every other estimate (the feed, waiting
+   requests, the place list) is scaled by their median, so the app learns
+   real prices.
+3. **Otherwise** the rate card (T19).
+The scale is kept between 0.5x and 2.5x. Each fare says where its price came
+from. The app still never takes payment (T13).
+- *Test:* a rider's quote sets their ride's fare and the shares add up; with
+  no quote the rate card is used; three recent quotes adjust other riders'
+  estimates and two do not; one odd quote among several moves the median
+  little; a blank quote is fine, while a non-number, a fraction, or a price
+  far off the rate card is refused; a quote can be added later.
+
+### T31 — Changes reach the page as they happen
+While the app is open it keeps one live connection (`GET /events`, opened
+with a one-time ticket from `POST /events/ticket`, so the session never
+appears in a URL). The moment something changes for a student - a message,
+someone joining or leaving, a fare or price change, a check-in, a regroup, a
+settlement, a notification - or the feed changes, the server tells the page,
+which reloads just that; nobody has to refresh. A change is announced only
+after it is committed, so the page never re-reads old data. The connection
+sends a heartbeat every 15 seconds and is renewed every 30 minutes; if it
+drops, the page reconnects and still polls slowly meanwhile. A ticket works
+once, for a minute, and only for its own student.
+- *Test:* a co-rider's message wakes the waiting connection with "mine"; a
+  new ride elsewhere wakes it with "feed"; nothing wakes it before the write
+  commits; over HTTP a ticket needs a session, works once, and the stream
+  sends a change event when a co-rider writes.
+
 ## Future scope (not in this version)
 
 - **Rapido integration** — book the cab for a formed group directly from the
   app once the reveal happens.
 - **Blinkit integration** — the same "group nearby people, split the
   delivery" idea applied to orders.
-- Multi-stop routes with shared distance, booking as a fixed group of friends, preference filters, a
+- Detours off one route, booking as a fixed group of friends, preference filters, a
   natural-language assistant for flexible timing, scooter rental.
 
 ---

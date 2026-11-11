@@ -23,10 +23,15 @@ signed up for. The app shows an estimated fare but never takes money.
 | You cancel **more than 2 hours** before departure | no change |
 | You cancel **between 2 hours and 15 minutes** before departure | **−10** |
 | You try to cancel **less than 15 minutes** before departure | not allowed in the app |
-| You **took the ride** (checked in at the pickup by GPS, or pressed *I took this ride*) and nobody reported you | **+10** |
-| You **checked in at the pickup** by GPS | **+10**, and nobody can report you |
-| You **did not confirm**, and **someone in your cab reported** you as not turning up | **−20** |
+| You **took the ride** (pressed *I took this ride*, or checked in at the pickup by GPS) and were not penalised | **+5** |
+| You **checked in at the pickup** by GPS | **+5**, and nobody can report you |
+| You **did not check in**, and **co-riders reported** you as not turning up: the one other rider in a cab of two, or **two different riders** in a cab of three or four | **−20** |
 | Anything else (for example you forgot to confirm, but nobody reported you) | no change |
+
+A tap on *I took this ride* does **not** protect you from reports: it costs
+nothing to tap, so someone who never came could tap it every time. Only a
+GPS check-in does. Each student's reports count at most **3 times in 30
+days**, so one person cannot drag down everyone they ride with.
 
 The score never goes below 0 or above 100.
 
@@ -47,10 +52,14 @@ rules in the code.
    **Didn't turn up**.
 2. **Two hours after departure**, the ride is settled **once**, using the
    table above.
-3. Both conditions are needed for the −20: you didn't confirm **and** someone
-   else reported you. So one person cannot cost you points on their word
-   alone, and simply forgetting to press the button does not cost you
-   anything.
+3. Both conditions are needed for the −20: you didn't check in **and** enough
+   co-riders reported you. In a cab of three or four, one person cannot cost
+   you points on their word alone. Simply forgetting to press the button
+   does not cost you anything unless you are also reported, and until the
+   ride settles My trips reminds you to confirm or check in.
+
+These rules were set after simulating a whole term of rides with honest,
+forgetful, flaky and dishonest students: see `docs/credibility-simulation.md`.
 
 ### Why the score matters
 
@@ -97,8 +106,9 @@ there. If your trip is still *waiting*, there is no chat yet. (T16)
 - The handle is random. It is not made from your email, so nobody can work
   out who you are from it.
 - This means you can agree on a meeting point **before** names are revealed.
-  Names appear only when everyone in the group has pressed **Accept this
-  group** and departure is 15 minutes away (T9).
+  Names appear to everyone in the cab 15 minutes before departure (T9).
+  There is no Accept button: posting or joining a time already means you
+  are going; if your plans change, cancel.
 - The same handle is what appears next to a co-rider for **Didn't turn up**.
 
 ### Rules

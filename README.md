@@ -52,9 +52,9 @@ is no email or developer sign-in. To use it locally, add
 `http://localhost:8000` to the OAuth client's *Authorized JavaScript origins*
 in Google Cloud. To try a match: sign in as one IITGN account, post a trip with
 one or more times, sign out, sign in as a second IITGN account and post the
-same destination and direction with a shared time. Both trips show **In a group**; each student presses
-**Accept this group**, and names and masked contacts appear 15 minutes before
-departure. Requests are kept in `rides.db` in the folder you ran from; delete
+same destination and direction with a shared time. Both trips show as grouped,
+and names and masked contacts appear 15 minutes before departure (there is no
+Accept step: joining is accepting). Requests are kept in `rides.db` in the folder you ran from; delete
 it to start fresh.
 
 Seventeen statements (T1-T17), a test class for each, all passing. The tests
@@ -84,6 +84,7 @@ Nothing secret is in the repo. The Azure web app `cabsharing` (resource group
 | `FARE_BASE`, `FARE_PER_KM` | the fare estimate (T19), in rupees; defaults 50 and 15 |
 | `ROUTING_URL` / `ROUTING` | an OSRM server for road distances (default the public one); `ROUTING=off` uses straight-line estimates only |
 | `CANONICAL_HOST` | `www.cabshare-iitgn.live`; requests for the bare domain are redirected there |
+| `DB_POOL` | Postgres only: connections in all, one for writes and the rest for reads; default 4, `1` = one shared connection (see [`docs/scale-review.md`](docs/scale-review.md)) |
 
 GitHub signs in to Azure with OIDC, so the repo stores only three IDs as
 secrets — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — and
@@ -140,5 +141,5 @@ needs DNS records (one-time setup):
 | **Final regroup** | 15 minutes before departure, everyone leaving for the same place at that time is regrouped once: as many seated as possible, similar scores together, then fixed — see `SPEC.md` T20. |
 | **GPS check-in** | From 10 minutes before to 10 minutes after departure, riders check in within a radius of the pickup point; that proves they turned up — see `SPEC.md` T18. |
 | **Fare estimate** | Road distance from OSRM, base + per-km fare, split among the riders with your saving shown; the app never takes payment — see `SPEC.md` T13, T19. |
-| **Coordination Hub** | Names and masked contacts appear only when everyone in the group has accepted and departure is 15 minutes away — see `SPEC.md` T9, T10. |
+| **Coordination Hub** | Names and masked contacts appear to everyone in the cab 15 minutes before departure; joining counts as accepting — see `SPEC.md` T9, T10. |
 | **Verification** | "Continue with Google" for verified `@iitgn.ac.in` accounts only — see `SPEC.md` T1, T14. |

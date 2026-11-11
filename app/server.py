@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import pathlib
+import time
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,7 @@ if __package__ in (None, ""):         # `python app/server.py` from the repo roo
 
 from app import matching, places       # noqa: E402
 from app.auth import AuthError         # noqa: E402
-from app.store import Error, NotYours, Store   # noqa: E402
+from app.store import Error, NotYours, Store, page_size   # noqa: E402
 
 # Google Identity Services is loaded from accounts.google.com and renders its
 # button and prompt in an iframe, so the policy must allow that origin for
@@ -72,17 +73,39 @@ SECURITY_HEADERS = (
 )
 
 
+MAX_BODY = 64 * 1024     # bytes; a sign-in token is about 2 KB (T28)
+REQUEST_TIMEOUT = 30     # seconds a connection may sit idle or half-sent (T28)
+
+
 def make_handler(store, verifier=None):
     class Handler(BaseHTTPRequestHandler):
+        # every connection holds a thread: one that sends nothing, or a
+        # request a byte at a time, is dropped rather than kept for ever
+        timeout = REQUEST_TIMEOUT
+
         def log_message(self, *a):      # keep the test output quiet
             pass
 
         # --- plumbing ------------------------------------------------
         def _drain(self):
             """Read the whole request body up front. Leaving it unread (say,
-            on a 404) makes some systems reset the connection."""
-            length = int(self.headers.get("Content-Length") or 0)
+            on a 404) makes some systems reset the connection.
+
+            A body larger than MAX_BODY is refused unread (T28): nothing the
+            app takes comes near it, and reading whatever length a client
+            claims would let one request fill the server's memory. Returns
+            an error to send instead of routing, or None."""
+            self._raw = b""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                return 400, {"error": "bad request: Content-Length"}
+            if length > MAX_BODY:
+                self.close_connection = True       # the body stays unread
+                return 413, {"error": f"a request body is at most {MAX_BODY} bytes"}
             self._raw = self.rfile.read(length) if length > 0 else b""
+            return None
 
         def _body(self):
             if not self._raw:
@@ -128,6 +151,11 @@ def make_handler(store, verifier=None):
                 self.wfile.write(body)
             return None
 
+        def _query(self):
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            return lambda k, d=None: qs.get(k, [d])[0]
+
         def _token(self):
             header = self.headers.get("Authorization", "")
             return header[7:] if header.startswith("Bearer ") else ""
@@ -143,6 +171,7 @@ def make_handler(store, verifier=None):
             # app may be started without main(), so the first request starts
             # the road-distance lookup instead. Once; never in tests.
             if os.environ.get("WEBSITE_HOSTNAME"):
+                store.clean_start_once()           # the go-live wipe, once
                 store.start_route_lookup()
             parts = [p for p in self.path.split("?")[0].split("/") if p]
             try:
@@ -162,7 +191,8 @@ def make_handler(store, verifier=None):
                     return 200, {"places": [
                         {"id": p, "name": n,
                          "km_from_campus": places.km_from_campus(p),
-                         "fare": store.fare(p, 1)}
+                         "fare": store.fare(p, 1),
+                         "auto_fare": store.fare(p, 1, vehicle="auto")}
                         for p, n in places.PLACES.items() if p != places.CAMPUS],
                         # where the distances came from (T19)
                         "routing": store.routing_status()}
@@ -180,14 +210,18 @@ def make_handler(store, verifier=None):
                         b.get("direction", "from_campus"), b.get("departure"),
                         b.get("handbags", 0), b.get("suitcases", 0),
                         b.get("party", 1), b.get("vehicle", "cab"),
-                        b.get("place_note"))
+                        quote=b.get("quote"), place_note=b.get("place_note"))
                     return 201, store.view(self._who(), rid)
 
                 if method == "GET" and parts == ["browse"]:
-                    # the front page's feed of rides to join (T24)
-                    from urllib.parse import parse_qs, urlparse
-                    way = parse_qs(urlparse(self.path).query).get("direction", [None])[0]
-                    return 200, {"rides": store.browse(self._who(), way)}
+                    # the front page's feed of rides to join (T24), a page
+                    # at a time: `limit`, and `after` = the last page's
+                    # `next` (T27)
+                    # `to` = your stop (T26)
+                    get = self._query()
+                    return 200, store.browse_page(
+                        self._who(), get("direction"), get("to"),
+                        get("limit"), get("after"))
 
                 if parts and parts[0] == "blocks" and len(parts) <= 2:
                     # people this student never shares a cab with (T25)
@@ -200,6 +234,31 @@ def make_handler(store, verifier=None):
                     if method == "POST" and parts == ["blocks", "remove"]:
                         store.unblock(who, self._body().get("email"))
                         return 200, {"blocked": store.blocked(who)}
+
+                if method == "POST" and parts == ["events", "ticket"]:
+                    return 200, {"ticket": store.live_ticket(self._who())}
+                if method == "GET" and parts == ["events"]:
+                    return self._live()
+
+                if parts and parts[0] == "notifications":
+                    # what happened, reminders, and which kinds to send (T29)
+                    who = self._who()
+                    if method == "GET" and parts == ["notifications"]:
+                        from urllib.parse import parse_qs, urlparse
+                        qs = parse_qs(urlparse(self.path).query)
+                        return 200, store.notifications(
+                            who, qs.get("limit", [None])[0],
+                            qs.get("before", [None])[0])
+                    if method == "POST" and parts == ["notifications", "read"]:
+                        b = self._body()
+                        return 200, {"unread": store.read_notifications(
+                            who, b.get("ids"), b.get("all") is True)}
+                    if parts == ["notifications", "settings"]:
+                        if method == "GET":
+                            return 200, {"settings": store.notify_prefs(who)}
+                        if method == "POST":
+                            return 200, {"settings": store.set_notify_prefs(
+                                who, self._body())}
 
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
@@ -229,13 +288,26 @@ def make_handler(store, verifier=None):
                     return 200, store.profile(self._who())
 
                 if method == "GET" and parts == ["trips"]:
-                    # trips, waiting requests and past rides as objects
-                    return 200, store.my_trips(self._who())
+                    # trips, waiting requests and past rides as objects; the
+                    # past a page at a time: `past_limit`, `past_before` =
+                    # the last page's `past_next` (T27)
+                    get = self._query()
+                    return 200, store.my_trips(
+                        self._who(), get("past_limit") or store.PAST_PAGE,
+                        get("past_before"))
 
                 if parts == ["requests"]:
                     who = self._who()
                     if method == "GET":        # only ever your own (T4)
-                        return 200, {"requests": store.my_requests(who)}
+                        # newest first, a page at a time: `limit`, and
+                        # `before` = the last page's `next` (T27)
+                        get = self._query()
+                        size = page_size(get("limit"), store.PAST_PAGE,
+                                         store.PAST_PAGE_MAX)
+                        page = store.my_requests(who, size + 1, get("before"))
+                        return 200, {"requests": page[:size],
+                                     "next": (page[size - 1]["request"]
+                                              if len(page) > size else None)}
                     if method == "POST":
                         b = self._body()       # any "name" sent is ignored (T14)
                         rid = store.post_request(
@@ -243,7 +315,7 @@ def make_handler(store, verifier=None):
                             b.get("direction", "from_campus"), b.get("slots"),
                             b.get("handbags"), b.get("suitcases"),
                             b.get("party", 1), b.get("vehicle", "cab"),
-                            b.get("place_note"))
+                            quote=b.get("quote"), place_note=b.get("place_note"))
                         return 201, store.view(who, rid)
 
                 if len(parts) in (2, 3) and parts[0] == "requests" \
@@ -259,15 +331,23 @@ def make_handler(store, verifier=None):
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
                         return 200, store.view(who, rid)
+                    if method == "POST" and tail == "quote":
+                        # what Ola or Uber shows for this trip (T30)
+                        store.set_quote(who, rid, self._body().get("quote"))
+                        return 200, store.view(who, rid)
                     if method == "POST" and tail == "seen":
                         store.dismiss_notice(who, rid)
                         return 200, store.view(who, rid)
                     if tail == "messages":
+                        # the latest page; `before` = a page's `older` (T27)
+                        get = self._query()
                         if method == "GET":
-                            return 200, {"messages": store.messages(who, rid)}
+                            return 200, store.messages_page(
+                                who, rid, get("limit") or store.CHAT_PAGE,
+                                get("before"))
                         if method == "POST":
                             store.send_message(who, rid, self._body().get("body"))
-                            return 201, {"messages": store.messages(who, rid)}
+                            return 201, store.messages_page(who, rid)
                     if method == "POST" and tail == "rode":
                         store.confirm_ride(who, rid)
                         return 200, store.view(who, rid)
@@ -339,8 +419,45 @@ def make_handler(store, verifier=None):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        # --- live updates (T31): Server-Sent Events -----------------------
+        LIVE_BEAT = 15            # seconds between heartbeats
+        LIVE_MAX = 30 * 60        # a connection lasts this long, then the
+                                  # page reconnects with a new ticket
+
+        def _live(self):
+            from urllib.parse import parse_qs, urlparse
+            ticket = parse_qs(urlparse(self.path).query).get("ticket", [""])[0]
+            email = store.use_ticket(ticket)          # AuthError -> 401
+            self.send_response(200)
+            self._secure()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            seen = store.changes(email)
+            started = time.monotonic()
+            try:
+                self.wfile.write(b"retry: 3000\nevent: hello\ndata: {}\n\n")
+                self.wfile.flush()
+                while time.monotonic() - started < self.LIVE_MAX:
+                    now = store.wait_change(email, seen, self.LIVE_BEAT)
+                    if now == seen:
+                        self.wfile.write(b": beat\n\n")
+                    else:
+                        data = json.dumps({"mine": now[0] != seen[0],
+                                           "feed": now[1] != seen[1]})
+                        self.wfile.write(f"event: change\ndata: {data}\n\n".encode())
+                        seen = now
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass                                   # the page went away
+            self.close_connection = True
+            return None
+
         def do_GET(self):
-            self._drain()
+            refused = self._drain()
+            if refused:
+                return self._send(*refused)
             if self._redirected():
                 return
             out = self._route("GET")
@@ -348,7 +465,9 @@ def make_handler(store, verifier=None):
                 self._send(*out)
 
         def do_POST(self):
-            self._drain()
+            refused = self._drain()
+            if refused:
+                return self._send(*refused)
             if self._redirected():
                 return
             self._send(*self._route("POST"))
@@ -372,6 +491,7 @@ def main():  # pragma: no cover - entrypoint
     store = Store(os.environ.get("DATABASE_URL") or "sqlite://rides.db")
     httpd = serve(store, port, host)
     # road distances from the maps service, without delaying start-up (T19)
+    store.clean_start_once()               # the go-live wipe, once
     store.start_route_lookup()
     print(f"listening on http://{host}:{port} ({store.db.engine})", flush=True)
     httpd.serve_forever()

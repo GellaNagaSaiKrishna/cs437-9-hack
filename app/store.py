@@ -10,6 +10,7 @@ module un-masked - see `new_handle` and SPEC T10.
 import math
 import re
 import secrets
+import sys
 import threading
 import time
 
@@ -20,6 +21,7 @@ REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
+MAX_SLOTS = 12                    # times one request may offer (T28)
 DIRECTIONS = ("from_campus", "to_campus")
 BLOCKABLE = re.compile(r"[a-z0-9._%+-]+@iitgn\.ac\.in")
 
@@ -35,6 +37,17 @@ def whole_number(value, what):
     if not math.isfinite(number) or number != int(number):
         raise Error(f"{what} must be a whole number")
     return int(number)
+
+
+def page_size(value, default, most):
+    """How many items one page holds (T27): `default` when not asked, never
+    more than `most`, and at least one."""
+    if value is None or value == "":
+        return default
+    n = whole_number(value, "the page size")
+    if n < 1:
+        raise Error("a page holds at least one item")
+    return min(n, most)
 
 
 def trip_shape(party, vehicle):
@@ -96,7 +109,8 @@ def luggage_counts(handbags, suitcases, vehicle="cab"):
         if number < 0:
             raise Error("luggage counts cannot be negative")
         if number > limit:
-            raise Error(f"one {vehicle} carries at most {limit} {what}")
+            noun = what[:-1] if limit == 1 and what.endswith("s") else what
+            raise Error(f"one {vehicle} carries at most {limit} {noun}")
         out.append(number)
     return tuple(out)
 
@@ -150,6 +164,15 @@ class Store:
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
+        self.db.add_column_if_missing("reports", "created", real_type(self.db))
+        # what Ola or Uber showed the rider for their trip, if they said (T30)
+        self.db.add_column_if_missing("requests", "quote", real_type(self.db))
+        # one reminder of each kind per trip, however often it is checked
+        self.db.add_index("notifications_once", "notifications",
+                          ["email", "dedupe"], unique=True,
+                          where="dedupe IS NOT NULL")
+        self.db.add_index("notifications_by_email", "notifications",
+                          ["email", "id"])
         # T5 in the database itself: one seat per student per cab, whatever
         # the code above does (Trip.refusal is the rule; this is the backstop)
         self.db.add_index("one_seat_per_student", "requests",
@@ -162,6 +185,19 @@ class Store:
                           ["destination", "direction", "state"])
         self.db.add_index("slots_by_time", "request_slots", ["departure"])
         self.db.add_index("messages_by_cab", "messages", ["cab_id"])
+        # at scale (docs/scale-review.md): what the feed, settling, the
+        # score history, chat pages, blocks and session clean-up look up
+        self.db.add_index("cabs_by_time", "cabs", ["departure"])
+        self.db.add_index("cabs_by_way", "cabs", ["direction", "departure"])
+        self.db.add_index("cabs_unsettled", "cabs", ["settled", "departure"])
+        self.db.add_index("requests_by_state", "requests",
+                          ["state", "direction", "id"])
+        self.db.add_index("messages_by_cab_time", "messages",
+                          ["cab_id", "created", "id"])
+        self.db.add_index("score_log_by_email", "score_log",
+                          ["email", "created"])
+        self.db.add_index("sessions_by_expiry", "sessions", ["expires"])
+        self.db.add_index("blocks_by_blocked", "blocks", ["blocked"])
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -246,14 +282,21 @@ class Store:
 
         Only this student's own events, each with a reason, the change and
         the destination - never anyone else's name, handle or address."""
+        score = self.score(email)         # fades first, which may add a row
+        # counted by the database and only the shown rows read, since the
+        # log only grows (docs/scale-review.md)
+        totals = {r["reason"]: (r["n"], r["total"]) for r in self.db.query(
+            "SELECT reason, COUNT(*) AS n, SUM(change) AS total FROM score_log "
+            "WHERE email=? GROUP BY reason", (email,))}
         rows = self.db.query(
             "SELECT reason, change, destination, created FROM score_log "
-            "WHERE email=? ORDER BY created DESC, id DESC", (email,))
-        count = lambda reason: sum(r["reason"] == reason for r in rows)
+            "WHERE email=? ORDER BY created DESC, id DESC LIMIT ?",
+            (email, self.HISTORY_SHOWN))
+        count = lambda reason: totals.get(reason, (0, 0))[0]   # noqa: E731
         return {
-            "score": self.score(email),
+            "score": score,
             "rides": count("rode"),
-            "faded": sum(r["change"] for r in rows if r["reason"] == "fading"),
+            "faded": totals.get("fading", (0, 0))[1] or 0,
             "late_cancels": count("late_cancel"),
             "no_shows": count("no_show"),
             "rule": {"start": credibility.START, "min": credibility.LOW,
@@ -324,7 +367,7 @@ class Store:
     # --- posting -----------------------------------------------------
     def post_request(self, email, destination, direction, slots,
                      handbags=None, suitcases=None, party=1, vehicle="cab",
-                     place_note=None):
+                     quote=None, place_note=None):
         """A trip with one or more departure slots (T2), its luggage (T3), its
         vehicle and how many people travel on it (T22)."""
         self._user(email)
@@ -344,6 +387,8 @@ class Store:
             raise Error("each slot must be a time")
         if not slots:
             raise Error("offer at least one departure slot")
+        if len(slots) > MAX_SLOTS:          # every slot is a row (T28)
+            raise Error(f"offer at most {MAX_SLOTS} times on one trip")
         # NaN and infinity must be refused before the future-check, because
         # every comparison against NaN is False - so `s <= now` would let it
         # through, and the database then rejects it as NULL, which surfaces as
@@ -355,11 +400,15 @@ class Store:
             raise Error("every slot must be in the future")
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
+        quote = self._check_quote(quote, destination, vehicle)
         with self.lock:
             self._refuse_busy_times(email, slots)
             rid = self._insert_and_place(email, destination, direction,
                                          slots, handbags, suitcases,
                                          party, vehicle)
+            if quote is not None:
+                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
+                                (quote, rid))
             self._set_note(rid, note)
             return rid
 
@@ -373,15 +422,17 @@ class Store:
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
         time once grouped, every offered time while waiting."""
-        busy = set()
-        for r in self.db.query(
-                "SELECT id, state, cab_id FROM requests WHERE email=? "
-                "AND state IN ('waiting','grouped')", (email,)):
-            if r["state"] == "grouped":
-                busy.add(self._cab(r["cab_id"])["departure"])
-            else:
-                busy.update(self._offered(r["id"]))
-        return busy
+        # two queries, however many trips the student has had; only times
+        # still ahead, since only those are ever compared against
+        now = self.clock()
+        return {r["departure"] for r in self.db.query(
+            "SELECT c.departure FROM requests q JOIN cabs c ON c.id=q.cab_id "
+            "WHERE q.email=? AND q.state='grouped' AND c.departure>?",
+            (email, now))} | {
+            r["departure"] for r in self.db.query(
+                "SELECT s.departure FROM requests q JOIN request_slots s "
+                "ON s.request_id=q.id WHERE q.email=? AND q.state='waiting' "
+                "AND s.departure>?", (email, now))}
 
     def _refuse_busy_times(self, email, slots):
         """T5: one student is never in two groups at once. Two of their trips
@@ -408,6 +459,7 @@ class Store:
                 (rid, s))
         self._place(rid)
         self.db.commit()
+        self._touch([email], feed=True)        # a new ride in the feed (T31)
         return rid
 
     # --- reading the database as matcher objects ---------------------
@@ -433,19 +485,74 @@ class Store:
 
     def _as_req(self, row):
         """A requests row as a `models.Request`."""
+        return self._as_reqs([row])[0]
+
+    CHUNK = 500                 # values per IN list; SQLite caps parameters
+
+    def _in(self, sql, values, params=()):
+        """Rows of `sql` for each of `values`, where `sql` has one `{}` for
+        an IN list, read in chunks."""
+        values = list(values)
+        out = []
+        for i in range(0, len(values), self.CHUNK):
+            part = values[i:i + self.CHUNK]
+            out.extend(self.db.query(
+                sql.format(",".join("?" * len(part))),
+                tuple(params) + tuple(part)))
+        return out
+
+    def _avoids(self, emails):
+        """`_avoid` for many students at once: email -> everyone each must
+        never share a cab with (T25), both ways."""
+        out = {e: set() for e in emails}
+        for r in self._in("SELECT blocker, blocked FROM blocks "
+                          "WHERE blocker IN ({})", out):
+            out[r["blocker"]].add(r["blocked"])
+        for r in self._in("SELECT blocker, blocked FROM blocks "
+                          "WHERE blocked IN ({})", out):
+            out[r["blocked"]].add(r["blocker"])
+        return out
+
+    def _as_reqs(self, rows, scored=True):
+        """Many requests rows as `models.Request`s, in a fixed number of
+        queries rather than several per row (docs/scale-review.md).
+
+        `scored=False` takes each owner's stored score without letting it
+        fade first (T21): for reads that never look at the score, like the
+        open times, so browsing writes nothing."""
+        rows = list(rows)
+        if not rows:
+            return []
         # once grouped, only the group's slot counts; the others are released (T5)
-        slots = ([self._cab(row["cab_id"])["departure"]]
-                 if row["state"] == "grouped" else self._offered(row["id"]))
-        return models.Request(
+        departs = {r["id"]: r["departure"] for r in self._in(
+            "SELECT id, departure FROM cabs WHERE id IN ({})",
+            {r["cab_id"] for r in rows if r["state"] == "grouped"})}
+        offered = {}
+        for r in self._in(
+                "SELECT request_id, departure FROM request_slots "
+                "WHERE request_id IN ({}) ORDER BY request_id, departure",
+                [r["id"] for r in rows if r["state"] != "grouped"]):
+            offered.setdefault(r["request_id"], []).append(r["departure"])
+        emails = {r["email"] for r in rows}
+        scores = {r["email"]: r["score"] for r in self._in(
+            "SELECT email, score FROM users WHERE email IN ({})", emails)}
+        if scored:
+            for e, sc in scores.items():
+                if sc < credibility.START:     # only these can fade (T21)
+                    scores[e] = self.score(e)
+        avoid = self._avoids(emails)
+        return [models.Request(
             id=row["id"], email=row["email"], destination=row["destination"],
-            direction=row["direction"], slots=tuple(slots),
+            direction=row["direction"],
+            slots=tuple([departs[row["cab_id"]]] if row["state"] == "grouped"
+                        else offered.get(row["id"], [])),
             handbags=row["handbags"], suitcases=row["suitcases"],
             state=row["state"], trip_id=row["cab_id"],
             accepted=bool(row["accepted"]), rode=bool(row["rode"]),
             notice=row["notice"], created=row["created"],
-            avoid=frozenset(self._avoid(row["email"])),
-            score=self.score(row["email"]),
-            party=row["party"], vehicle=row["vehicle"])
+            avoid=frozenset(avoid[row["email"]]),
+            score=scores[row["email"]],
+            party=row["party"], vehicle=row["vehicle"]) for row in rows]
 
     # --- loading the domain objects -----------------------------------
     def student(self, email):
@@ -469,8 +576,8 @@ class Store:
                            members=self._members(trip_id))
 
     def requests_of(self, email):
-        return [self._as_req(r) for r in self.db.query(
-            "SELECT * FROM requests WHERE email=? ORDER BY id DESC", (email,))]
+        return self._as_reqs(self.db.query(
+            "SELECT * FROM requests WHERE email=? ORDER BY id DESC", (email,)))
 
     def _member_rows(self, cab_id):
         """(request id, email) for each member. `Req` carries no email, so the
@@ -482,28 +589,105 @@ class Store:
     def _member_emails(self, cab_id):
         return [e for _, e in self._member_rows(cab_id)]
 
-    def _members(self, cab_id):
-        return [self._as_req(r) for r in self.db.query(
+    def _members(self, cab_id, scored=True):
+        return self._as_reqs(self.db.query(
             "SELECT * FROM requests WHERE cab_id=? AND state='grouped' "
-            "ORDER BY id", (cab_id,))]
+            "ORDER BY id", (cab_id,)), scored)
 
-    def _waiting(self, destination, direction):
-        return [self._as_req(r) for r in self.db.query(
-            "SELECT * FROM requests WHERE state='waiting' AND destination=? "
-            "AND direction=? ORDER BY id", (destination, direction))]
+    def _waiting(self, destination, direction, at=None, scored=True,
+                 between=None):
+        """Waiting requests in `direction`; to one place, or with `None` to
+        any, since riders to stops on one route can share (T26).
+
+        Only those that can still be matched: offering `at`, or without it
+        any time still ahead (inside [lo, hi) with `between`). A request
+        whose every time has passed can never be grouped again, and over a
+        term there are thousands of them (docs/scale-review.md)."""
+        where, params = ["state='waiting'", "direction=?"], [direction]
+        if destination is not None:
+            where.append("destination=?")
+            params.append(destination)
+        if at is not None:
+            where.append("id IN (SELECT request_id FROM request_slots "
+                         "WHERE departure=?)")
+            params.append(at)
+        else:
+            when, more = self._ahead("departure", between)
+            where.append("id IN (SELECT request_id FROM request_slots "
+                         f"WHERE {when})")
+            params += more
+        return self._as_reqs(self.db.query(
+            "SELECT * FROM requests WHERE " + " AND ".join(where)
+            + " ORDER BY id", params), scored)
+
+    def _ahead(self, column, between=None):
+        """SQL for "`column` is still ahead", and inside [lo, hi) when
+        `between` is given; with its parameters."""
+        sql, params = f"{column}>?", [self.clock()]
+        if between is not None:
+            sql += f" AND {column}>=? AND {column}<?"
+            params += list(between)
+        return sql, params
 
     def _fixed(self, departure):
         """From REVEAL_BEFORE onwards a group never changes (T8)."""
         return departure - self.clock() <= REVEAL_BEFORE
 
     # --- grouping (callers hold the lock) -----------------------------
-    def _seat(self, rid, cab_id):
+    def _seat(self, rid, cab_id, announce=True):
+        # posting or joining a time already says "I am going then", so a
+        # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
-                        "accepted=0 WHERE id=?", (cab_id, rid))
+                        "accepted=1 WHERE id=?", (cab_id, rid))
+        self._touch_cab(cab_id, feed=True)
+        # T29: you have a ride; the others hear someone joined (never who)
+        cab = self._cab(cab_id)
+        where, at = self._where(cab_id), self._when(cab["departure"])
+        mine = self._row(rid)["email"]
+        self._notify(mine, "grouped", f"You’re in a ride to {where}",
+                     f"Leaving at {at}. Say hello in the group chat.",
+                     cab_id, rid, f"grouped:{rid}:{cab_id}")
+        for other_rid, email in self._member_rows(cab_id) if announce else ():
+            if email != mine:
+                self._notify(email, "joined", f"Someone joined your {at} ride",
+                             f"{self._member_count(cab_id)} going to {where} now.",
+                             cab_id, other_rid, f"joined:{cab_id}:{rid}")
+
+    def _member_count(self, cab_id):
+        return sum(1 for _ in self._member_rows(cab_id))
 
     def _unseat(self, rid):
+        """Back to waiting, offering again only the times the student has not
+        since taken on another trip (T5). Once seated, a request's other
+        times were released and the student may have posted another trip at
+        one of them; offering it again would hold one time twice. The time
+        it was seated at is always kept."""
+        row = self._row(rid)
+        self._touch_cab(row["cab_id"], feed=True)
+        self._touch([row["email"]])
+        seated = self._cab(row["cab_id"])["departure"] if row["cab_id"] else None
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
                         "accepted=0 WHERE id=?", (rid,))
+        taken = set()
+        for r in self.db.query(
+                "SELECT id, state, cab_id FROM requests WHERE email=? AND id<>? "
+                "AND state IN ('waiting','grouped')", (row["email"], rid)):
+            taken.update([self._cab(r["cab_id"])["departure"]]
+                         if r["state"] == "grouped" else self._offered(r["id"]))
+        for d in self._offered(rid):
+            if d in taken and d != seated:
+                self.db.execute("DELETE FROM request_slots WHERE request_id=? "
+                                "AND departure=?", (rid, d))
+
+    def _reroute(self, cab_id):
+        """A cab goes as far as its farthest rider: keep its destination the
+        members' final stop as riders join and leave (T26)."""
+        stops = [r["destination"] for r in self.db.query(
+            "SELECT destination FROM requests WHERE cab_id=? AND "
+            "state='grouped'", (cab_id,))]
+        if stops:
+            self.db.execute("UPDATE cabs SET destination=? WHERE id=?",
+                            (places.farthest(stops), cab_id))
 
     def _tell(self, rid, why):
         """Leave a notice on a rider whose group changed under them.
@@ -511,9 +695,18 @@ class Store:
         `why` is what happened; if they were placed again straight away the
         notice says their group moved instead, since that is what they need
         to know. Shown on their trip until they dismiss it."""
-        if self._row(rid)["state"] == "grouped":
+        row = self._row(rid)
+        if row["state"] == "grouped":
             why = "moved"
         self.db.execute("UPDATE requests SET notice=? WHERE id=?", (why, rid))
+        text = {"moved": ("Your ride changed", "Check your new group and time."),
+                "partner_left": ("You’re back to waiting",
+                                 "Your co-rider cancelled. We’ll group you again."),
+                "displaced": ("You’re back to waiting",
+                              "We’ll group you again at one of your times.")}
+        title, body = text.get(why, ("Your ride changed", "Open it to see what changed."))
+        self._notify(row["email"], "changed", title, body,
+                     row["cab_id"], rid, f"changed:{rid}:{why}:{row['cab_id']}")
 
     def dismiss_notice(self, email, rid):
         with self.lock:
@@ -521,18 +714,97 @@ class Store:
             self.db.execute("UPDATE requests SET notice=NULL WHERE id=?", (rid,))
             self.db.commit()
 
+    def _joinable(self, email, direction, handbags, suitcases, party,
+                  vehicle, destination=None, loaded=None):
+        """Rides in `direction` this student could join right now (T4, T24,
+        T26): each cab with room and each student waiting alone, more than 15
+        minutes away, not this student's own, where this request fits beside
+        them - people, luggage, vehicle and route (`matching.fits`).
+
+        Returns (departure, members, stop) for each, cabs first; `stop` is
+        `destination`, or with none the ride's own final stop. `loaded` is
+        what `_candidates` read, so the feed reads it once, not per vehicle;
+        its cabs and waiting riders are already in departure and id order."""
+        now = self.clock()
+        avoid = self._avoid(email)
+        cabs, waiting = loaded or self._candidates(direction)
+        rides = []
+        for d, members in cabs:
+            if d > now + REVEAL_BEFORE and members \
+                    and not any(m.email == email for m in members):
+                rides.append((d, members))
+        for r in waiting:
+            if r.email != email:
+                rides.extend((d, [r]) for d in r.slots
+                             if not self._fixed(d) and d > now)
+        out = []
+        for d, members in rides:
+            stop = destination or places.farthest(
+                [m.destination for m in members])
+            me = matching.Req(0, stop, direction, (), handbags, suitcases,
+                              party=party, vehicle=vehicle, email=email,
+                              avoid=avoid)        # never with a block (T25)
+            if matching.fits(members + [me]):
+                out.append((d, members, stop))
+        return out
+
+    def _candidates(self, direction, between=None):
+        """Every cab still ahead in `direction`, with its members, and every
+        rider waiting that way with a time still ahead, in a fixed number of
+        queries: forty `open_slots` calls used to read every cab and waiting
+        request each (docs/scale-review.md).
+
+        With `between` = (lo, hi): the riders with a time in [lo, hi), and,
+        at every time those riders offer, the cabs and the other riders
+        too. Which ride a time belongs to depends only on who is going at
+        that time, so each listed ride comes out exactly as with everything
+        loaded (T27)."""
+        now = self.clock()
+        waiting = self._waiting(None, direction, scored=False,
+                                between=between)
+        where, params = self._ahead("departure", between)
+        cabs = {c["id"]: c for c in self.db.query(
+            f"SELECT id, departure FROM cabs WHERE {where} AND direction=?",
+            params + [direction])}
+        if between is not None:
+            times = sorted({d for r in waiting for d in r.slots if d > now})
+            for c in self._in("SELECT id, departure FROM cabs WHERE "
+                              "direction=? AND departure IN ({})", times,
+                              (direction,)):
+                cabs[c["id"]] = c
+            have = {r.id for r in waiting}
+            more = {r["id"]: r for r in self._in(
+                "SELECT * FROM requests WHERE state='waiting' AND "
+                "direction=? AND id IN (SELECT request_id FROM request_slots "
+                "WHERE departure IN ({}))", times, (direction,))
+                if r["id"] not in have}
+            waiting = sorted(waiting + self._as_reqs(more.values(),
+                                                     scored=False),
+                             key=lambda r: r.id)
+        cabs = sorted(cabs.values(), key=lambda c: (c["departure"], c["id"]))
+        members = {}
+        # the score plays no part in who may join, so it is not faded here
+        for m in self._as_reqs(self._in(
+                "SELECT * FROM requests WHERE state='grouped' AND cab_id "
+                "IN ({}) ORDER BY id", [c["id"] for c in cabs]), scored=False):
+            members.setdefault(m.trip_id, []).append(m)
+        return ([(c["departure"], members.get(c["id"], [])) for c in cabs],
+                waiting)
+
     def open_slots(self, email, destination, direction,
                    handbags=0, suitcases=0, party=1, vehicle="cab"):
         """Departure times this student could join right now (T4).
 
-        A time is open when someone else is already going there at that time -
-        either a cab with room, or a student still waiting for company - it is
-        more than 15 minutes away, and this student's luggage would still fit.
+        A time is open when someone else is already going that way at that
+        time, to a stop on one route with this student's (T26) - either a cab
+        with room, or a student still waiting for company - it is more than
+        15 minutes away, and this student's luggage would still fit.
 
-        Only counts are returned. Never a name, handle or address, so browsing
-        tells nobody who they would ride with (T9). Joining is just posting a
-        request with that one time; the usual placing rules then seat them, so
-        credibility ordering still applies (T7, T8).
+        Only counts are returned, and the ride's stops: never a name, handle
+        or address, so browsing tells nobody who they would ride with (T9).
+        Joining is just posting a request with that one time; the usual
+        placing rules then seat them, so credibility ordering still applies
+        (T7, T8).
         """
         self.regroup_due()
         self._user(email)
@@ -542,34 +814,20 @@ class Store:
             raise Error(f"unknown direction: {direction}")
         party, vehicle = trip_shape(party, vehicle)
         handbags, suitcases = luggage_counts(handbags, suitcases, vehicle)
-        me = matching.Req(0, destination, direction, (), handbags, suitcases,
-                          party=party, vehicle=vehicle, email=email,
-                          avoid=self._avoid(email))
         cap = matching.VEHICLES[vehicle]
-        found = {}
-        # cabs with a seat left
-        for c in self.db.query(
-                "SELECT id, departure FROM cabs WHERE destination=? "
-                "AND direction=?", (destination, direction)):
-            d = c["departure"]
-            if self._fixed(d) or d <= self.clock():
-                continue
-            members = self._members(c["id"])
-            if any(self._row(m.id)["email"] == email for m in members):
-                continue
-            if members and matching.fits(members + [me]):
+        found, cabs = {}, set()
+        for d, members, _ in self._joinable(email, direction, handbags,
+                                            suitcases, party, vehicle,
+                                            destination):
+            if len(members) > 1 or members[0].is_grouped:     # a cab
+                cabs.add(d)
                 found[d] = max(found.get(d, []), members, key=len)
-        # students waiting alone who offered this time
-        for r in self._waiting(destination, direction):
-            if self._row(r.id)["email"] == email:
-                continue
-            for d in r.slots:
-                if self._fixed(d) or d <= self.clock() or d in found:
-                    continue
-                if matching.fits([r, me]):
-                    found[d] = [r]
+            elif d not in cabs and d not in found:      # someone waiting alone
+                found[d] = members
         out = []
         for d, members in sorted(found.items()):
+            me = matching.Req(0, destination, direction, (), handbags,
+                              suitcases, party=party, vehicle=vehicle)
             out.append({
                 "departure": d,
                 "riders": matching.people(members),      # people, not requests
@@ -578,51 +836,173 @@ class Store:
                 "suitcases_left": cap["suitcases"]
                     - sum(m.suitcases for m in members) - suitcases,
                 "handbags_left": cap["handbags"]
-                    - sum(m.handbags for m in members) - handbags})
+                    - sum(m.handbags for m in members) - handbags,
+                # where the ride stops once you are in it, and your share
+                "stops": self._stops(members + [me], direction, destination),
+                "fare": self.trip_fare(members, me, direction)})
         return out
 
-    def browse(self, email, direction=None):
+    def browse(self, email, direction=None, to=None):
         """Every ride this student could join right now, everywhere (T24).
 
-        The front page's feed: for each destination, direction and vehicle,
-        the open times from `open_slots`, for one person with no luggage, so
-        the same rules decide what is open. Like `open_slots`, only counts:
-        how many are going and the room left, never who (T9). Times the
-        student already holds on a live trip are left out, since joining
-        them would be refused (T5). Each ride carries the fare share one more
-        person would pay (T19). Soonest first.
+        The front page's feed: each ride once, for each direction and
+        vehicle, found by the same rules as `open_slots`, for one person
+        with no luggage, soonest first. With `to`, only the rides that can
+        take this student to that place: going there, passing it on the way,
+        or going on from where the ride ends now (T26). `destination` is
+        where the student would get off (or, coming back, get on): the
+        ride's final stop, or `to`. Each ride carries its stops in order,
+        its final stop and the share one more person would pay (T19). Like
+        `open_slots`, only counts: how many are going and the room left,
+        never who (T9). Times the student already holds on a live trip are
+        left out, since joining them would be refused (T5).
         """
+        self._feed_checks(email, direction, to)
+        return self._feed(email, direction, to)
+
+    def _feed_checks(self, email, direction, to):
         self.regroup_due()
         self._user(email)
         if direction is not None and direction not in DIRECTIONS:
             raise Error(f"unknown direction: {direction}")
+        if to is not None and (to not in places.PLACES
+                               or to == places.CAMPUS):
+            raise Error(f"unknown destination: {to}")
+
+    def _feed(self, email, direction, to, between=None):
+        """`browse`'s rides; with `between` = (lo, hi), those leaving in
+        [lo, hi)."""
         busy = self._busy_times(email)
         rides = []
         for way in ([direction] if direction else DIRECTIONS):
-            for place in places.PLACES:
-                if place == places.CAMPUS:
-                    continue
-                for vehicle in matching.VEHICLES:
-                    for s in self.open_slots(email, place, way, 0, 0, 1, vehicle):
-                        if s["departure"] in busy:
-                            continue
-                        going = s["riders"]
-                        rides.append({
-                            "destination": place, "direction": way,
-                            "vehicle": vehicle, "departure": s["departure"],
-                            "going": going,
-                            "seats": matching.VEHICLES[vehicle]["seats"],
-                            "seats_free": s["seats_left"] + 1,
-                            "suitcases_free": s["suitcases_left"],
-                            "handbags_free": s["handbags_left"],
-                            # what you would pay joining alone: the last seat
-                            "fare": self.fare(place, going + 1, seat=going)})
-        rides.sort(key=lambda r: (r["departure"], r["destination"]))
+            loaded = self._candidates(way, between)
+            for vehicle in matching.VEHICLES:
+                found = {}
+                for d, members, stop in self._joinable(email, way, 0, 0, 1,
+                                                       vehicle, to, loaded):
+                    final = places.farthest(
+                        [m.destination for m in members] + [stop])
+                    if d not in busy and (d, final) not in found:
+                        found[(d, final)] = (members, stop)   # cabs first
+                # one student waiting alone with several times is one ride
+                # offering those times, not several rides (T24); a cab has
+                # one time
+                flexible = {}
+                for (d, final), (members, stop) in sorted(found.items()):
+                    waiting = len(members) == 1 and members[0].is_waiting
+                    key = ((members[0].id, stop) if waiting
+                           else ("cab", d, final))
+                    if key in flexible:
+                        flexible[key][1].append(d)
+                    else:
+                        flexible[key] = ((members, stop), [d])
+                for (members, stop), times in flexible.values():
+                    if between and not between[0] <= times[0] < between[1]:
+                        continue          # another window's ride (T27)
+                    ride = self._ride(way, vehicle, times[0], stop, members)
+                    ride["times"] = times
+                    rides.append(ride)
+        rides.sort(key=self._ride_key)
         return rides
+
+    FEED_PAGE = 50              # rides per page of the feed (T27)
+    FEED_PAGE_MAX = 200
+    FEED_WINDOW = 6 * 60 * 60   # seconds of departures a page first looks at
+
+    @staticmethod
+    def _ride_key(r):
+        """Soonest first, then by place; direction, vehicle and final stop
+        in the order the feed always listed them, so each ride has one place
+        in the feed and a page can say where it stopped (T27)."""
+        return (r["departure"], r["destination"],
+                DIRECTIONS.index(r["direction"]),
+                list(matching.VEHICLES).index(r["vehicle"]), r["final"])
+
+    def browse_page(self, email, direction=None, to=None, limit=None,
+                    after=None):
+        """One page of `browse` (T27): at most `limit` rides (FEED_PAGE
+        unless asked, never more than FEED_PAGE_MAX) after the cursor
+        `after`, and `next`, the cursor for the following page, or None
+        when this is the last.
+
+        The cursor names the last ride shown, not a position, so a ride
+        filling up or going between two pages never makes the feed skip or
+        repeat one.
+
+        Only as far ahead as the page needs is worked out: a window of
+        departures from the cursor on, widened until it holds more than a
+        page or reaches the last departure anyone holds. A ride's times
+        depend only on the riders and cabs at those times, so the page is
+        the same as cutting it from the whole feed."""
+        limit = page_size(limit, self.FEED_PAGE, self.FEED_PAGE_MAX)
+        mark = self._ride_mark(after) if after else None
+        self._feed_checks(email, direction, to)
+        last = max([r["t"] or 0 for r in self.db.query(
+            "SELECT MAX(departure) AS t FROM cabs UNION ALL "
+            "SELECT MAX(departure) AS t FROM request_slots")] + [0])
+        lo = max(self.clock(), mark[0] if mark else 0)
+        span = self.FEED_WINDOW
+        while True:
+            hi = lo + span
+            rides = self._feed(email, direction, to, (lo, hi))
+            if mark is not None:
+                rides = [r for r in rides if self._ride_key(r) > mark]
+            if len(rides) > limit or hi > last:
+                break
+            span *= 4
+        page = rides[:limit]
+        end = page[-1] if len(rides) > limit else None
+        return {"rides": page,
+                "next": (f"{end['departure']!r}~{end['destination']}"
+                         f"~{end['direction']}~{end['vehicle']}~{end['final']}"
+                         if end else None)}
+
+    @classmethod
+    def _ride_mark(cls, cursor):
+        try:
+            departure, place, way, vehicle, final = str(cursor).split("~")
+            departure = float(departure)
+            if not math.isfinite(departure):
+                raise ValueError
+            return cls._ride_key({"departure": departure, "destination": place,
+                                  "direction": way, "vehicle": vehicle,
+                                  "final": final})
+        except ValueError:
+            raise Error("that is not a page of the feed")
+
+    def _passes(self, reqs, way):
+        """Stops on the ride's road from campus to its final stop that no
+        rider has picked, in the order the vehicle reaches them."""
+        taken = {r.destination for r in reqs}
+        final = places.farthest(list(taken))
+        road = [p for p in places.path_from_campus(final)[1:-1] if p not in taken]
+        return list(reversed(road)) if way == "to_campus" else road
+
+    def _ride(self, way, vehicle, departure, stop, members):
+        """One feed entry for joining `members` to `stop`: counts, the stops
+        in order and your share, never who (T9, T24, T26)."""
+        going = matching.people(members)
+        cap = matching.VEHICLES[vehicle]
+        me = matching.Req(0, stop, way, (), 0, 0, vehicle=vehicle)
+        return {"destination": stop, "direction": way, "vehicle": vehicle,
+                "departure": departure, "going": going,
+                "seats": cap["seats"], "seats_free": cap["seats"] - going,
+                "suitcases_free": cap["suitcases"]
+                    - sum(m.suitcases for m in members),
+                "handbags_free": cap["handbags"]
+                    - sum(m.handbags for m in members),
+                "final": places.farthest(
+                    [m.destination for m in members] + [stop]),
+                "stops": self._stops(members + [me], way, stop),
+                # places on the road it drives that nobody has picked yet:
+                # a student can join to get off (or on) at any of them (T26)
+                "passes": self._passes(members + [me], way),
+                # what you would pay joining alone: the last seat
+                "fare": self.trip_fare(members, me, way)}
 
     def join_time(self, email, destination, direction, departure,
                   handbags=0, suitcases=0, party=1, vehicle="cab",
-                  place_note=None):
+                  quote=None, place_note=None):
         """Join a time from `open_slots`, but only if it is still open.
 
         The list a student sees can be stale: between loading it and pressing
@@ -644,13 +1024,54 @@ class Store:
                 email, destination, direction, handbags, suitcases,
                 party, vehicle)}
             if departure not in still_open:
-                raise Error("That ride just filled. Pick another time.")
+                raise Error(self._why_not_open(email, destination, direction,
+                                               departure, handbags,
+                                               suitcases, party, vehicle))
             self._refuse_busy_times(email, [departure])
+            quote = self._check_quote(quote, destination, vehicle)
             rid = self._insert_and_place(email, destination, direction,
                                          [departure], handbags, suitcases,
                                          party, vehicle)
+            if quote is not None:
+                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
+                                (quote, rid))
             self._set_note(rid, note)
             return rid
+
+    def _why_not_open(self, email, destination, direction, departure,
+                      handbags, suitcases, party, vehicle):
+        """Why a time cannot be joined, in words that never say who (T9,
+        T25): gone, too close to leaving, not on your route, or no room.
+        A ride closed to you only by a block gets the same answer as one
+        that is gone, so a refusal never hints where a blocked student is."""
+        if departure in self._busy_times(email):
+            return ("You already have a trip at that time. Open it in My trips, "
+                    "or cancel it to join this one.")
+        if departure - self.clock() <= REVEAL_BEFORE:
+            return "That ride leaves in under 15 minutes, so its group is fixed."
+        others = [m for c in self.db.query(
+                      "SELECT id FROM cabs WHERE direction=? AND departure=? "
+                      "AND settled=0", (direction, departure))
+                  for m in [self._members(c["id"])] if m
+                  and not any(x.email == email for x in m)]
+        others += [[w] for w in self._waiting(None, direction)
+                   if w.email != email and departure in w.slots]
+        avoid = self._avoid(email)
+        others = [m for m in others if not any(x.email in avoid for x in m)]
+        if not others:
+            return "Nobody is going at that time any more. Pick another time."
+        me = matching.Req(0, destination, direction, (), handbags, suitcases,
+                          party=party, vehicle=vehicle, email=email)
+        on_route = [m for m in others if matching.on_one_route(m + [me])]
+        if not on_route:
+            return ("No ride at that time goes your way: it splits off before "
+                    "your stop. Pick another time or post your own.")
+        if not any(all(x.vehicle == vehicle for x in m) for m in on_route):
+            return f"The ride at that time is not a {vehicle}."
+        return ("Not enough room at that time for you"
+                + (f" and {party - 1} more" if party > 1 else "")
+                + (" with your luggage" if handbags or suitcases else "")
+                + ". Pick another time.")
 
     def _place(self, rid):
         """Put a waiting request into a cab if the rules allow (T4-T8).
@@ -667,16 +1088,21 @@ class Store:
             if self._fixed(slot):
                 continue
             # never a trip this student is already in (T5); the posting check
-            # stops this, but a displaced request is placed again from here
+            # stops this, but a displaced request is placed again from here.
+            # Any cab that way at that time may pass this stop (T26); one
+            # already going at least this far comes first, so a ride is
+            # extended only when nothing else has room.
             trips = [self.trip(c["id"]) for c in self.db.query(
-                "SELECT id FROM cabs WHERE destination=? AND direction=? "
-                "AND departure=? ORDER BY id",
-                (me.destination, me.direction, slot))]
+                "SELECT id FROM cabs WHERE direction=? AND departure=? "
+                "ORDER BY id", (me.direction, slot))]
             trips = [t for t in trips if not t.has_student(mine)]
+            trips.sort(key=lambda t: not places.on_route(me.destination,
+                                                         t.destination))
             cabs = [t.id for t in trips]
             for trip in trips:
                 if trip.members and trip.can_take(me):
                     self._seat(rid, trip.id)
+                    self._reroute(trip.id)
                     return True
             for cab_id in cabs:
                 members = self._members(cab_id)
@@ -687,12 +1113,13 @@ class Store:
                 if me.score > out.score and matching.fits(rest + [me]):
                     self._unseat(out.id)
                     self._seat(rid, cab_id)
+                    self._reroute(cab_id)
                     self._place(out.id)
                     self._tell(out.id, "displaced")
                     return True
             others, seen = [], {mine}
             for r in matching.by_credibility(
-                    self._waiting(me.destination, me.direction)):
+                    self._waiting(None, me.direction, slot)):
                 email = self._row(r.id)["email"]
                 if r.id != rid and slot in r.slots and email not in seen:
                     others.append(r)
@@ -701,9 +1128,12 @@ class Store:
             if len(group) >= 2:
                 cab_id = self.db.insert_returning_id(
                     "INSERT INTO cabs(destination,direction,departure) "
-                    "VALUES(?,?,?)", (me.destination, me.direction, slot))
+                    "VALUES(?,?,?)", (places.farthest(
+                        [r.destination for r in group]), me.direction, slot))
                 for r in group:
-                    self._seat(r.id, cab_id)
+                    # a new group: everyone is told they're in, not that
+                    # someone joined them
+                    self._seat(r.id, cab_id, announce=False)
                 return True
         return False
 
@@ -719,12 +1149,16 @@ class Store:
                 self._place(m.id)
                 self._tell(m.id, "partner_left")
             return
+        self._reroute(cab_id)                 # the farthest rider may have left
         trip = self.trip(cab_id)
         for cand in matching.by_credibility(
-                self._waiting(trip.destination, trip.direction)):
+                self._waiting(None, trip.direction, trip.departure)):
             if trip.can_take(cand):           # the one seating rule, on Trip
                 self._seat(cand.id, cab_id)
                 trip.members.append(cand)
+                trip.destination = places.farthest(
+                    [trip.destination, cand.destination])
+        self._reroute(cab_id)
 
     # --- messages between the members of one cab (T16) ----------------
     MESSAGE_MAX = 500
@@ -750,6 +1184,12 @@ class Store:
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
                 (row["cab_id"], self._handle(email), body, self.clock()))
+            self._touch_cab(row["cab_id"])          # the chat, live (T31)
+            # T29: the others hear it, by handle only, like the chat (T16)
+            self._notify_cab(row["cab_id"], "message",
+                             f"New message · {self._where(row['cab_id'])} ride",
+                             f"{self._handle(email).split('@')[0]}: {body[:120]}",
+                             but=email)
             self.db.commit()
         return "sent"
 
@@ -760,15 +1200,47 @@ class Store:
         the reader sent it, so the page can show it as theirs without the
         server ever naming an address.
         """
+        return self.messages_page(email, rid, limit=None)["messages"]
+
+    CHAT_PAGE = 50              # latest messages per page over HTTP (T27)
+    CHAT_PAGE_MAX = 200
+
+    def messages_page(self, email, rid, limit=CHAT_PAGE, before=None):
+        """The latest `limit` messages of this rider's group (all of them
+        with limit=None), oldest first, before the cursor `before`; `older`
+        is the cursor for the page before these, or None (T27). Same rules
+        as `messages`."""
         row = self._own(email, rid)
         if row["state"] != "grouped":
-            return []
+            return {"messages": [], "older": None}
+        if limit is not None:
+            limit = page_size(limit, self.CHAT_PAGE, self.CHAT_PAGE_MAX)
+        where, params = "cab_id=?", [row["cab_id"]]
+        if before:
+            try:
+                at, mid = str(before).split("~")
+                at, mid = float(at), int(mid)
+                if not math.isfinite(at):
+                    raise ValueError
+            except ValueError:
+                raise Error("that is not a page of this chat")
+            where += " AND (created<? OR (created=? AND id<?))"
+            params += [at, at, mid]
+        sql = (f"SELECT id,sender,body,created FROM messages WHERE {where} "
+               "ORDER BY created DESC, id DESC")
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit + 1)        # one more says there are older
+        rows = self.db.query(sql, params)
+        more = limit is not None and len(rows) > limit
+        rows = list(reversed(rows[:limit] if more else rows))
         mine = self._handle(email)
-        return [{"from": m["sender"], "mine": m["sender"] == mine,
-                 "body": m["body"], "at": m["created"]}
-                for m in self.db.query(
-                    "SELECT sender,body,created FROM messages WHERE cab_id=? "
-                    "ORDER BY created, id", (row["cab_id"],))]
+        return {"messages": [{"id": m["id"], "from": m["sender"],
+                              "mine": m["sender"] == mine,
+                              "body": m["body"], "at": m["created"]}
+                             for m in rows],
+                "older": (f"{rows[0]['created']!r}~{rows[0]['id']}"
+                          if more else None)}
     # --- after the ride: who turned up (T17) ---------------------------
     SETTLE_AFTER = 2 * 60 * 60        # seconds after departure
 
@@ -815,6 +1287,13 @@ class Store:
             if not self._row(rid)["checked_in"]:
                 self.db.execute("UPDATE requests SET checked_in=?, rode=1 "
                                 "WHERE id=?", (now, rid))
+                done = sum(1 for r_, _ in self._member_rows(row["cab_id"])
+                           if self._row(r_)["checked_in"])
+                self._notify_cab(row["cab_id"], "checked_in",
+                                 "A rider is at the pickup",
+                                 f"{done} of {self._member_count(row['cab_id'])} "
+                                 "checked in.", but=email,
+                                 dedupe=f"checked_in:{rid}")
         return "checked in"
 
     def _checkin_card(self, row, cab):
@@ -853,23 +1332,25 @@ class Store:
             raise Error("they checked in at the pickup point")
         with self.lock:
             self.db.execute(
-                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused) "
-                "VALUES(?,?,?)" if self.db.engine == "sqlite" else
-                "INSERT INTO reports(cab_id,reporter,accused) VALUES(?,?,?) "
-                "ON CONFLICT DO NOTHING",
-                (row["cab_id"], self._handle(email), handle))
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created) "
+                "VALUES(?,?,?,?)" if self.db.engine == "sqlite" else
+                "INSERT INTO reports(cab_id,reporter,accused,created) "
+                "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email), handle, self.clock()))
             self.db.commit()
         return "reported"
 
     def settle(self, cab_id):
-        """Apply the outcome of one ride, once, two hours after departure.
+        """Apply the outcome of one ride, once, two hours after departure (T17).
 
-        A member loses points only when both are true: they never confirmed the
-        ride, and at least one other member reported them. Requiring both means
-        a lone accusation cannot cost anyone anything, and someone who simply
-        forgot to confirm is not punished for forgetfulness alone.
-
-        Everyone who did confirm, and was not reported, earns a little back.
+        A member loses points when they did not check in by GPS (T18) and
+        enough co-riders reported them: two different reporters, or the one
+        other rider in a cab of two. Tapping "I took this ride" no longer
+        cancels reports - it cost nothing to tap, so a no-show who always
+        tapped it could never lose points. Each reporter's reports count at
+        most `REPORT_CAP` times in `REPORT_WINDOW`, so one student cannot
+        drag down everyone they ride with. A member who confirmed or checked
+        in, and was not penalised, earns `RODE_REWARD`.
         """
         # One transaction for the check and every write. The server is
         # threaded and every read of /requests settles due rides, so two
@@ -880,21 +1361,33 @@ class Store:
                 return "already settled"
             if self.clock() < cab["departure"] + self.SETTLE_AFTER:
                 raise Error("too early to settle this ride")
-            accused = {r["accused"] for r in self.db.query(
-                "SELECT accused FROM reports WHERE cab_id=?", (cab_id,))}
-            for rid_, email in self._member_rows(cab_id):
+            members = self._member_rows(cab_id)
+            need = min(credibility.REPORTS_NEEDED, len(members) - 1)
+            reporters = {}                    # accused -> reporters that count
+            for r in self.db.query(
+                    "SELECT reporter, accused, created FROM reports "
+                    "WHERE cab_id=?", (cab_id,)):
+                if self._report_counts(r["reporter"], r["created"]):
+                    reporters.setdefault(r["accused"], set()).add(r["reporter"])
+            for rid_, email in members:
                 row = self._row(rid_)
                 handle = self._handle(email)
                 score = self.score(email)
-                if row["checked_in"]:
-                    accused.discard(handle)    # GPS beats a report (T18)
-                if not row["rode"] and handle in accused:
+                penalised = (not row["checked_in"] and need > 0
+                             and len(reporters.get(handle, ())) >= need)
+                if penalised:
                     new, why = credibility.after_no_show(score), "no_show"
-                elif row["rode"] and handle not in accused:
+                elif row["rode"] or row["checked_in"]:
                     new, why = credibility.after_rode(score), "rode"
                 else:
                     continue
                 self._set_score(email, new, why, row["destination"])
+                change = round(new - score)
+                self._notify(email, "settled", "Your ride is settled",
+                             (f"{'+' if change >= 0 else ''}{change} credibility: "
+                              + ("you were reported as not turning up." if why == "no_show"
+                                 else "thanks for riding.")),
+                             cab_id, rid_, f"settled:{rid_}")
             self.db.execute("UPDATE cabs SET settled=1 WHERE id=?", (cab_id,))
             self.db.commit()
             return "settled"
@@ -910,22 +1403,28 @@ class Store:
         now = self.clock()
         due = set()
         for r in self.db.query(
-                "SELECT destination, direction, departure FROM cabs "
+                "SELECT direction, departure FROM cabs "
                 "WHERE settled=0 AND departure > ? AND departure <= ?",
                 (now, now + REVEAL_BEFORE)):
-            due.add((r["destination"], r["direction"], r["departure"]))
+            due.add((r["direction"], r["departure"]))
         for r in self.db.query(
-                "SELECT q.destination, q.direction, s.departure "
+                "SELECT q.direction, s.departure "
                 "FROM requests q JOIN request_slots s ON s.request_id = q.id "
                 "WHERE q.state='waiting' AND s.departure > ? "
                 "AND s.departure <= ?", (now, now + REVEAL_BEFORE)):
-            due.add((r["destination"], r["direction"], r["departure"]))
+            due.add((r["direction"], r["departure"]))
         done = 0
-        for key in sorted(due, key=lambda k: k[2]):
+        for key in sorted(due, key=lambda k: k[1]):
             done += self._regroup(*key)
         return done
 
-    def _regroup(self, destination, direction, departure):
+    # every destination at one time and direction regroups together, since
+    # riders to stops on one route can share (T26); the regroups table keeps
+    # its destination column and records this marker in it
+    EVERY_STOP = "*"
+
+    def _regroup(self, direction, departure):
+        destination = self.EVERY_STOP
         with self.lock:
             if self.db.one(
                     "SELECT 1 AS x FROM regroups WHERE destination=? AND "
@@ -936,11 +1435,10 @@ class Store:
                 "INSERT INTO regroups(destination, direction, departure) "
                 "VALUES (?, ?, ?)", (destination, direction, departure))
             cab_ids = [r["id"] for r in self.db.query(
-                "SELECT id FROM cabs WHERE destination=? AND direction=? "
-                "AND departure=? ORDER BY id",
-                (destination, direction, departure))]
+                "SELECT id FROM cabs WHERE direction=? "
+                "AND departure=? ORDER BY id", (direction, departure))]
             seated = [m for c in cab_ids for m in self._members(c)]
-            waiting = [w for w in self._waiting(destination, direction)
+            waiting = [w for w in self._waiting(None, direction, departure)
                        if departure in w.slots]
             # one student holds at most one seat at a time (T5)
             riders, seen = [], set()
@@ -967,7 +1465,8 @@ class Store:
                 else:
                     cab = self.db.insert_returning_id(
                         "INSERT INTO cabs(destination,direction,departure) "
-                        "VALUES(?,?,?)", (destination, direction, departure))
+                        "VALUES(?,?,?)", (places.farthest(
+                            [r.destination for r in g]), direction, departure))
                 for i in ids:
                     placed[i] = cab
             for r in riders:
@@ -986,14 +1485,321 @@ class Store:
                     if mates != mates_before[r.id]:
                         self.db.execute("UPDATE requests SET notice="
                                         "'regrouped' WHERE id=?", (r.id,))
+                        self._notify(r.email, "changed", "Final groups are set",
+                                     "Your co-riders changed at 15 minutes to go.",
+                                     cab, r.id, f"regrouped:{r.id}:{cab}")
                 else:
                     self._seat(r.id, cab)
+            for cab in set(placed.values()):
+                self._reroute(cab)
             return 1
+
+    def _report_counts(self, reporter, created):
+        """A report counts unless its reporter already made `REPORT_CAP`
+        reports in the `REPORT_WINDOW` before it (T17)."""
+        if created is None:                       # made before reports had times
+            return True
+        earlier = self.db.one(
+            "SELECT COUNT(*) AS n FROM reports WHERE reporter=? AND created<? "
+            "AND created>=?", (reporter, created,
+                               created - credibility.REPORT_WINDOW))["n"]
+        return earlier < credibility.REPORT_CAP
+
+    # --- one-time jobs ---------------------------------------------------
+    # The team's go-live (12 Nov 2026): everything until now was testing, so
+    # the live database starts clean. Runs once per database, recorded in
+    # `maintenance`, so a restart or a later deploy never wipes again.
+    CLEAN_START = "clean-start-2026-11-12"
+    TRIP_TABLES = ("request_slots", "requests", "cabs", "messages", "reports",
+                   "regroups", "notifications", "score_log")
+
+    def clean_start_once(self):
+        """Called by the running server only (main(), or the first request on
+        Azure), never merely by opening a store, so tests and tools that
+        open an old database keep its data."""
+        if getattr(self, "_clean_checked", False):
+            return False
+        self._clean_checked = True
+        return self._one_time(self.CLEAN_START, self._clean_start)
+
+    def _one_time(self, name, job):
+        with self.lock:
+            if self.db.one("SELECT 1 AS x FROM maintenance WHERE name=?", (name,)):
+                return False
+            job()
+            self.db.execute("INSERT INTO maintenance(name, done) VALUES (?, ?)",
+                            (name, self.clock()))
+        return True
+
+    def _clean_start(self):
+        """Delete every trip, request, chat, report, notification and score
+        change, and put every score back to the start; keep accounts,
+        sessions, block lists, profile and notification settings, and the
+        cached road distances."""
+        counts = {t: self.db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"]
+                  for t in self.TRIP_TABLES}
+        for table in self.TRIP_TABLES:
+            self.db.execute(f"DELETE FROM {table}")
+        self.db.execute("UPDATE users SET score=?", (credibility.START,))
+        if any(counts.values()):
+            print("clean start: removed " + ", ".join(
+                f"{n} {t}" for t, n in counts.items() if n), file=sys.stderr, flush=True)
+
+    # --- live updates (T31) --------------------------------------------
+    # A change counter per student and one for the feed. A write bumps the
+    # counters of everyone it affects once it has committed; the live
+    # connection (GET /events) waits on them and tells the page what to
+    # reload. In memory: one server process, as deployed; the page still
+    # polls slowly in case its connection drops.
+    def _bus(self):
+        if not hasattr(self, "_bus_cv"):
+            self._bus_cv = threading.Condition()
+            self._bus_ver, self._bus_feed = {}, 0
+        return self._bus_cv
+
+    def _touch(self, emails=(), feed=False):
+        emails = [e for e in emails if e]
+
+        def bump():
+            with self._bus():
+                for e in emails:
+                    self._bus_ver[e] = self._bus_ver.get(e, 0) + 1
+                if feed:
+                    self._bus_feed += 1
+                self._bus_cv.notify_all()
+        self.lock.after_commit(bump)
+
+    def _touch_cab(self, cab_id, feed=False):
+        if cab_id:
+            self._touch(self._member_emails(cab_id), feed)
+
+    def changes(self, email):
+        with self._bus():
+            return (self._bus_ver.get(email, 0), self._bus_feed)
+
+    def wait_change(self, email, seen, timeout):
+        """Block until `email`'s trips or the feed change from `seen`, or
+        `timeout` seconds pass; returns the new (mine, feed) counters."""
+        with self._bus():
+            self._bus_cv.wait_for(lambda: self.changes(email) != seen, timeout)
+            return self.changes(email)
+
+    LIVE_TICKET_LIFE = 60
+
+    def live_ticket(self, email):
+        """A one-time ticket to open the live connection: an EventSource
+        cannot send the session header, and the session must not appear in
+        a URL, so the page swaps it for this short-lived ticket."""
+        self._user(email)
+        with self._bus():
+            tickets = getattr(self, "_tickets", {})
+            now = self.clock()
+            tickets = {k: v for k, v in tickets.items() if v[1] > now}
+            ticket = secrets.token_urlsafe(18)
+            tickets[ticket] = (email, now + self.LIVE_TICKET_LIFE)
+            self._tickets = tickets
+        return ticket
+
+    def use_ticket(self, ticket):
+        with self._bus():
+            tickets = getattr(self, "_tickets", {})
+            email, expires = tickets.pop(ticket, (None, 0))
+        if not email or expires <= self.clock():
+            raise auth.AuthError("that live-updates ticket is not valid")
+        return email
+
+    # --- notifications (T29) -------------------------------------------
+    # every kind belongs to a category a student can switch off in Settings
+    NOTIFY_CATEGORY = {
+        "grouped": "group", "joined": "group", "left": "group",
+        "changed": "group", "no_match": "group",
+        "message": "messages", "checked_in": "checkins",
+        "soon": "reminders", "reveal": "reminders", "checkin_open": "reminders",
+        "confirm": "reminders", "settled": "score",
+    }
+    NOTIFY_CATEGORIES = ("group", "messages", "checkins", "reminders", "score")
+    NOTIFY_PAGE, NOTIFY_PAGE_MAX = 30, 100
+
+    def notify_prefs(self, email):
+        self._user(email)
+        prefs = {c: True for c in self.NOTIFY_CATEGORIES}
+        for r in self.db.query("SELECT category, enabled FROM notification_prefs "
+                               "WHERE email=?", (email,)):
+            if r["category"] in prefs:
+                prefs[r["category"]] = bool(r["enabled"])
+        return prefs
+
+    def set_notify_prefs(self, email, changes):
+        self._user(email)
+        if not isinstance(changes, dict):
+            raise Error("send which kinds of notification to turn on or off")
+        for category, on in changes.items():
+            if category not in self.NOTIFY_CATEGORIES or not isinstance(on, bool):
+                raise Error(f"unknown notification setting: {category}")
+        with self.lock:
+            for category, on in changes.items():
+                self.db.execute("DELETE FROM notification_prefs WHERE email=? "
+                                "AND category=?", (email, category))
+                self.db.execute("INSERT INTO notification_prefs(email, category, "
+                                "enabled) VALUES (?, ?, ?)",
+                                (email, category, 1 if on else 0))
+            self.db.commit()
+        return self.notify_prefs(email)
+
+    def _notify(self, email, kind, title, body, trip=None, request=None,
+                dedupe=None):
+        """Tell one student something, unless they switched that kind off.
+        With `dedupe`, at most once per student, however often it is tried.
+        Never a name or address before the reveal: callers say "a rider"."""
+        self._touch([email])                   # their trips changed (T31)
+        category = self.NOTIFY_CATEGORY[kind]
+        row = self.db.one("SELECT enabled FROM notification_prefs WHERE email=? "
+                          "AND category=?", (email, category))
+        if row is not None and not row["enabled"]:
+            return False
+        with self.lock:
+            if dedupe and self.db.one(
+                    "SELECT 1 AS x FROM notifications WHERE email=? AND dedupe=?",
+                    (email, dedupe)):
+                return False
+            self.db.execute(
+                "INSERT INTO notifications(email, kind, title, body, trip, "
+                "request, created, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (email, kind, title[:120], body[:300], trip, request,
+                 self.clock(), dedupe))
+        return True
+
+    def _notify_cab(self, cab_id, kind, title, body, but=None, dedupe=None):
+        """The same notification to everyone in a cab, except `but`."""
+        for rid_, email in self._member_rows(cab_id):
+            if email != but:
+                self._notify(email, kind, title, body, trip=cab_id, request=rid_,
+                             dedupe=f"{dedupe}:{cab_id}" if dedupe else None)
+
+    def _where(self, cab_id):
+        cab = self._cab(cab_id)
+        return places.PLACES.get(cab["destination"], cab["destination"])
+
+    def _when(self, departure):
+        return time.strftime("%H:%M", time.localtime(departure))
+
+    def notify_due(self):
+        """Reminders that depend only on the clock, each sent once (T29):
+        leaving in about an hour; names are in at 15 minutes; check-in is
+        open at 10; after the ride, confirm or check in (twice before it
+        settles); and a request whose every time passed with nobody. Run on
+        reads, like `regroup_due`, so no scheduler is needed; a reminder is
+        only sent inside its own window, so a quiet spell never floods
+        anyone with stale ones."""
+        now = self.clock()
+        rows = self.db.query(
+            "SELECT id, departure FROM cabs WHERE settled=0 AND departure > ? "
+            "AND departure < ?", (now - 2 * 3600, now + 65 * 60))
+        for c in rows:
+            d, cab = c["departure"], c["id"]
+            where, at = self._where(cab), self._when(d)
+            for rid_, email in self._member_rows(cab):
+                row = self._row(rid_)
+                if d - 60 * 60 <= now < d - REVEAL_BEFORE:
+                    self._notify(email, "soon", f"Leaving at {at} for {where}",
+                                 "About an hour to go. Check the pickup and your group chat.",
+                                 cab, rid_, f"soon:{cab}")
+                elif d - REVEAL_BEFORE <= now < d - checkin.OPENS_BEFORE:
+                    self._notify(email, "reveal", "See who you’re riding with",
+                                 f"Names and contacts for your {at} ride to {where} are in.",
+                                 cab, rid_, f"reveal:{cab}")
+                elif (d - checkin.OPENS_BEFORE <= now < d + checkin.CLOSES_AFTER
+                      and not row["checked_in"]):
+                    self._notify(email, "checkin_open", "Check in at the pickup",
+                                 f"Your {at} ride to {where}: tap to check in when you’re there.",
+                                 cab, rid_, f"checkin_open:{cab}")
+                if row["rode"] or row["checked_in"]:
+                    continue
+                for n, start, end in ((1, 30, 90), (2, 90, 120)):
+                    if d + start * 60 <= now < d + end * 60:
+                        self._notify(email, "confirm", "Did you take your ride?",
+                                     f"Tap “I took this ride” for your {at} ride to {where} "
+                                     "before it settles.", cab, rid_, f"confirm{n}:{cab}")
+        for r in self.db.query(
+                "SELECT q.id, q.email, q.destination, MAX(s.departure) AS last "
+                "FROM requests q JOIN request_slots s ON s.request_id=q.id "
+                "WHERE q.state='waiting' GROUP BY q.id, q.email, q.destination "
+                "HAVING MAX(s.departure) <= ? AND MAX(s.departure) > ?",
+                (now, now - 24 * 3600)):
+            self._notify(r["email"], "no_match", "Nobody joined your ride",
+                         f"No one was going to {places.PLACES.get(r['destination'], r['destination'])} "
+                         "at your times. Try posting more times.",
+                         None, r["id"], f"no_match:{r['id']}")
+
+    def notifications(self, email, limit=None, before=None):
+        """This student's notifications, newest first, in pages (T27, T29),
+        with how many are unread."""
+        self.regroup_due()
+        self.settle_due()
+        self.notify_due()
+        self._user(email)
+        limit = self._notify_limit(limit)
+        sql = "SELECT * FROM notifications WHERE email=?"
+        args = [email]
+        if before is not None:
+            try:
+                before = int(before)
+            except (TypeError, ValueError):
+                raise Error("before must be a notification id")
+            sql += " AND id < ?"
+            args.append(before)
+        rows = self.db.query(sql + " ORDER BY id DESC LIMIT ?", args + [limit + 1])
+        more = len(rows) > limit
+        rows = rows[:limit]
+        unread = self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
+                             "email=? AND read=0", (email,))["n"]
+        return {"notifications": [
+                    {"id": r["id"], "kind": r["kind"],
+                     "category": self.NOTIFY_CATEGORY.get(r["kind"], "group"),
+                     "title": r["title"], "body": r["body"], "trip": r["trip"],
+                     "request": r["request"], "at": r["created"],
+                     "read": bool(r["read"])} for r in rows],
+                "unread": unread,
+                "older": rows[-1]["id"] if more and rows else None}
+
+    def _notify_limit(self, limit):
+        if limit is None:
+            return self.NOTIFY_PAGE
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise Error("limit must be a whole number")
+        if limit < 1:
+            raise Error("a page holds at least one item")
+        return min(limit, self.NOTIFY_PAGE_MAX)
+
+    def read_notifications(self, email, ids=None, everything=False):
+        self._user(email)
+        with self.lock:
+            if everything:
+                self.db.execute("UPDATE notifications SET read=1 WHERE email=?",
+                                (email,))
+            else:
+                if not isinstance(ids, list) or not all(
+                        isinstance(i, int) and not isinstance(i, bool) for i in ids):
+                    raise Error("send the ids of the notifications you read")
+                for i in ids[:self.NOTIFY_PAGE_MAX]:
+                    self.db.execute("UPDATE notifications SET read=1 WHERE "
+                                    "email=? AND id=?", (email, i))
+            self.db.commit()
+        return self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
+                           "email=? AND read=0", (email,))["n"]
 
     def settle_due(self):
         """Settle every ride whose two-hour window has passed."""
         done = 0
-        for row in self.db.query("SELECT id FROM cabs WHERE settled=0"):
+        # only rides that could be due: every unsettled cab still ahead used
+        # to be tried, and refused, on every read (docs/scale-review.md).
+        # The margin keeps the database's rounding from hiding one that is
+        # due; `settle` itself still decides.
+        for row in self.db.query(
+                "SELECT id FROM cabs WHERE settled=0 AND departure<=? "
+                "ORDER BY id", (self.clock() - self.SETTLE_AFTER + 1,)):
             try:
                 if self.settle(row["id"]) == "settled":
                     done += 1
@@ -1014,6 +1820,8 @@ class Store:
 
     # --- what a student may do with their own request -----------------
     def accept(self, email, rid):
+        """Kept so older clients still work; a seat is accepted from the
+        moment it is taken (T9), so this changes nothing."""
         with self.lock:
             row = self._own(email, rid)
             if row["state"] != "grouped":
@@ -1048,6 +1856,12 @@ class Store:
             else:
                 self._note(email, "cancel_early", 0, row["destination"])
             self._refill(cab_id)
+            self._touch_cab(cab_id, feed=True)
+            self._touch([email])
+            if self._cab(cab_id) and self._member_count(cab_id) >= 2:
+                self._notify_cab(cab_id, "left", "A rider left your ride",
+                                 "Their seat is open again; someone may join.",
+                                 dedupe=f"left:{rid}")
             self.db.commit()
         return "cancelled"
 
@@ -1084,7 +1898,10 @@ class Store:
                  "handbags": sum(r["handbags"] for r in rows),
                  "suitcases": sum(r["suitcases"] for r in rows),
                  "everyone_accepted": everyone, "fixed": soon,
-                 "revealed": everyone and soon, "partners": [],
+                 "revealed": soon, "partners": [],
+                 # where the cab stops, with counts only (T9, T26)
+                 "stops": self._stops(self._members(row["cab_id"]),
+                                      row["direction"], row["destination"]),
                  # after the ride (T17): what the page needs to offer
                  # "I took this ride" and "Didn't turn up"
                  "departed": self.clock() >= cab["departure"],
@@ -1119,13 +1936,33 @@ class Store:
         The maps service's answer once `warm_routes` has fetched it; until
         then, or if it never answers, a straight-line estimate. A request is
         never kept waiting on the network.
+
+        Every feed row and trip card needs several, so the tables are kept
+        in memory for ROUTES_FRESH seconds rather than read each time; this
+        process's `warm_routes` and `warm_legs` drop the copy at once,
+        another instance's show within that time (docs/scale-review.md).
         """
-        row = self.db.one("SELECT km, source FROM routes WHERE place=?",
-                          (place,))
+        row = self._distances()[0].get(place)
         if row:
-            return row["km"], row["source"]
+            return row
         return geo.estimate_km(places.coords(places.CAMPUS),
                                places.coords(place)), "estimate"
+
+    ROUTES_FRESH = 60.0         # seconds a read of the distance tables is kept
+    _kept = None
+
+    def _distances(self):
+        """({place: (km, source)}, {(start, stop): (km, source)}), from the
+        routes and route_legs tables, read at most every ROUTES_FRESH s."""
+        kept = self._kept
+        if kept is None or time.monotonic() - kept[0] > self.ROUTES_FRESH:
+            kept = self._kept = (time.monotonic(), (
+                {r["place"]: (r["km"], r["source"]) for r in self.db.query(
+                    "SELECT place, km, source FROM routes")},
+                {(r["start"], r["stop"]): (r["km"], r["source"])
+                 for r in self.db.query(
+                     "SELECT start, stop, km, source FROM route_legs")}))
+        return kept[1]
 
     def warm_routes(self, lookup=geo.road_km, pause=0.0, only_missing=False):
         """Ask the maps service for each stop's road distance and keep it.
@@ -1147,6 +1984,58 @@ class Store:
                 self.db.execute("DELETE FROM routes WHERE place=?", (place,))
                 self.db.execute("INSERT INTO routes(place, km, source) "
                                 "VALUES (?, ?, 'maps')", (place, km))
+                self._kept = None
+        return missing
+
+    def leg_km(self, start, stop):
+        """(road km from `start` to `stop`, where it came from): one leg of a
+        shared ride (T26). From campus it is `route_km`, the same number a
+        rider alone is charged for; between two stops it is the maps
+        service's answer once `warm_legs` has it, else a straight-line
+        estimate. A stop-to-stop leg is looked up rather than worked out as
+        the difference of two campus distances, because the maps service's
+        shortest road to the farther stop need not pass the nearer one, and
+        the difference can then come out short or even negative."""
+        if start == places.CAMPUS:
+            return self.route_km(stop)
+        row = self._distances()[1].get((start, stop))
+        if row:
+            return row
+        return geo.estimate_km(places.coords(start),
+                               places.coords(stop)), "estimate"
+
+    def warm_legs(self, lookup=geo.road_km, pause=0.0, only_missing=False):
+        """Ask the maps service for the road distance between every two stops
+        on one route (`places.ancestor_pairs`) and keep it, like
+        `warm_routes`. Returns how many still have no answer."""
+        have = {(r["start"], r["stop"]) for r in self.db.query(
+            "SELECT start, stop FROM route_legs")}
+        missing = 0
+        for a, b in places.ancestor_pairs():
+            if only_missing and (a, b) in have:
+                continue
+            if pause:
+                time.sleep(pause)
+            km = lookup(places.coords(a), places.coords(b))
+            if km is None:
+                missing += 1
+                continue
+            with self.lock:
+                self.db.execute("DELETE FROM route_legs WHERE start=? AND "
+                                "stop=?", (a, b))
+                self.db.execute("INSERT INTO route_legs(start, stop, km, "
+                                "source) VALUES (?, ?, ?, 'maps')", (a, b, km))
+                self._kept = None
+        return missing
+
+    def keep_legs_warm(self, tries=12, every=600, sleep=time.sleep):
+        """Start-up job after `keep_routes_warm`: the stop-to-stop legs."""
+        missing = self.warm_legs(pause=1.1)
+        for _ in range(tries):
+            if not missing:
+                return 0
+            sleep(every)
+            missing = self.warm_legs(pause=1.1, only_missing=True)
         return missing
 
     _lookup_lock = threading.Lock()
@@ -1156,8 +2045,10 @@ class Store:
         with self._lookup_lock:
             if getattr(self, "_lookup_thread", None):
                 return False
+            # campus distances first, then the stop-to-stop legs (T26)
             self._lookup_thread = threading.Thread(
-                target=self.keep_routes_warm, daemon=True)
+                target=lambda: (self.keep_routes_warm(), self.keep_legs_warm()),
+                daemon=True)
         self._lookup_thread.start()
         return True
 
@@ -1177,15 +2068,158 @@ class Store:
         """How many stops have a road distance, and the last lookup error:
         public, so a deployment can be checked from outside."""
         have = self.db.one("SELECT COUNT(*) AS n FROM routes")["n"]
+        legs = self.db.one("SELECT COUNT(*) AS n FROM route_legs")["n"]
         return {"road_distances": have,
+                "road_legs": legs, "legs": len(places.ancestor_pairs()),
                 "stops": len([p for p in places.PLACES if p != places.CAMPUS]),
                 "lookup_started": geo.STATUS["started"],
                 "server": geo.STATUS["server"],
                 "last_error": geo.STATUS["last_error"]}
 
-    def fare(self, place, riders, seat=0, people=1):
+    def fare(self, place, riders, seat=0, people=1, vehicle="cab", reqs=()):
         km, source = self.route_km(place)
-        return fares.estimate(km, riders, source, seat, people)
+        factor, price, n = self._price_factor(list(reqs), vehicle)
+        out = fares.estimate(km, riders, source, seat, people, vehicle, factor)
+        out.update(price_source=price, quotes=n)
+        return out
+
+    # --- real prices from riders (T30) ------------------------------------
+    QUOTE_WINDOW = 30 * 24 * 3600     # quotes older than this teach nothing
+    QUOTES_TO_LEARN = 3               # how many make a trustworthy adjustment
+    FACTOR_RANGE = (0.5, 2.5)
+
+    def _check_quote(self, quote, destination, vehicle):
+        """A rider's Ola/Uber price for their own trip, or None. Whole rupees,
+        and not wildly off the rate card (0.3x to 4x), which is a typo."""
+        if quote in (None, ""):
+            return None
+        try:
+            quote = float(quote)
+        except (TypeError, ValueError):
+            raise Error("enter the Ola or Uber price in rupees, or leave it empty")
+        if not math.isfinite(quote) or quote != int(quote) or quote < 20:
+            raise Error("enter the Ola or Uber price in whole rupees")
+        base = fares.total(self.route_km(destination)[0], vehicle)
+        if not 0.3 * base <= quote <= 4 * base:
+            raise Error(f"₹{int(quote)} looks far off for this trip (we estimate "
+                        f"about ₹{base}); check the price and try again")
+        return int(quote)
+
+    def set_quote(self, email, rid, quote):
+        """Add or change the Ola/Uber price on your own request (T30)."""
+        row = self._own(email, rid)
+        if row["state"] == "cancelled":
+            raise Error("that trip is cancelled")
+        quote = self._check_quote(quote, row["destination"], row["vehicle"])
+        with self.lock:
+            self.db.execute("UPDATE requests SET quote=? WHERE id=?", (quote, rid))
+            self._touch_cab(row["cab_id"], feed=True)      # their fares move
+            self._touch([email], feed=True)
+            self.db.commit()
+        return quote
+
+    def _price_factor(self, reqs, vehicle, ride_km=None):
+        """How far real prices are from the rate card, as a factor (T30):
+        - the quotes riders in this ride entered, if any ("quote");
+        - else the recent quotes from everyone for this vehicle, once there
+          are a few ("riders");
+        - else 1, the rate card ("rate").
+        Each quote is compared with the rate card for the same trip, so a
+        quote to the airport and one to Kudasan teach the same thing. The
+        median, so one odd quote moves nothing much."""
+        def factor_of(rows, km=None):
+            # each quote against the rate card for the trip it was for; a
+            # quote to the last stop is for the whole route the cab drives
+            fs = sorted(r["quote"] / max(1.0, fares.raw(
+                km if km is not None else self.route_km(r["destination"])[0], vehicle))
+                        for r in rows)
+            if not fs:
+                return None
+            mid = len(fs) // 2
+            f = fs[mid] if len(fs) % 2 else (fs[mid - 1] + fs[mid]) / 2
+            lo, hi = self.FACTOR_RANGE
+            return min(hi, max(lo, f))
+        ids = [r.id for r in reqs if getattr(r, "id", 0)]
+        if ids:
+            rows = self.db.query(
+                "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
+                f"AND id IN ({','.join('?' * len(ids))})", ids)
+            # a quote to the ride's last stop prices the whole vehicle, since
+            # it drives there anyway; quotes to earlier stops are only a guide
+            # (short trips cost more per km on Ola/Uber, so they skew high)
+            final = places.farthest([r.destination for r in reqs])
+            whole = [r for r in rows if r["destination"] == final]
+            f = factor_of(whole, ride_km) if whole else factor_of(rows)
+            if f is not None:
+                return f, ("quote_final" if whole else "quote"), len(whole or rows)
+        rows = self.db.query(
+            "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
+            "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
+            (vehicle, self.clock() - self.QUOTE_WINDOW))
+        if len(rows) >= self.QUOTES_TO_LEARN:
+            return factor_of(rows), "riders", len(rows)
+        return 1.0, "rate", 0
+
+    def trip_fare(self, members, mine, direction="from_campus"):
+        """What `mine` pays riding with `members`, split leg by leg (T19,
+        T26): the vehicle drives campus -> nearest stop -> ... -> final stop
+        (or the reverse coming back), each leg's cost is shared by the people
+        aboard it, and `mine` is compared with taking a vehicle alone to its
+        own stop. `mine` sits where its id puts it among the members, or
+        last when it is not one of them yet (a seat someone would join)."""
+        riders = sorted(members, key=lambda m: m.id)
+        if not any(m.id == mine.id for m in riders):
+            riders.append(mine)
+        stops = places.order_for_drop([r.destination for r in riders])
+        chain = [places.CAMPUS] + stops
+        legs = [self.leg_km(a, b) for a, b in zip(chain, chain[1:])]
+        kms = [km for km, _ in legs]
+        last = [stops.index(r.destination) for r in riders]
+        vehicle = mine.vehicle or "cab"           # one vehicle per ride (T22)
+        factor, price, n = self._price_factor(riders, vehicle, sum(kms))   # T30
+        fare, shares, costs = fares.by_legs(
+            kms, [(leg, r.party) for leg, r in zip(last, riders)], vehicle, factor)
+        me = next(i for i, r in enumerate(riders) if r.id == mine.id)
+        mine_last = last[me]
+        alone_km, _ = self.route_km(mine.destination)
+        alone = fares.total(alone_km, vehicle, factor)
+        out_legs = []
+        for j, ((cost, aboard), km) in enumerate(zip(costs, kms)):
+            a, b = chain[j], chain[j + 1]
+            if direction == "to_campus":
+                a, b = b, a
+            out_legs.append({
+                "from": a, "to": b, "km": km, "cost": round(cost),
+                "people": aboard, "you": j <= mine_last,
+                "your_part": round(cost * riders[me].party / aboard)
+                             if j <= mine_last else 0})
+        if direction == "to_campus":
+            out_legs.reverse()                  # in the order they are driven
+        return {"km": round(sum(kms), 1),
+                "source": ("maps" if all(src == "maps" for _, src in legs)
+                           else "estimate"),
+                "total": fare, "riders": matching.people(riders),
+                "your_share": shares[me], "alone": alone,
+                "you_save": alone - shares[me],
+                "stop": mine.destination, "legs": out_legs,
+                "vehicle": vehicle, "base": fares.RATES[vehicle]["minimum"],
+                "included_km": fares.RATES[vehicle]["included_km"],
+                "per_km": fares.RATES[vehicle]["per_km"],
+                # where the price came from (T30)
+                "price_source": price, "quotes": n, "factor": round(factor, 3),
+                "final_stop": stops[-1],
+                "your_quote": self._row(mine.id)["quote"] if getattr(mine, "id", 0) else None}
+
+    def _stops(self, reqs, direction, mine=None):
+        """A ride's stops in the order the vehicle reaches them - out from
+        campus nearest first, coming back farthest first - each with how
+        many people get off (or on) there. Counts, never who (T9, T26)."""
+        order = places.order_for_drop([r.destination for r in reqs])
+        if direction == "to_campus":
+            order.reverse()
+        return [{"place": p, "you": p == mine,
+                 "people": sum(r.party for r in reqs if r.destination == p)}
+                for p in order]
 
     # --- people a student never rides with (T25) -------------------------
     BLOCK_MAX = 100
@@ -1250,7 +2284,7 @@ class Store:
         return "unblocked"
 
     # --- my trips, as objects -----------------------------------------
-    def my_trips(self, email):
+    def my_trips(self, email, past_limit=None, past_before=None):
         """Everything one student has going on, shaped like the domain:
 
         - `trips`: upcoming cabs they hold a seat in, each with its riders
@@ -1261,26 +2295,79 @@ class Store:
         `view`: a name only after the reveal (T9), a relay handle only after
         the reveal or once the cab has left (T10), never a phone, never money
         (T13). Before that a co-rider is "Rider 2", with their luggage.
+
+        `past` comes in pages (T27): with `past_limit`, at most that many,
+        newest first, after the cursor `past_before`; `past_next` is the
+        cursor for the older ones, or None. Without it, every past trip.
         """
         self.regroup_due()
         self.settle_due()
         self._user(email)
+        now = self.clock()
+        # When each live, uncleared request leaves (T23 hides the cleared):
+        # its cab's time once grouped, its last offered time while waiting.
+        # Read as bare numbers first, so only the cards shown are built: the
+        # past only grows, and building every card read the whole history.
+        rows = self.db.query(
+            "SELECT * FROM requests WHERE email=? AND cleared=0 "
+            "AND state IN ('waiting','grouped') ORDER BY id DESC", (email,))
+        when = {r["id"]: r["departure"] for r in self.db.query(
+            "SELECT q.id, c.departure FROM requests q JOIN cabs c "
+            "ON c.id=q.cab_id WHERE q.email=? AND q.state='grouped'",
+            (email,))}
+        when.update({r["id"]: r["last"] for r in self.db.query(
+            "SELECT q.id, MAX(s.departure) AS last FROM requests q "
+            "JOIN request_slots s ON s.request_id=q.id WHERE q.email=? "
+            "AND q.state='waiting' GROUP BY q.id", (email,))})
+        # a waiting request whose every time passed is history, not a trip
+        # (#65); a grouped one once its cab has left
+        is_past = lambda r: (now >= when.get(r["id"], 0)   # noqa: E731
+                             if r["state"] == "grouped"
+                             else when.get(r["id"], 0) <= now)
+        live = [r for r in rows if not is_past(r)]
+        old = sorted((r for r in rows if is_past(r)),
+                     key=lambda r: (-when.get(r["id"], 0), -r["id"]))
+        if past_before:
+            mark = self._past_mark(past_before)
+            old = [r for r in old if (-when.get(r["id"], 0), -r["id"]) > mark]
+        if past_limit is not None:
+            past_limit = page_size(past_limit, self.PAST_PAGE,
+                                   self.PAST_PAGE_MAX)
+        shown = old if past_limit is None else old[:past_limit]
+        more = past_limit is not None and len(old) > past_limit
         trips, waiting, past = [], [], []
-        cleared = {r["id"] for r in self.db.query(
-            "SELECT id FROM requests WHERE email=? AND cleared=1", (email,))}
-        for req in self.requests_of(email):
-            if req.id in cleared:          # the student cleared it (T23)
-                continue
-            if req.is_waiting:
-                card = self._request_card(req)
-                # every offered time has passed: history, not a trip (#65)
-                (past if card["over"] else waiting).append(card)
-            elif req.is_grouped:
-                card = self._trip_card(email, req)
-                (past if card["departed"] else trips).append(card)
+        history = {r["id"] for r in shown}
+        context = self._card_context(
+            email, {r["cab_id"] for r in live + shown if r["cab_id"]})
+        for req in self._as_reqs(live + shown):
+            card = (self._request_card(req) if req.is_waiting
+                    else self._trip_card(email, req, context[req.trip_id]))
+            if req.id in history:
+                past.append(card)
+            else:
+                (waiting if req.is_waiting else trips).append(card)
         trips.sort(key=lambda t: t["departure"])
-        past.sort(key=lambda t: -t.get("departure", max(t.get("slots") or [0])))
-        return {"trips": trips, "requests": waiting, "past": past}
+        past.sort(key=lambda t: (-t.get("departure", max(t.get("slots") or [0])),
+                                 -t["request"]))
+        last = shown[-1] if more else None
+        return {"trips": trips, "requests": waiting, "past": past,
+                # the cursor for older past trips, or None (T27)
+                "past_next": (f"{when.get(last['id'], 0)!r}~{last['id']}"
+                              if last else None)}
+
+    PAST_PAGE = 20              # past trips per page over HTTP (T27)
+    PAST_PAGE_MAX = 100
+
+    @staticmethod
+    def _past_mark(cursor):
+        try:
+            at, rid = str(cursor).split("~")
+            at, rid = float(at), int(rid)
+            if not math.isfinite(at):
+                raise ValueError
+            return (-at, -rid)
+        except ValueError:
+            raise Error("that is not a page of your past trips")
 
     def clear_history(self, email):
         """Hide this student's finished trips from My trips (T23).
@@ -1311,7 +2398,7 @@ class Store:
         return len(done)
 
     def _request_card(self, req):
-        alone = self.fare(req.destination, 1)
+        alone = self.fare(req.destination, 1, vehicle=req.vehicle, reqs=[req])
         return {"request": req.id, "destination": req.destination,
                 "fare": {**alone, "full_cab_share": fares.split(
                     alone["total"],
@@ -1323,16 +2410,48 @@ class Store:
                 "party": req.party, "vehicle": req.vehicle,
                 "notice": req.notice}
 
-    def _trip_card(self, email, mine):
-        trip = self.trip(mine.trip_id)
+    def _card_context(self, email, cab_ids):
+        """What the trip cards of these cabs need, read for all of them at
+        once rather than a dozen queries per card (docs/scale-review.md):
+        each cab as a Trip with its members, who checked in, each member's
+        handle, and whom this student reported."""
+        if not cab_ids:
+            return {}
+        rows = self._in("SELECT * FROM requests WHERE state='grouped' "
+                        "AND cab_id IN ({}) ORDER BY id", cab_ids)
+        members = {}
+        # the score plays no part in a card, so it is not faded here
+        for m in self._as_reqs(rows, scored=False):
+            members.setdefault(m.trip_id, []).append(m)
+        handles = {r["email"]: r["handle"] for r in self._in(
+            "SELECT email, handle FROM users WHERE email IN ({})",
+            {r["email"] for r in rows} | {email}) if r["handle"]}
+        handle = lambda e: handles.get(e) or self._handle(e)   # noqa: E731
+        reported = {}
+        for r in self._in("SELECT cab_id, accused FROM reports WHERE "
+                          "reporter=? AND cab_id IN ({})", cab_ids,
+                          (handle(email),)):
+            reported.setdefault(r["cab_id"], set()).add(r["accused"])
+        checked = {r["id"]: r["checked_in"] for r in rows}
+        out = {}
+        for c in self._in("SELECT * FROM cabs WHERE id IN ({})", cab_ids):
+            out[c["id"]] = {
+                "trip": models.Trip(
+                    id=c["id"], destination=c["destination"],
+                    direction=c["direction"], departure=c["departure"],
+                    settled=bool(c["settled"]),
+                    members=members.get(c["id"], [])),
+                "handle": handle, "checked": checked,
+                "reported": reported.get(c["id"], set())}
+        return out
+
+    def _trip_card(self, email, mine, context):
+        trip = context["trip"]
         departed = self.clock() >= trip.departure
         fixed = self._fixed(trip.departure)
-        revealed = trip.everyone_accepted and fixed
-        reported = set()
-        if departed:
-            reported = {r["accused"] for r in self.db.query(
-                "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
-                (trip.id, self._handle(email)))}
+        revealed = fixed          # from 15 minutes before, for everyone (T9)
+        handle, checked = context["handle"], context["checked"]
+        reported = context["reported"] if departed else set()
         riders, n = [], 1
         for m in sorted(trip.members, key=lambda m: (m.email != email, m.id)):
             you = m.email == email
@@ -1342,7 +2461,7 @@ class Store:
                      "handbags": m.handbags, "suitcases": m.suitcases,
                      "party": m.party, "accepted": m.accepted}
             if not you and (revealed or departed):
-                rider["contact"] = self._handle(m.email)
+                rider["contact"] = handle(m.email)
             if not you and revealed:
                 rider["name"] = self.student(m.email).name
                 gender = self._user(m.email)["gender"]
@@ -1350,18 +2469,22 @@ class Store:
                     rider["gender"] = gender
             if not you and departed:
                 rider["reported"] = rider["contact"] in reported
-            rider["checked_in"] = bool(self._row(m.id)["checked_in"])
+            rider["checked_in"] = bool(checked.get(m.id))
             # where exactly (#56): a place, never a person, so the group sees it
             rider["place_note"] = self._row(m.id)["place_note"]
             riders.append(rider)
-        # seats are people (T22): mine start after everyone posted before me
-        seat = sum(m.party for m in trip.members if m.id < mine.id)
         return {"trip": trip.id, "request": mine.id,
-                "fare": self.fare(trip.destination, trip.riders, seat,
-                                  mine.party),
-                "checkin": self._checkin_card(self._row(mine.id),
-                                              self._cab(trip.id)),
-                "destination": trip.destination, "direction": trip.direction,
+                "fare": self.trip_fare(trip.members, mine, trip.direction),
+                # the cab's stops in order, and its final one (T26)
+                "stops": self._stops(trip.members, trip.direction,
+                                     mine.destination),
+                "final": trip.destination,
+                "checkin": self._checkin_card(
+                    {"checked_in": checked.get(mine.id),
+                     "destination": mine.destination,
+                     "direction": trip.direction},
+                    {"departure": trip.departure}),
+                "destination": mine.destination, "direction": trip.direction,
                 "departure": trip.departure, "riders": riders,
                 "vehicle": trip.vehicle, "people": trip.riders,   # T22
                 "seats_left": trip.seats_left, "handbags": trip.handbags,
@@ -1371,14 +2494,28 @@ class Store:
                 "rode": mine.rode, "settled": trip.settled,
                 "notice": mine.notice}
 
-    def my_requests(self, email):
+    def my_requests(self, email, limit=None, before=None):
         # Settle any ride whose window has passed. Issue #19 was exactly this
         # gap: close_attendance and decay_all existed but nothing ever called
         # them, so the penalty never actually applied in a running app. Doing
         # it on the read keeps the app free of a scheduler while still making
         # the rule real.
+        #
+        # A page at a time (T27): at most `limit` (every one with None),
+        # newest first, with ids below `before`.
         self.regroup_due()
         self.settle_due()
         self._user(email)
-        return [self.view(email, r["id"]) for r in self.db.query(
-            "SELECT id FROM requests WHERE email=? ORDER BY id DESC", (email,))]
+        sql, params = "SELECT id FROM requests WHERE email=?", [email]
+        if before:
+            try:
+                before = int(before)
+            except (TypeError, ValueError):
+                raise Error("that is not a page of your requests")
+            sql += " AND id<?"
+            params.append(before)
+        sql += " ORDER BY id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(whole_number(limit, "the page size"))
+        return [self.view(email, r["id"]) for r in self.db.query(sql, params)]

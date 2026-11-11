@@ -1088,10 +1088,24 @@ class T9_NeverRevealedEarly(unittest.TestCase):
         self.hidden(view)
         self.assertEqual(view["group"]["riders"], 2)
 
-    def test_fifteen_minutes_one_not_accepted(self):
-        self.s.accept(A, self.a)
+    def test_fifteen_minutes_with_nobody_tapping_accept(self):
+        """T9 amended: there is no Accept step; a seat is accepted when it
+        is taken, so at 15 minutes everyone in the cab is revealed."""
         at(self.s, SLOT, 15)
-        self.hidden(self.s.view(A, self.a))
+        view = self.s.view(A, self.a)
+        self.assertTrue(view["group"]["revealed"])
+        self.assertEqual(view["group"]["partners"],
+                         [{"name": "bhav", "contact": self.s._handle(B)}])
+
+    def test_a_rider_seated_by_the_final_regroup_is_revealed_too(self):
+        s = fresh(A, B, C, D, E)
+        set_score(s, E, 40)
+        ids = {e: post(s, e) for e in (E, A, B, C)}
+        at(s, SLOT, 60)
+        post(s, D)                                  # E is pushed out (T8)
+        at(s, SLOT, 15)
+        s.regroup_due()                             # and seated again (T20)
+        self.assertTrue(s.view(E, ids[E])["group"]["revealed"])
 
     def test_fifteen_minutes_all_accepted(self):
         self.s.accept(A, self.a)
@@ -1597,15 +1611,26 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         self.settled(s, a)
         self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
-    def test_a_lone_report_against_someone_who_confirmed_does_nothing(self):
-        """A report alone must not cost anyone anything - otherwise one rider
-        could take 25 points off another on their word."""
+    def test_a_lone_report_against_someone_who_checked_in_does_nothing(self):
+        """T17 amended: tapping "I took this ride" cost nothing, so it no
+        longer cancels a report; a GPS check-in still does (T18)."""
+        from app import checkin
+        s, a, b = self.grouped()
+        at(s, SLOT, 5)
+        s.check_in(B, b, *checkin.campus_point())
+        self.after_departure(s)
+        with self.assertRaises(Error):        # a checked-in rider cannot be reported
+            s.report_no_show(A, a, s._handle(B))
+        self.settled(s, a)
+        self.assertEqual(s.score(B), credibility.START + credibility.RODE_REWARD)
+
+    def test_tapping_confirm_no_longer_cancels_a_report(self):
         s, a, b = self.grouped()
         self.after_departure(s)
-        s.confirm_ride(B, b)
+        s.confirm_ride(B, b)                  # B taps it, but never came
         s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START)
+        self.assertEqual(s.score(B), credibility.START + credibility.NO_SHOW_PENALTY)
 
     def test_forgetting_to_confirm_is_not_punished_on_its_own(self):
         s, a, _ = self.grouped()
@@ -1729,10 +1754,11 @@ class T4_APastTripIsNotShownAsUpcoming(unittest.TestCase):
         self.assertIn("mine.trips.length + mine.requests.length", page)
 
 
-class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
-    """T17 as amended: riding earns 10 back and a reported no-show costs 20.
-    +2 was too small to notice and made recovering from a late cancel take
-    five rides; with +10 one good ride undoes one late cancel."""
+class T17_ARideEarns5ANoShowCosts20(unittest.TestCase):
+    """T17 as amended twice: a ride earns 5 back (it was 2, then 10) and a
+    reported no-show costs 20. With +10 nearly everyone above a chronic
+    no-show sat at 100 and the score could not tell reliable riders from
+    cheaters; +5 leaves room, and two good rides undo one late cancel."""
 
     def settle(self, s, a_rode, report_b):
         a, b = post(s, A), post(s, B)
@@ -1745,34 +1771,35 @@ class T17_ARideEarns10ANoShowCosts20(unittest.TestCase):
         s.my_requests(A)
 
     def test_the_numbers(self):
-        self.assertEqual(credibility.RODE_REWARD, 10)
+        self.assertEqual(credibility.RODE_REWARD, 5)
         self.assertEqual(credibility.NO_SHOW_PENALTY, -20)
 
-    def test_a_confirmed_ride_earns_10(self):
+    def test_a_confirmed_ride_earns_5(self):
         s = fresh(A, B)
         set_score(s, A, 60)
         self.settle(s, a_rode=True, report_b=False)
-        self.assertEqual(s.score(A), 70)
+        self.assertEqual(s.score(A), 65)
 
     def test_a_reported_no_show_costs_20(self):
         s = fresh(A, B)
         self.settle(s, a_rode=True, report_b=True)
         self.assertEqual(s.score(B), credibility.START - 20)
 
-    def test_one_ride_undoes_one_late_cancel(self):
+    def test_two_rides_undo_one_late_cancel(self):
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         at(s, SLOT, 60)
-        s.cancel(A, a)                                  # 100 -> 90
+        s.cancel(A, a)                                  # 70 -> 60
         s.cancel(B, b)
-        s.box["t"] = NOW + 24 * HOUR
-        slot = SLOT + 24 * HOUR
-        a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
-        s.box["t"] = slot + MIN
-        s.confirm_ride(A, a)
-        s.box["t"] = slot + 3 * HOUR
-        s.my_requests(A)
-        self.assertEqual(s.score(A), credibility.START)  # 90 -> 100
+        for day in (1, 2):
+            s.box["t"] = NOW + day * 24 * HOUR
+            slot = SLOT + day * 24 * HOUR
+            a, b = post(s, A, slots=(slot,)), post(s, B, slots=(slot,))
+            s.box["t"] = slot + MIN
+            s.confirm_ride(A, a)
+            s.box["t"] = slot + 3 * HOUR
+            s.my_requests(A)
+        self.assertEqual(s.score(A), credibility.START)  # 60 -> 65 -> 70
 
 
 class T17_TheTripViewOffersConfirmAndReport(unittest.TestCase):
@@ -2300,7 +2327,7 @@ class T9_MyTripsShowsObjectsAndHidesWhoUntilTheReveal(unittest.TestCase):
         other = ride["riders"][1]
         self.assertEqual(other["contact"], self.s._handle(B))
         self.assertFalse(other["reported"])
-        self.assertNotIn("name", other)           # not accepted: never revealed
+        self.assertEqual(other["name"], "bhav")   # T9: revealed once fixed
         self.s.report_no_show(A, self.a, other["contact"])
         self.assertTrue(self.s.my_trips(A)["past"][0]["riders"][1]["reported"])
 
@@ -2556,6 +2583,7 @@ class T19_EstimatedFareAndShare(unittest.TestCase):
         s = fresh()
         started = []
         s.keep_routes_warm = lambda: started.append(1)
+        s.keep_legs_warm = lambda: None       # the second half of the job (T26)
         app = live(self, s)
         app.call("GET", "/places")
         self.assertEqual(started, [])                 # not outside Azure
@@ -2887,8 +2915,540 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
                               session=app.sign_in(B))
         self.assertEqual(code, 200)
         self.assertEqual(len(json.loads(text)["rides"]), 1)
-        self.assertNotIn("asha", text)
+        import re                     # whole words: "rakshashakti" contains "asha"
+        self.assertIsNone(re.search(r"\basha\b|@iitgn|relay-", text))
 
+
+class T27_LongListsComeAPageAtATime(unittest.TestCase):
+    """T27: the feed, past trips, a chat and the request list grow with
+    every rider, so each comes a page at a time with a cursor for the next;
+    following the cursors gives exactly the whole list, in the same order."""
+
+    def feed(self):
+        s = fresh(A, B, C, D, E, F)
+        # five rides spread over weeks, so a page has to look further ahead;
+        # B waits with two times a week apart, one ride offering both (T26)
+        s.first = post(s, A, slots=(SLOT,))
+        post(s, B, slots=(SLOT + HOUR, SLOT + 9 * DAY))
+        post(s, C, slots=(SLOT + 3 * DAY,), destination="airport")
+        post(s, F, slots=(SLOT + 9 * DAY,), destination="airport")
+        post(s, E, slots=(SLOT + 20 * DAY,), direction="to_campus")
+        return s
+
+    def pages(self, s, email, limit, **kw):
+        seen, after = [], None
+        while True:
+            page = s.browse_page(email, limit=limit, after=after, **kw)
+            self.assertLessEqual(len(page["rides"]), limit)
+            seen.append(page["rides"])
+            after = page["next"]
+            if after is None:
+                return seen
+
+    def test_feed_pages_add_up_to_the_whole_feed(self):
+        s = self.feed()
+        whole = s.browse(D)
+        self.assertEqual(len(whole), 5)
+        self.assertEqual(whole[1]["times"], [SLOT + HOUR, SLOT + 9 * DAY])
+        for limit in (1, 2, 3, 4, 5, 50):
+            pages = self.pages(s, D, limit)
+            self.assertEqual([r for p in pages for r in p], whole)
+            self.assertEqual(len(pages), max(1, -(-len(whole) // limit)))
+        self.assertEqual([r for p in self.pages(s, D, 2,
+                                                direction="from_campus")
+                          for r in p], s.browse(D, "from_campus"))
+
+    def test_the_default_page_and_the_cap(self):
+        s = self.feed()
+        page = s.browse_page(D)
+        self.assertEqual((page["rides"], page["next"]), (s.browse(D), None))
+        self.assertEqual(s.FEED_PAGE, 50)
+        s.FEED_PAGE_MAX = 3                     # the cap applies to any ask
+        self.assertEqual(len(s.browse_page(D, limit=1000)["rides"]), 3)
+        for bad in (0, -1, "x", 2.5, True):
+            with self.assertRaises(Error):
+                s.browse_page(D, limit=bad)
+        for bad in ("nope", "1~kudasan", "nan~a~b~c", "1~kudasan~up~cab"):
+            with self.assertRaises(Error):
+                s.browse_page(D, after=bad)
+
+    def test_a_ride_going_between_pages_skips_and_repeats_nothing(self):
+        s = self.feed()
+        first = s.browse_page(D, limit=2)
+        self.assertEqual([r["departure"] for r in first["rides"]],
+                         [SLOT, SLOT + HOUR])
+        s.cancel(A, s.first)                 # a ride on the first page goes
+        rest = s.browse_page(D, limit=50, after=first["next"])["rides"]
+        self.assertEqual([r["departure"] for r in rest],
+                         [SLOT + 3 * DAY, SLOT + 9 * DAY, SLOT + 20 * DAY])
+
+    def test_past_trips_newest_first_a_page_at_a_time(self):
+        s = fresh(A, B)
+        rides = []
+        for k in range(3):                       # three rides, a day apart
+            rides.append(post(s, A, slots=(SLOT + k * DAY,)))
+            post(s, B, slots=(SLOT + k * DAY,))
+        lone = post(s, A, slots=(SLOT + 4 * DAY,))   # nobody joins: expires
+        s.box["t"] = SLOT + 5 * DAY
+        whole = [x["request"] for x in s.my_trips(A)["past"]]
+        self.assertEqual(whole, [lone] + rides[::-1])
+        self.assertIsNone(s.my_trips(A)["past_next"])
+        got, cursor = [], None
+        while True:
+            out = s.my_trips(A, past_limit=2, past_before=cursor)
+            self.assertLessEqual(len(out["past"]), 2)
+            got += [x["request"] for x in out["past"]]
+            cursor = out["past_next"]
+            if cursor is None:
+                break
+        self.assertEqual(got, whole)
+        with self.assertRaises(Error):
+            s.my_trips(A, past_limit=2, past_before="yesterday")
+
+    def test_a_chat_shows_the_latest_and_loads_older(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        for k in range(5):
+            s.box["t"] = NOW + k * MIN
+            s.send_message(A if k % 2 else B, a if k % 2 else b, f"m{k}")
+        self.assertEqual([m["body"] for m in s.messages(A, a)],
+                         ["m0", "m1", "m2", "m3", "m4"])
+        page = s.messages_page(A, a, limit=2)
+        self.assertEqual([m["body"] for m in page["messages"]], ["m3", "m4"])
+        older = s.messages_page(A, a, limit=2, before=page["older"])
+        self.assertEqual([m["body"] for m in older["messages"]], ["m1", "m2"])
+        oldest = s.messages_page(A, a, limit=2, before=older["older"])
+        self.assertEqual(([m["body"] for m in oldest["messages"]],
+                          oldest["older"]), (["m0"], None))
+        self.assertNotIn("@iitgn", repr(page))
+        with self.assertRaises(NotYours):
+            s.messages_page(B, a, limit=2)
+
+    def test_over_http(self):
+        s = self.feed()
+        app = live(self, s)
+        d = app.sign_in(D)
+        code, text = app.call("GET", "/browse?limit=3", session=d)
+        first = json.loads(text)
+        self.assertEqual((code, len(first["rides"])), (200, 3))
+        from urllib.parse import quote
+        rest = json.loads(app.call(
+            "GET", f"/browse?limit=50&after={quote(first['next'])}",
+            session=d)[1])
+        self.assertEqual(first["rides"] + rest["rides"], s.browse(D))
+        self.assertIsNone(rest["next"])
+        self.assertEqual(app.call("GET", "/browse?limit=0", session=d)[0], 400)
+        self.assertEqual(app.call("GET", "/browse?after=x", session=d)[0], 400)
+        trips = json.loads(app.call("GET", "/trips?past_limit=1",
+                                    session=d)[1])
+        self.assertIn("past_next", trips)
+        reqs = json.loads(app.call("GET", "/requests?limit=1",
+                                   session=app.sign_in(A))[1])
+        self.assertEqual((len(reqs["requests"]), reqs["next"]), (1, None))
+        self.assertEqual(app.call("GET", "/browse", session=None)[0], 401)
+
+    def test_chat_and_requests_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        sa, sb = app.sign_in(A), app.sign_in(B)
+        trip = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        ra = json.loads(app.call("POST", "/requests", trip, sa)[1])["request"]
+        app.call("POST", "/requests", trip, sb)
+        for k in range(3):
+            s.box["t"] = NOW + k * MIN
+            app.call("POST", f"/requests/{ra}/messages", {"body": f"m{k}"}, sa)
+        page = json.loads(app.call(
+            "GET", f"/requests/{ra}/messages?limit=2", session=sa)[1])
+        self.assertEqual([m["body"] for m in page["messages"]], ["m1", "m2"])
+        from urllib.parse import quote
+        older = json.loads(app.call(
+            "GET", f"/requests/{ra}/messages?limit=2&before="
+                   f"{quote(page['older'])}", session=sa)[1])
+        self.assertEqual(([m["body"] for m in older["messages"]],
+                          older["older"]), (["m0"], None))
+        for k in range(2):
+            app.call("POST", "/requests", {**trip, "slots": [LATER + k * HOUR]},
+                     sa)
+        first = json.loads(app.call("GET", "/requests?limit=2", session=sa)[1])
+        self.assertEqual(len(first["requests"]), 2)
+        rest = json.loads(app.call(
+            "GET", f"/requests?limit=2&before={first['next']}", session=sa)[1])
+        self.assertEqual([r["request"] for r in first["requests"] + rest["requests"]],
+                         sorted([r["request"] for r in first["requests"]
+                                 + rest["requests"]], reverse=True))
+        self.assertEqual((len(rest["requests"]), rest["next"]), (1, None))
+
+    def test_the_page_loads_more_rides_older_trips_and_older_messages(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("data-feed-more", page)
+        self.assertIn("&after=", page)
+        self.assertIn("data-older-trips", page)
+        self.assertIn("past_before=", page)
+        self.assertIn("data-older", page)
+        self.assertIn("?before=", page)
+
+
+class T28_NothingAClientSendsIsUnbounded(unittest.TestCase):
+    """T28: one request cannot make the server read or store without limit:
+    a body over MAX_BODY is refused unread, and a trip offers at most
+    MAX_SLOTS times."""
+
+    def raw(self, app, head):
+        import socket
+        host, port = app.base.replace("http://", "").split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as c:
+            c.sendall(head.encode())
+            data = b""
+            while True:
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return int(data.split()[1]), data
+
+    def test_a_huge_body_is_refused_unread(self):
+        from app.server import MAX_BODY
+        s = fresh()
+        app = live(self, s)
+        token = app.sign_in(A)
+        code, data = self.raw(app, (
+            "POST /requests HTTP/1.1\r\nHost: x\r\n"
+            f"Authorization: Bearer {token}\r\n"
+            f"Content-Length: {10 ** 9}\r\n\r\n{{}}"))
+        self.assertEqual(code, 413)
+        self.assertIn(b"error", data)
+        self.assertEqual(count(s, "requests"), 0)
+        code, _ = self.raw(app, ("POST /signin HTTP/1.1\r\nHost: x\r\n"
+                                 "Content-Length: lots\r\n\r\n"))
+        self.assertEqual(code, 400)
+        # a body just under the limit is still read and answered
+        code, _ = app.call("POST", "/requests", {"pad": "x" * (MAX_BODY - 200)},
+                           token)
+        self.assertEqual(code, 400)               # no destination: refused
+
+    def test_a_connection_that_never_finishes_is_dropped(self):
+        import socket
+        import time
+        from app import server
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 0.5):
+            app = live(self, fresh())
+        host, port = app.base.replace("http://", "").split(":")
+        with socket.create_connection((host, int(port)), timeout=5) as c:
+            c.sendall(b"GET /config HTTP/1.1\r\nHost: x\r\n")   # never ends
+            started = time.monotonic()
+            self.assertEqual(c.recv(1024), b"")         # the server hung up
+            self.assertLess(time.monotonic() - started, 4)
+
+    def test_at_most_max_slots_times(self):
+        from app.store import MAX_SLOTS
+        s = fresh(A)
+        too_many = [SLOT + k * HOUR for k in range(MAX_SLOTS + 1)]
+        with self.assertRaises(Error):
+            post(s, A, slots=too_many)
+        self.assertEqual(count(s, "requests"), 0)
+        rid = post(s, A, slots=too_many[:MAX_SLOTS])
+        self.assertEqual(len(s.view(A, rid)["slots"]), MAX_SLOTS)
+
+
+class Scale_ReadsDoNotWaitForAWrite(unittest.TestCase):
+    """On Postgres, reads outside a write go to a small pool of connections
+    (docs/scale-review.md), so one slow write does not stall every page
+    load; the write still sees its own changes and commits all or nothing.
+    SQLite keeps one connection, so this only runs on Postgres."""
+
+    def setUp(self):
+        self.s = fresh(A)
+        if not self.s.db.readers:
+            self.skipTest("one shared connection (SQLite or DB_POOL=1)")
+
+    def test_a_read_goes_ahead_while_a_write_is_open(self):
+        s = self.s
+        inside, done = threading.Event(), threading.Event()
+
+        def writer():
+            with s.lock:
+                s.db.execute("UPDATE users SET name='Mid write' WHERE email=?",
+                             (A,))
+                # the writer sees its own change before it commits
+                self.seen = s.db.one("SELECT name FROM users WHERE email=?",
+                                     (A,))["name"]
+                inside.set()
+                done.wait(5)
+        t = threading.Thread(target=writer)
+        t.start()
+        self.assertTrue(inside.wait(5))
+        try:
+            # not blocked by the open write, and never sees it half-done
+            self.assertEqual(s.db.one("SELECT name FROM users WHERE email=?",
+                                      (A,))["name"], "asha")
+        finally:
+            done.set()
+            t.join(5)
+        self.assertEqual(self.seen, "Mid write")
+        self.assertEqual(s.db.one("SELECT name FROM users WHERE email=?",
+                                  (A,))["name"], "Mid write")
+
+
+class T26_RidersOnTheWayShareOneRide(unittest.TestCase):
+    """T26: riders to stops on one route from campus share a vehicle, are
+    dropped (or picked up) in order along it, and split the fare leg by
+    leg. Stops on diverging branches never share."""
+
+    def test_on_the_way_shares_and_diverging_branches_never(self):
+        from app import places
+        # kudasan is on the way to sargasan, in either order of asking
+        self.assertTrue(places.can_share("kudasan", "sargasan"))
+        self.assertTrue(places.can_share("sargasan", "kudasan"))
+        self.assertTrue(places.one_route(
+            ["rakshashakti", "sargasan", "kudasan", "dholakuva_metro"]))
+        # the airport and kudasan part at rakshashakti: no detour allowed
+        for a, b in (("airport", "kudasan"), ("gift_city", "dholakuva_metro"),
+                     ("sabarmati", "sargasan"), ("maninagar", "airport")):
+            self.assertFalse(places.can_share(a, b), (a, b))
+            self.assertFalse(places.one_route([a, b]), (a, b))
+        self.assertFalse(places.one_route(["rakshashakti", "kudasan", "airport"]))
+        Req = matching.Req
+        on = [Req(1, "kudasan", "from_campus", [SLOT]),
+              Req(2, "sargasan", "from_campus", [SLOT])]
+        self.assertTrue(matching.fits(on))
+        self.assertFalse(matching.fits(
+            on + [Req(3, "airport", "from_campus", [SLOT])]))
+
+    def trip(self, *dests):
+        from app import models
+        members = [models.Request(id=i, email=e, destination=d,
+                                  direction="from_campus", slots=(SLOT,),
+                                  handbags=0, suitcases=0, state="grouped")
+                   for i, (e, d) in enumerate(zip((A, B, C), dests), 1)]
+        return models.Trip(id=1, destination=dests[-1],
+                           direction="from_campus", departure=SLOT,
+                           members=members)
+
+    def req(self, dest):
+        from app import models
+        return models.Request(id=9, email=D, destination=dest,
+                              direction="from_campus", slots=(SLOT,),
+                              handbags=0, suitcases=0, state="waiting")
+
+    def test_the_trip_is_still_the_one_seating_rule(self):
+        t = self.trip("kudasan", "sargasan")
+        for ok in ("dholakuva_metro", "rakshashakti", "kudasan",
+                   "sargasan", "gandhinagar_capital"):
+            self.assertIsNone(t.refusal(self.req(ok)), ok)
+        for no in ("airport", "gift_city", "sabarmati"):
+            self.assertIn("route", t.refusal(self.req(no)), no)
+        self.assertEqual(t.stops, ["kudasan", "sargasan"])
+
+    def three(self, direction="from_campus"):
+        s = fresh(A, B, C, D)
+        ids = {e: post(s, e, destination=d, direction=direction)
+               for e, d in ((A, "rakshashakti"), (B, "kudasan"),
+                            (C, "sargasan"))}
+        return s, ids
+
+    def test_three_stops_ride_together_and_the_cab_ends_at_the_farthest(self):
+        s, ids = self.three()
+        self.assertEqual(sorted(s.group_of(ids[A])), sorted(ids.values()))
+        cab = s._row(ids[A])["cab_id"]
+        self.assertEqual(s.trip(cab).destination, "sargasan")
+        d = post(s, D, destination="airport")       # another branch
+        self.assertIsNone(s.group_of(d))
+
+    def test_drop_order_out_and_pick_up_order_back(self):
+        for way, order in (("from_campus", ["rakshashakti", "kudasan", "sargasan"]),
+                           ("to_campus", ["sargasan", "kudasan", "rakshashakti"])):
+            s, ids = self.three(way)
+            card = s.my_trips(B)["trips"][0]
+            self.assertEqual([x["place"] for x in card["stops"]], order, way)
+            self.assertEqual([x["you"] for x in card["stops"]],
+                             [p == "kudasan" for p in order])
+            self.assertEqual(card["destination"], "kudasan")   # B's own stop
+            self.assertEqual(card["final"], "sargasan")
+            legs = card["fare"]["legs"]
+            first = legs[0]["from"] if way == "from_campus" else legs[-1]["to"]
+            self.assertEqual(first, "iitgn")
+            self.assertEqual(len(legs), 3)
+
+    def test_the_final_stop_follows_the_farthest_rider(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)                       # both to kudasan
+        cab = s._row(a)["cab_id"]
+        self.assertEqual(s.trip(cab).destination, "kudasan")
+        c = post(s, C, destination="gandhinagar_capital")   # farther on
+        self.assertEqual(s._row(c)["cab_id"], cab)
+        self.assertEqual(s.trip(cab).destination, "gandhinagar_capital")
+        s.cancel(C, c)                                      # and back again
+        self.assertEqual(s.trip(cab).destination, "kudasan")
+
+    def test_per_leg_split_adds_up_and_an_early_stop_pays_less(self):
+        from app import fares
+        fare, shares, legs = fares.by_legs([9.0, 3.0, 3.0],
+                                           [(0, 1), (1, 1), (2, 1)])
+        self.assertEqual(fare, fares.total(15.0))
+        self.assertEqual(sum(shares), fare)
+        self.assertLess(shares[0], shares[1])
+        self.assertLess(shares[1], shares[2])
+        self.assertEqual([n for _, n in legs], [3, 2, 1])
+        # a rider dropped early pays nothing for the legs after their stop
+        _, longer, _ = fares.by_legs([9.0, 3.0, 10.0],
+                                     [(0, 1), (1, 1), (2, 1)])
+        self.assertEqual(longer[:2], shares[:2])
+        # the flag-down is on the campus leg, shared by everyone aboard
+        # (within a rupee: leg costs are scaled to the whole-rupee fare)
+        self.assertAlmostEqual(legs[0][0], fares.BASE + 9.0 * fares.PER_KM, delta=1)
+        # one stop is the plain equal split, people counted (T19, T22)
+        for km, riders in ((10, [(0, 1)] * 3), (7.3, [(0, 2), (0, 1)])):
+            fare, shares, _ = fares.by_legs([km], riders)
+            each = fares.split(fare, sum(p for _, p in riders))
+            self.assertEqual(shares[0], sum(each[:riders[0][1]]))
+            self.assertEqual(sum(shares), fare)
+        with self.assertRaises(ValueError):
+            fares.by_legs([], [(0, 1)])
+
+    def test_an_auto_is_split_by_leg_on_its_own_rate_card(self):
+        from app import fares
+        fare, shares, legs = fares.by_legs([9.0, 3.0], [(0, 1), (1, 1)], "auto")
+        self.assertEqual(fare, fares.total(12.0, "auto"))       # 25 + 20 x 10.8
+        self.assertEqual(sum(shares), fare)
+        self.assertLess(shares[0], shares[1])
+        self.assertAlmostEqual(legs[0][0], 25 + 20 * (9.0 - 1.2), delta=1)
+        self.assertAlmostEqual(legs[1][0], 20 * 3.0, delta=1)
+
+    def test_each_rider_sees_their_share_and_saving_against_going_alone(self):
+        s, ids = self.three()
+        cards = {e: s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C)}
+        total = cards[A]["total"]
+        self.assertTrue(all(f["total"] == total for f in cards.values()))
+        self.assertEqual(sum(f["your_share"] for f in cards.values()), total)
+        self.assertLess(cards[A]["your_share"], cards[B]["your_share"])
+        self.assertLess(cards[B]["your_share"], cards[C]["your_share"])
+        for e, f in cards.items():
+            self.assertEqual(f["alone"], s.fare(f["stop"], 1)["total"])
+            self.assertEqual(f["you_save"], f["alone"] - f["your_share"])
+            self.assertGreater(f["you_save"], 0, e)
+        # A rides only the first leg and pays nothing beyond it
+        legs = cards[A]["legs"]
+        self.assertEqual([l["you"] for l in legs], [True, False, False])
+        self.assertEqual([l["people"] for l in legs], [3, 2, 1])
+        self.assertEqual(legs[1]["your_part"] + legs[2]["your_part"], 0)
+
+    def test_legs_use_road_distances_when_the_maps_service_has_them(self):
+        from app import places
+        s = fresh(A, B)
+        km, source = s.leg_km("kudasan", "sargasan")
+        self.assertEqual(source, "estimate")
+        self.assertGreater(km, 0)
+        self.assertEqual(s.leg_km("iitgn", "kudasan"), s.route_km("kudasan"))
+        self.assertEqual(s.warm_legs(lambda a, b: None),
+                         len(places.ancestor_pairs()))
+        self.assertEqual(s.warm_legs(lambda a, b: 3.3), 0)
+        self.assertEqual(s.leg_km("kudasan", "sargasan"), (3.3, "maps"))
+        self.assertEqual(count(s, "route_legs"), len(places.ancestor_pairs()))
+        self.assertNotIn(("kudasan", "airport"), places.ancestor_pairs())
+        s.warm_routes(lambda a, b: 8.0)
+        post(s, A, destination="kudasan")
+        post(s, B, destination="sargasan")
+        fare = s.my_trips(B)["trips"][0]["fare"]
+        self.assertEqual((fare["km"], fare["source"]), (11.3, "maps"))
+
+    def test_the_regroup_at_the_freeze_respects_routes(self):
+        from app import places
+        Req = matching.Req
+        rs = [Req(i, d, "from_campus", (SLOT,), score=sc, created=i)
+              for i, (d, sc) in enumerate((("kudasan", 100), ("airport", 95),
+                                           ("sargasan", 90), ("airport", 85),
+                                           ("dholakuva_metro", 80)))]
+        groups, alone = matching.regroup(rs)
+        self.assertEqual(alone, [])
+        for g in groups:
+            self.assertTrue(matching.on_one_route(g), g)
+        s = fresh(A, B, C, D)
+        for e, sc in ((A, 100), (B, 95), (C, 90), (D, 85)):
+            set_score(s, e, sc)
+        ids = {e: post(s, e, destination=d) for e, d in
+               ((A, "kudasan"), (B, "airport"), (C, "sargasan"), (D, "airport"))}
+        at(s, SLOT, 15)
+        s.regroup_due()
+        cabs = {}
+        for e, rid in ids.items():
+            self.assertEqual(s._row(rid)["state"], "grouped", e)
+            cabs.setdefault(s._row(rid)["cab_id"], []).append(
+                s._row(rid)["destination"])
+        self.assertEqual(sorted(sorted(v) for v in cabs.values()),
+                         [["airport", "airport"], ["kudasan", "sargasan"]])
+        for cab, stops in cabs.items():
+            self.assertEqual(s.trip(cab).destination, places.farthest(stops))
+
+    def test_the_feed_lists_rides_going_past_your_stop(self):
+        s = fresh(A, B, D)
+        b = post(s, B, destination="sargasan")
+        whole = s.browse(D, "from_campus")
+        self.assertEqual([(r["destination"], r["final"]) for r in whole],
+                         [("sargasan", "sargasan")])
+        mine = s.browse(D, "from_campus", to="kudasan")
+        self.assertEqual([(r["destination"], r["final"]) for r in mine],
+                         [("kudasan", "sargasan")])
+        self.assertEqual([(x["place"], x["you"]) for x in mine[0]["stops"]],
+                         [("kudasan", True), ("sargasan", False)])
+        self.assertLess(mine[0]["fare"]["your_share"],
+                        whole[0]["fare"]["your_share"])
+        # going on past the ride's last stop extends it
+        on = s.browse(D, "from_campus", to="gandhinagar_capital")
+        self.assertEqual([r["final"] for r in on], ["gandhinagar_capital"])
+        self.assertEqual(s.browse(D, "from_campus", to="airport"), [])
+        self.assertEqual([o["departure"] for o in
+                          s.open_slots(D, "kudasan", "from_campus")], [SLOT])
+        self.assertEqual(s.open_slots(D, "airport", "from_campus"), [])
+        with self.assertRaises(Error):
+            s.browse(D, to="mumbai")
+        d = s.join_time(D, "kudasan", "from_campus", SLOT)
+        self.assertEqual(sorted(s.group_of(d)), sorted([b, d]))
+        self.assertEqual(s.trip(s._row(d)["cab_id"]).destination, "sargasan")
+
+    def test_nothing_names_who_is_going(self):
+        s = fresh(B, C, D, E)
+        post(s, B, destination="kudasan")
+        post(s, C, destination="sargasan")
+        e = post(s, E, destination="kudasan", slots=(LATER,))
+        texts = [repr(s.browse(D)), repr(s.browse(D, to="kudasan")),
+                 repr(s.open_slots(D, "dholakuva_metro", "from_campus")),
+                 repr(s.my_trips(B)), repr(s.view(E, e))]
+        for text in texts:
+            for leak in ("@", "relay-", "bhav", "chit", "esha",
+                         s._handle(C), s._handle(B)):
+                self.assertNotIn(leak, text)
+
+    def test_coming_back_each_rider_checks_in_at_their_own_stop(self):
+        from app import places
+        s = fresh(A, B)
+        a = post(s, A, destination="kudasan", direction="to_campus")
+        b = post(s, B, destination="sargasan", direction="to_campus")
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        at(s, SLOT, 5)
+        with self.assertRaises(Error):
+            s.check_in(A, a, *places.coords("sargasan"))
+        self.assertEqual(s.check_in(A, a, *places.coords("kudasan")), "checked in")
+        self.assertEqual(s.check_in(B, b, *places.coords("sargasan")), "checked in")
+
+    def test_over_http(self):
+        s = fresh(A, B)
+        post(s, A, destination="sargasan")
+        app = live(self, s)
+        sb = app.sign_in(B)
+        code, text = app.call("GET", "/browse?direction=from_campus&to=kudasan",
+                              session=sb)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(json.loads(text)["rides"][0]["final"], "sargasan")
+        self.assertEqual(app.call("GET", "/browse?to=nowhere", session=sb)[0], 400)
+        self.assertEqual(app.call("GET", "/browse?to=kudasan")[0], 401)
+
+    def test_the_page_shows_the_stops_and_each_leg(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        for needle in ("function routeList", "here</span>", "function legRows",
+                       "your stop</span>", "&to=", "data-feed-to"):
+            self.assertIn(needle, page)
 
 
 class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
@@ -3033,6 +3593,846 @@ class T1_TwoSignInsAtOnceBothSucceed(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
         self.assertEqual(count(s, "users"), 1)
+
+
+class T19_EachVehicleHasItsOwnRates(unittest.TestCase):
+    def test_cab_and_auto_rate_cards(self):
+        from app import fares
+        self.assertEqual(fares.total(10, "cab"), 60 + 165)          # 60 + 16.5 x 10
+        self.assertEqual(fares.total(1, "auto"), 25)               # inside 1.2 km
+        self.assertEqual(fares.total(1.2, "auto"), 25)
+        self.assertEqual(fares.total(5.2, "auto"), 25 + 80)         # 4 km more at 20
+        self.assertEqual(fares.total(10), fares.total(10, "cab"))   # cab is the default
+
+    def test_an_auto_trip_is_priced_as_an_auto_everywhere(self):
+        from app import fares
+        s = fresh(A, B, C)
+        s.post_request(A, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        b = s.post_request(B, "gift_city", "from_campus", [SLOT], 0, 0, 1, "auto")
+        km = s.route_km("gift_city")[0]
+        trip = s.my_trips(B)["trips"][0]["fare"]
+        self.assertEqual((trip["vehicle"], trip["total"]),
+                         ("auto", fares.total(km, "auto")))
+        ride = s.browse(C)[0]
+        self.assertEqual(ride["vehicle"], "auto")
+        self.assertEqual(ride["fare"]["total"], fares.total(km, "auto"))
+        c = s.post_request(C, "airport", "from_campus", [LATER], 0, 0, 1, "auto")
+        wait = s.my_trips(C)["requests"][0]["fare"]
+        self.assertEqual(wait["full_cab_share"],
+                         fares.split(wait["total"], matching.VEHICLES["auto"]["seats"])[-1])
+        self.assertTrue(b and c)
+
+    def test_rates_can_be_overridden(self):
+        import importlib
+        from app import fares
+        with mock.patch.dict("os.environ", {"AUTO_FARE_PER_KM": "18",
+                                            "FARE_PER_KM": "14"}):
+            importlib.reload(fares)
+            self.assertEqual(fares.RATES["auto"]["per_km"], 18)
+            self.assertEqual(fares.PER_KM, 14)
+        importlib.reload(fares)
+        self.assertEqual(fares.RATES["auto"]["per_km"], 20)
+
+
+
+class T24_SeveralTimesAreOneRideInTheFeed(unittest.TestCase):
+    """Someone waiting with three times showed as three rides: the feed looked
+    fuller than it was, and two people joining two of the times could not
+    both ride with them."""
+
+    def test_one_waiting_student_with_three_times_is_one_ride(self):
+        s = fresh(A, B, C)
+        post(s, A, slots=(SLOT, LATER, LATER + HOUR))
+        rides = s.browse(B)
+        self.assertEqual(len(rides), 1)
+        self.assertEqual(rides[0]["times"], [SLOT, LATER, LATER + HOUR])
+        self.assertEqual(rides[0]["departure"], SLOT)
+        self.assertEqual(rides[0]["going"], 1)
+
+    def test_joining_one_time_groups_you_and_the_ride_becomes_one_cab(self):
+        s = fresh(A, B, C)
+        a = post(s, A, slots=(SLOT, LATER, LATER + HOUR))
+        b = s.join_time(B, "kudasan", "from_campus", LATER)
+        self.assertEqual(sorted(s.group_of(a)), sorted([a, b]))
+        rides = s.browse(C)
+        self.assertEqual([(r["departure"], r["times"], r["going"]) for r in rides],
+                         [(LATER, [LATER], 2)])
+
+    def test_two_students_waiting_are_two_rides_and_a_cab_keeps_one_time(self):
+        s = fresh(A, B, C, D, E)
+        post(s, A, slots=(SLOT, LATER))
+        post(s, B, slots=(SLOT + 3 * HOUR, LATER + 3 * HOUR),
+             destination="airport")
+        post(s, C, slots=(LATER + 6 * HOUR,), destination="gift_city")
+        post(s, D, slots=(LATER + 6 * HOUR,), destination="gift_city")
+        rides = s.browse(E)
+        self.assertEqual(sorted(len(r["times"]) for r in rides), [1, 2, 2])
+        import re
+        self.assertIsNone(re.search(r"\basha\b|@iitgn", repr(rides)))
+
+
+
+# --- hard cases: invariants that must hold after anything happens -----------
+def assert_invariants(test, s, feeds_of=None):
+    """Every rule that must hold for every cab, request and feed, whatever
+    sequence of posts, joins, cancels, blocks and settlements led here."""
+    from app import places
+    now = s.clock()
+    for c in s.db.query("SELECT * FROM cabs WHERE settled=0"):
+        members = s._members(c["id"])
+        if not members:
+            continue
+        where = f"cab {c['id']}"
+        test.assertGreaterEqual(len(members), 2, where + ": a group of one")
+        if s._fixed(c["departure"]):
+            # a fixed or departed group never changes (T8), so a block made
+            # after that (say, right after the ride) leaves it as it was;
+            # every other rule still holds
+            import copy
+            members = [copy.copy(m) for m in members]
+            for m in members:
+                m.avoid = frozenset()
+        # checked here directly, not through matching.fits, so a bug in
+        # fits cannot hide itself
+        kinds = {m.vehicle for m in members}
+        test.assertEqual(len(kinds), 1, where + ": mixed vehicles")
+        cap = matching.VEHICLES[kinds.pop()]
+        test.assertLessEqual(sum(m.party for m in members), cap["seats"], where + ": seats")
+        test.assertLessEqual(sum(m.suitcases for m in members), cap["suitcases"], where)
+        test.assertLessEqual(sum(m.handbags for m in members), cap["handbags"], where)
+        stops = [m.destination for m in members]
+        far = max(stops, key=lambda p: len(places.path_from_campus(p)))
+        for p in stops:
+            test.assertIn(p, places.path_from_campus(far), where + ": off the route")
+        for m in members:
+            test.assertFalse(m.avoid & {o.email for o in members if o is not m},
+                             where + ": a blocked pair")
+        test.assertTrue(matching.fits(members), where + ": does not fit: " + repr(
+            [(m.email[:3], m.destination, m.vehicle, m.party, m.suitcases,
+              m.handbags, sorted(a[:3] for a in m.avoid)) for m in members]))
+        test.assertEqual(len({m.email for m in members}), len(members),
+                         where + ": a student twice")
+        test.assertEqual(c["destination"],
+                         places.farthest([m.destination for m in members]),
+                         where + ": not the farthest stop")
+        for m in members:
+            test.assertEqual(m.direction, c["direction"], where)
+            test.assertIn(c["departure"], s._offered(m.id),
+                          where + ": a time this rider never offered")
+        shares = sum(s.trip_fare(members, m, c["direction"])["your_share"]
+                     for m in members)
+        test.assertEqual(shares, s.trip_fare(members, members[0],
+                                             c["direction"])["total"],
+                         where + ": shares do not add up")
+    # never two live trips at one time (T5)
+    for u in s.db.query("SELECT email FROM users"):
+        if feeds_of is not None and u["email"] not in feeds_of:
+            continue
+        held = []
+        for r in s.db.query("SELECT * FROM requests WHERE email=? AND "
+                            "state IN ('waiting','grouped')", (u["email"],)):
+            held += ([s._cab(r["cab_id"])["departure"]]
+                     if r["state"] == "grouped" else s._offered(r["id"]))
+        test.assertEqual(len(held), len(set(held)), u["email"] + " twice")
+        # the feed: never your own, never a block, never full or fixed
+        avoid = s._avoid(u["email"])
+        for ride in s.browse(u["email"]):
+            test.assertGreaterEqual(ride["seats_free"], 1)
+            for d in ride["times"]:
+                test.assertGreater(d - now, REVEAL_BEFORE)
+            text = repr(ride)
+            test.assertNotIn("@", text)
+
+
+class Hard_TheScenarioFromTheTeam(unittest.TestCase):
+    """Campus -> Kudasan at three times; riders to the metro (on the way),
+    Sargasan (beyond), the airport (another branch), Kudasan, and a party of
+    two all try to join; then the freeze."""
+
+    def test_it_step_by_step(self):
+        people = [f"u{i}@iitgn.ac.in" for i in range(8)]
+        me, metro, sarg, air, kud, pair, late, other = people
+        s = fresh(*people)
+        t1, t2, t3 = SLOT, SLOT + HOUR, SLOT + 2 * HOUR
+        mine = s.post_request(me, "kudasan", "from_campus", [t1, t2, t3], 0, 0)
+        feed = s.browse(metro)
+        self.assertEqual([(r["destination"], r["times"]) for r in feed],
+                         [("kudasan", [t1, t2, t3])])         # one card
+        # metro joins the first time: my other two times vanish
+        s.join_time(metro, "dholakuva_metro", "from_campus", t1)
+        self.assertEqual(s.request(mine).slots, (t1,))
+        self.assertEqual([r["times"] for r in s.browse(sarg)], [[t1]])
+        with self.assertRaises(Error) as e:
+            s.join_time(sarg, "sargasan", "from_campus", t2)
+        self.assertIn("Nobody is going at that time", str(e.exception))
+        # Sargasan is past Kudasan on the same road: the cab goes on there
+        s.join_time(sarg, "sargasan", "from_campus", t1)
+        cab = s.trip(s._row(mine)["cab_id"])
+        self.assertEqual(cab.destination, "sargasan")
+        # the airport splits off at Rakshashakti: never in this cab
+        with self.assertRaises(Error) as e:
+            s.join_time(air, "airport", "from_campus", t1)
+        self.assertIn("goes your way", str(e.exception))
+        s.join_time(kud, "kudasan", "from_campus", t1)
+        with self.assertRaises(Error) as e:                 # 4 + 2 > 4
+            s.join_time(pair, "kudasan", "from_campus", t1, 0, 0, 2)
+        self.assertIn("Not enough room", str(e.exception))
+        cab = s.trip(cab.id)
+        self.assertEqual(sorted(m.email for m in cab.members),
+                         sorted([me, metro, sarg, kud]))
+        # the fare: earlier stops pay less, and it all adds up
+        share = {m.email: s.trip_fare(cab.members, m, "from_campus")["your_share"]
+                 for m in cab.members}
+        self.assertLess(share[metro], share[me])
+        self.assertLess(share[me], share[sarg])
+        self.assertEqual(share[me], share[kud])
+        self.assertEqual(sum(share.values()),
+                         s.trip_fare(cab.members, cab.members[0], "from_campus")["total"])
+        # the freeze: nobody else gets in, and the group stays
+        at(s, t1, 14)
+        s.regroup_due()
+        with self.assertRaises(Error) as e:
+            s.join_time(late, "kudasan", "from_campus", t1)
+        self.assertIn("under 15 minutes", str(e.exception))
+        self.assertEqual(len(s.trip(cab.id).members), 4)
+        assert_invariants(self, s)
+
+    def test_five_riders_racing_for_three_times(self):
+        """One rider offers three times; five others each go for a different
+        time and place at once. Everyone ends up somewhere legal."""
+        people = [f"r{i}@iitgn.ac.in" for i in range(6)]
+        s = fresh(*people)
+        times = [SLOT, SLOT + HOUR, SLOT + 2 * HOUR]
+        host = s.post_request(people[0], "kudasan", "from_campus", times, 0, 0)
+        plan = [("dholakuva_metro", times[0]), ("kudasan", times[1]),
+                ("sargasan", times[2]), ("airport", times[0]),
+                ("rakshashakti", times[1])]
+        results = []
+
+        def go(email, stop, when):
+            try:
+                results.append(("in", s.join_time(email, stop, "from_campus", when)))
+            except Error as e:
+                results.append(("no", str(e)))
+        threads = [threading.Thread(target=go, args=(e, p, w))
+                   for e, (p, w) in zip(people[1:], plan)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(results), 5)
+        host_cab = s._row(host)["cab_id"]
+        self.assertIsNotNone(host_cab)                   # someone got the host
+        seated = [s._row(rid)["cab_id"] for kind, rid in results if kind == "in"]
+        # whoever got in rode with the host; the host is in one cab only
+        self.assertTrue(all(c == host_cab for c in seated))
+        self.assertEqual(len(s.request(host).slots), 1)
+        assert_invariants(self, s)
+
+
+class Hard_BackToWaitingNeverHoldsATimeTwice(unittest.TestCase):
+    """Found by the random test (seed 8): grouped at 19:00, a student's 18:00
+    was released and they posted another trip at 18:00. When their 19:00
+    co-rider cancelled, the request went back to waiting offering 18:00 and
+    19:00 again - holding 18:00 twice (T5)."""
+
+    def test_a_dissolved_cab_gives_back_only_free_times(self):
+        s2 = fresh(A, B, C)
+        a = post(s2, A, slots=(SLOT, LATER))
+        b = post(s2, B, slots=(LATER,))           # A is seated at LATER
+        self.assertEqual(s2._cab(s2._row(a)["cab_id"])["departure"], LATER)
+        other = post(s2, A, slots=(SLOT,), destination="airport")  # SLOT is free again
+        post(s2, C, slots=(SLOT,), destination="airport")
+        s2.cancel(B, b)                           # A's LATER cab dissolves
+        self.assertEqual(s2._offered(a), [LATER])  # SLOT is not offered again
+        self.assertEqual(s2.view(A, other)["state"], "grouped")
+        assert_invariants(self, s2)
+
+
+class Hard_ManyJoinAtOnce(unittest.TestCase):
+    def test_twelve_students_racing_for_two_seats(self):
+        people = [f"q{i}@iitgn.ac.in" for i in range(14)]
+        s = fresh(*people)
+        a = post(s, people[0])
+        post(s, people[1])                                # 2 of 4 seats taken
+        got, refused = [], []
+
+        def go(e):
+            try:
+                got.append(s.join_time(e, "kudasan", "from_campus", SLOT))
+            except Error:
+                refused.append(e)
+        threads = [threading.Thread(target=go, args=(e,)) for e in people[2:]]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(got), 2)
+        self.assertEqual(len(refused), 10)
+        self.assertEqual(len(s.group_of(a)), matching.MAX_SEATS)
+        assert_invariants(self, s)
+
+
+class Hard_RandomUseKeepsEveryRule(unittest.TestCase):
+    """Hundreds of random posts, joins from the feed, cancels, blocks, clock
+    jumps, check-ins and reports, with every rule checked after each step.
+    Anything the feed lists must be joinable by a student with no luggage."""
+
+    STOPS = ["gift_city", "dholakuva_metro", "rakshashakti", "kudasan",
+             "sargasan", "gandhinagar_capital", "airport", "sabarmati",
+             "ahmedabad_jn", "maninagar"]
+
+    def run_seed(self, seed, steps=220):
+        import os
+        import random
+        if seed > 2 and (os.environ.get("DATABASE_URL") or "").startswith("postgres"):
+            self.skipTest("two seeds cover the Postgres layer; all eight run on SQLite")
+        rnd = random.Random(seed)
+        people = [f"z{i}@iitgn.ac.in" for i in range(16)]
+        s = fresh(*people)
+        grid = [SLOT + k * HOUR for k in range(6)]
+        for step in range(steps):
+            who = rnd.choice(people)
+            op = rnd.random()
+            try:
+                if op < 0.30:                                    # post
+                    pool = [g for g in grid if g - s.clock() > 20 * MIN] or grid
+                    slots = sorted(rnd.sample(pool, min(len(pool), rnd.randint(1, 3))))
+                    s.post_request(who, rnd.choice(self.STOPS),
+                                   rnd.choice(["from_campus", "to_campus"]),
+                                   slots, rnd.randint(0, 1), rnd.randint(0, 1),
+                                   rnd.choice([1, 1, 1, 2]),
+                                   rnd.choice(["cab"] * 4 + ["auto"]))
+                elif op < 0.60:                                  # join from feed
+                    feed = s.browse(who)
+                    if feed:
+                        ride = rnd.choice(feed)
+                        s.join_time(who, ride["destination"], ride["direction"],
+                                    rnd.choice(ride["times"]), 0, 0, 1,
+                                    ride["vehicle"])
+                elif op < 0.70:                                  # cancel
+                    live = [r for r in s.requests_of(who) if r.is_live]
+                    if live:
+                        s.cancel(who, rnd.choice(live).id)
+                elif op < 0.76:                                  # block
+                    s.block(who, rnd.choice([p for p in people if p != who]))
+                elif op < 0.88:                                  # time passes
+                    s.box["t"] += rnd.choice([10, 30, 50]) * MIN
+                    s.regroup_due()
+                    s.settle_due()
+                else:                                            # after a ride
+                    for r in s.requests_of(who):
+                        if r.is_grouped and s._after_departure(r.trip_id):
+                            if rnd.random() < 0.5:
+                                s.confirm_ride(who, r.id)
+                            others = [m for m in s._members(r.trip_id)
+                                      if m.email != who]
+                            if others and rnd.random() < 0.4:
+                                s.report_no_show(who, r.id,
+                                                 s._handle(rnd.choice(others).email))
+            except Error:
+                pass                                   # refusals are fine
+            # every cab each step; every student's feed every 20 steps
+            assert_invariants(self, s, None if step % 20 == 0 else {who})
+            # the feed never lies: a fresh student can join what it lists
+            if step % 25 == 0:
+                fresh_one = f"new{seed}_{step}@iitgn.ac.in"
+                s.sign_in("t", lambda t, e=fresh_one: claims(e))
+                feed = s.browse(fresh_one)
+                if feed:
+                    ride = rnd.choice(feed)
+                    s.join_time(fresh_one, ride["destination"], ride["direction"],
+                                ride["times"][0], 0, 0, 1, ride["vehicle"])
+                    assert_invariants(self, s)
+
+    def test_seed_1(self):
+        self.run_seed(1)
+
+    def test_seed_2(self):
+        self.run_seed(2)
+
+    def test_seed_3(self):
+        self.run_seed(3)
+
+    def test_seed_4(self):
+        self.run_seed(4)
+
+    def test_seed_8(self):
+        self.run_seed(8)
+
+    def test_seed_7(self):
+        self.run_seed(7)
+
+    def test_seed_6(self):
+        self.run_seed(6)
+
+    def test_seed_5(self):
+        self.run_seed(5)
+
+
+
+class T17_EnoughReportsAndAFairCap(unittest.TestCase):
+    """T17 amended: in a cab of three or more, one report is not enough; a
+    reporter's fourth report in 30 days does not count; the page reminds a
+    rider who has not confirmed."""
+
+    def ride(self, s, riders, slot):
+        ids = [post(s, e, slots=(slot,)) for e in riders]
+        s.box["t"] = slot + MIN
+        return ids
+
+    def settle(self, s, slot):
+        s.box["t"] = slot + 3 * HOUR
+        s.settle_due()
+
+    def test_in_a_cab_of_three_one_report_is_not_enough_and_two_are(self):
+        s = fresh(A, B, C)
+        a, b, c = self.ride(s, (A, B, C), SLOT)
+        s.report_no_show(A, a, s._handle(C))
+        self.settle(s, SLOT)
+        self.assertEqual(s.score(C), credibility.START)
+        s2 = fresh(A, B, C)
+        a, b, c = self.ride(s2, (A, B, C), SLOT)
+        s2.report_no_show(A, a, s2._handle(C))
+        s2.report_no_show(B, b, s2._handle(C))
+        self.settle(s2, SLOT)
+        self.assertEqual(s2.score(C), credibility.START + credibility.NO_SHOW_PENALTY)
+
+    def test_a_reporters_fourth_report_in_thirty_days_does_not_count(self):
+        s = fresh(A, B, C, D, E)
+        victims = [B, C, D, E]
+        for day, v in enumerate(victims):
+            slot = SLOT + day * 24 * HOUR
+            s.box["t"] = slot - 6 * HOUR
+            a, x = self.ride(s, (A, v), slot)
+            s.report_no_show(A, a, s._handle(v))
+            self.settle(s, slot)
+        # the first three lost 20 (a point may have faded back since); the
+        # fourth report did not count
+        for v in victims[:3]:
+            self.assertLessEqual(s.score(v), credibility.START + credibility.NO_SHOW_PENALTY + 2)
+        self.assertEqual(s.score(victims[3]), credibility.START)
+
+    def test_the_page_reminds_an_unconfirmed_rider(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("Did you take your ride to", page)
+        s = fresh(A, B)
+        a, b = self.ride(s, (A, B), SLOT)
+        ride = s.my_trips(A)["past"][0]
+        self.assertTrue(ride["departed"] and not ride["rode"] and not ride["settled"])
+
+
+
+class Usability_MessagesSayWhatToDo(unittest.TestCase):
+    def test_joining_a_time_you_already_hold_says_so(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B, slots=(SLOT,), destination="airport")
+        with self.assertRaises(Error) as e:
+            s.join_time(B, "kudasan", "from_campus", SLOT)
+        self.assertIn("already have a trip at that time", str(e.exception).lower())
+        with self.assertRaises(Error) as e:              # your own ride
+            s.join_time(A, "kudasan", "from_campus", SLOT)
+        self.assertIn("already have a trip at that time", str(e.exception).lower())
+
+    def test_one_suitcase_is_singular(self):
+        s = fresh(A)
+        with self.assertRaises(Error) as e:
+            s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 2, 1, "auto")
+        self.assertIn("at most 1 suitcase", str(e.exception))
+        self.assertNotIn("1 suitcases", str(e.exception))
+
+    def test_the_page_never_offers_a_time_too_soon_to_join(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("const SOONEST = 20 * 60 * 1000;", page)
+        self.assertIn('min="${esc(min)}"', page)
+
+
+
+class T26_ARideShowsTheStopsItPasses(unittest.TestCase):
+    """An airport ride showed only "SVP International Airport", though it
+    drives past Dholakuva metro and Rakshashakti: someone going there never
+    knew they could join."""
+
+    def test_the_airport_ride_lists_the_stops_on_its_road(self):
+        s = fresh(A, B)
+        post(s, A, destination="airport")
+        ride = s.browse(B)[0]
+        self.assertEqual(ride["final"], "airport")
+        self.assertEqual(ride["passes"], ["dholakuva_metro", "rakshashakti"])
+
+    def test_coming_back_the_order_is_reversed_and_picked_stops_are_not_repeated(self):
+        s = fresh(A, B, C)
+        post(s, A, destination="sargasan", direction="to_campus")
+        s.join_time(B, "kudasan", "to_campus", SLOT)
+        ride = s.browse(C, "to_campus")[0]
+        self.assertEqual(ride["passes"], ["rakshashakti", "dholakuva_metro"])
+        self.assertNotIn("kudasan", ride["passes"])
+
+    def test_choosing_a_passed_stop_prices_the_ride_for_it(self):
+        s = fresh(A, B)
+        post(s, A, destination="airport")
+        whole = s.browse(B)[0]["fare"]["your_share"]
+        part = s.browse(B, "from_campus", to="rakshashakti")[0]
+        self.assertEqual(part["final"], "airport")
+        self.assertLess(part["fare"]["your_share"], whole)
+
+    def test_the_page_offers_where_you_get_off(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("Where do you get off?", page)
+        self.assertIn("Passes ", page)
+
+
+
+class T29_AStudentIsToldWhatHappens(unittest.TestCase):
+    def kinds(self, s, email):
+        return [x["kind"] for x in s.notifications(email)["notifications"]]
+
+    def test_joining_tells_the_joiner_and_the_riders_already_there(self):
+        s = fresh(A, B, C)
+        post(s, A)
+        post(s, B)                       # a new group: both are told they're in
+        self.assertIn("grouped", self.kinds(s, A))
+        self.assertIn("grouped", self.kinds(s, B))
+        for e in (A, B):                 # ...and nobody "joined" them
+            self.assertNotIn("joined", self.kinds(s, e))
+        post(s, C)                       # joining it: the two already there hear
+        self.assertIn("grouped", self.kinds(s, C))
+        self.assertIn("joined", self.kinds(s, A))
+        self.assertIn("joined", self.kinds(s, B))
+
+    def test_a_message_tells_the_others_by_handle_never_the_sender(self):
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        s.send_message(A, a, "at the mess gate")
+        for e in (B, C):
+            msg = [x for x in s.notifications(e)["notifications"] if x["kind"] == "message"]
+            self.assertEqual(len(msg), 1)
+            self.assertIn("at the mess gate", msg[0]["body"])
+            self.assertIn(s._handle(A).split("@")[0], msg[0]["body"])
+        self.assertNotIn("message", self.kinds(s, A))
+
+    def test_a_check_in_and_a_cancel_tell_the_others(self):
+        from app import checkin
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        s.cancel(C, c)
+        self.assertIn("left", self.kinds(s, A))
+        at(s, SLOT, 5)
+        s.check_in(A, a, *checkin.campus_point())
+        self.assertIn("checked_in", self.kinds(s, B))
+        self.assertNotIn("checked_in", self.kinds(s, A))
+
+    def test_each_reminder_once_inside_its_window(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        at(s, SLOT, 50)
+        s.notifications(A)
+        s.notifications(A)
+        self.assertEqual(self.kinds(s, A).count("soon"), 1)
+        at(s, SLOT, 12)
+        self.assertIn("reveal", self.kinds(s, A))
+        at(s, SLOT, 5)
+        self.assertIn("checkin_open", self.kinds(s, A))
+        at(s, SLOT, -40)
+        self.assertEqual(self.kinds(s, A).count("confirm"), 1)
+        at(s, SLOT, -100)
+        self.assertEqual(self.kinds(s, A).count("confirm"), 2)
+
+    def test_a_quiet_spell_sends_no_stale_reminders(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        at(s, SLOT, -40)            # nobody looked until after departure
+        kinds = self.kinds(s, A)
+        for stale in ("soon", "reveal", "checkin_open"):
+            self.assertNotIn(stale, kinds)
+        self.assertIn("confirm", kinds)
+
+    def test_settling_reports_the_score_change(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + MIN
+        s.confirm_ride(A, a)
+        s.box["t"] = SLOT + 3 * HOUR
+        done = [x for x in s.notifications(A)["notifications"] if x["kind"] == "settled"]
+        self.assertEqual(len(done), 1)
+        self.assertIn(f"+{credibility.RODE_REWARD}", done[0]["body"])
+
+    def test_a_request_nobody_joined(self):
+        s = fresh(A)
+        post(s, A)
+        at(s, SLOT, -10)
+        self.assertIn("no_match", self.kinds(s, A))
+
+    def test_switched_off_kinds_are_not_sent_and_read_lowers_unread(self):
+        s = fresh(A, B)
+        s.set_notify_prefs(A, {"messages": False})
+        self.assertFalse(s.notify_prefs(A)["messages"])
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "hi")
+        self.assertNotIn("message", self.kinds(s, A))
+        out = s.notifications(A)
+        self.assertGreater(out["unread"], 0)
+        self.assertEqual(s.read_notifications(A, everything=True), 0)
+        with self.assertRaises(Error):
+            s.set_notify_prefs(A, {"spam": True})
+
+    def test_nothing_names_anyone(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "hello")
+        at(s, SLOT, 12)
+        text = repr(s.notifications(A))
+        import re
+        self.assertIsNone(re.search(r"\bbhav\b|@iitgn", text))
+
+    def test_pages_and_the_endpoints_need_a_session(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        for i in range(5):
+            s.send_message(B, b, f"m{i}")
+        first = s.notifications(A, limit=2)
+        self.assertEqual(len(first["notifications"]), 2)
+        self.assertIsNotNone(first["older"])
+        rest = s.notifications(A, limit=50, before=first["older"])
+        self.assertTrue(all(x["id"] < first["older"] for x in rest["notifications"]))
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/notifications")[0], 401)
+        sa = app.sign_in(A)
+        code, text = app.call("GET", "/notifications?limit=3", session=sa)
+        self.assertEqual((code, len(json.loads(text)["notifications"])), (200, 3))
+        code, text = app.call("POST", "/notifications/read", {"all": True}, sa)
+        self.assertEqual(json.loads(text)["unread"], 0)
+        code, text = app.call("POST", "/notifications/settings", {"reminders": False}, sa)
+        self.assertFalse(json.loads(text)["settings"]["reminders"])
+
+
+
+class T30_RealPricesFromRiders(unittest.TestCase):
+    def rate(self, s, place="kudasan", vehicle="cab"):
+        from app import fares
+        return fares.total(s.route_km(place)[0], vehicle)
+
+    def test_a_quote_sets_the_ride_fare_and_shares_add_up(self):
+        s = fresh(A, B, C)
+        base = self.rate(s)
+        quote = base + 40
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0, quote=quote)
+        b = post(s, B)
+        c = post(s, C)
+        cards = [s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C)]
+        self.assertTrue(all(f["total"] == quote for f in cards))
+        self.assertEqual(sum(f["your_share"] for f in cards), quote)
+        # one stop: A's quote is to the ride's last stop, so it prices the cab
+        self.assertEqual(cards[0]["price_source"], "quote_final")
+        self.assertEqual(cards[0]["your_quote"], quote)
+        self.assertTrue(b and c)
+
+    def test_the_last_stops_quote_prices_the_whole_ride(self):
+        """2 riders to the metro, 1 to Rakshashakti, 1 to the airport, all
+        quoting: the airport quote is the cab's price (it drives there
+        anyway); short trips' quotes, dearer per km, do not skew it."""
+        from app import fares
+        s = fresh(A, B, C, D)
+        air = fares.raw(s.route_km("airport")[0])
+        for e, stop, k in ((A, "dholakuva_metro", 1.6), (B, "dholakuva_metro", 1.6),
+                           (C, "rakshashakti", 1.4)):
+            s.post_request(e, stop, "from_campus", [SLOT], 0, 0,
+                           quote=round(fares.raw(s.route_km(stop)[0]) * k))
+        s.post_request(D, "airport", "from_campus", [SLOT], 0, 0, quote=round(air * 1.1))
+        cards = {e: s.my_trips(e)["trips"][0]["fare"] for e in (A, B, C, D)}
+        self.assertEqual(len({f["total"] for f in cards.values()}), 1)        # one cab
+        self.assertEqual(cards[D]["total"], round(air * 1.1))
+        self.assertEqual(cards[A]["price_source"], "quote_final")
+        self.assertEqual(sum(f["your_share"] for f in cards.values()), cards[D]["total"])
+        self.assertLess(cards[A]["your_share"], cards[C]["your_share"])
+        self.assertLess(cards[C]["your_share"], cards[D]["your_share"])
+
+    def test_without_the_last_stop_the_median_of_the_others(self):
+        from app import fares
+        s = fresh(A, B, C)
+        for e, k in ((A, 1.2), (B, 1.4)):
+            s.post_request(e, "dholakuva_metro", "from_campus", [SLOT], 0, 0,
+                           quote=round(fares.raw(s.route_km("dholakuva_metro")[0]) * k))
+        post(s, C, destination="airport")                    # no quote
+        fare = s.my_trips(C)["trips"][0]["fare"]
+        self.assertEqual(fare["price_source"], "quote")
+        self.assertAlmostEqual(fare["factor"], 1.3, delta=0.02)
+
+    def test_a_waiting_request_shows_its_own_quote(self):
+        s = fresh(A)
+        rid = post(s, A, destination="airport")
+        from app import fares
+        quote = fares.total(s.route_km("airport")[0]) + 50
+        s.set_quote(A, rid, quote)
+        fare = s.my_trips(A)["requests"][0]["fare"]
+        self.assertEqual(fare["total"], quote)
+
+    def test_without_a_quote_the_rate_card(self):
+        s = fresh(A, B)
+        post(s, A)
+        post(s, B)
+        fare = s.my_trips(A)["trips"][0]["fare"]
+        self.assertEqual((fare["total"], fare["price_source"]), (self.rate(s), "rate"))
+
+    def test_three_recent_quotes_teach_everyone_two_do_not(self):
+        s = fresh(A, B, C, D, E)
+        base_air = self.rate(s, "airport")
+        for i, e in enumerate((A, B)):
+            s.post_request(e, "airport", "from_campus", [SLOT + i * HOUR], 0, 0,
+                           quote=int(base_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+        s.post_request(C, "airport", "from_campus", [SLOT + 5 * HOUR], 0, 0,
+                       quote=int(base_air * 1.2))
+        learnt = s.fare("kudasan", 1)
+        self.assertEqual(learnt["price_source"], "riders")
+        self.assertAlmostEqual(learnt["total"], self.rate(s) * 1.2, delta=2)
+        # the feed follows too: a ride with no quote of its own is adjusted
+        post(s, E, slots=(LATER + 9 * HOUR,))            # Kudasan, no quote
+        ride = [r for r in s.browse(D) if r["destination"] == "kudasan"][0]
+        self.assertEqual(ride["fare"]["price_source"], "riders")
+        # an old quote stops counting
+        s.box["t"] += 31 * 24 * HOUR
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+
+    def test_one_odd_quote_barely_moves_the_median(self):
+        s = fresh(A, B, C, D)
+        base = self.rate(s, "airport")
+        for i, (e, k) in enumerate(((A, 1.1), (B, 1.1), (C, 1.1), (D, 3.9))):
+            s.post_request(e, "airport", "from_campus", [SLOT + i * HOUR], 0, 0,
+                           quote=int(base * k))
+        self.assertAlmostEqual(s.fare("airport", 1)["total"], base * 1.1, delta=3)
+
+    def test_what_a_quote_may_be(self):
+        s = fresh(A, B)
+        post(s, A, slots=(SLOT,))                         # blank is fine
+        base = self.rate(s)
+        for bad in ("cheap", 12.5, 5, base * 10, base // 10):
+            with self.assertRaises(Error):
+                s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0, quote=bad)
+        rid = s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0, quote=str(base))
+        self.assertEqual(s._row(rid)["quote"], base)
+
+    def test_a_quote_can_be_added_later_over_http(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        app = live(self, s)
+        sa = app.sign_in(A)
+        quote = self.rate(s) + 30
+        code, _ = app.call("POST", f"/requests/{a}/quote", {"quote": quote}, sa)
+        self.assertEqual(code, 200)
+        self.assertEqual(s.my_trips(B)["trips"][0]["fare"]["total"], quote)
+        code, _ = app.call("POST", f"/requests/{a}/quote", {"quote": 1}, sa)
+        self.assertEqual(code, 400)
+        sb = app.sign_in(B)
+        self.assertEqual(app.call("POST", f"/requests/{a}/quote", {"quote": quote}, sb)[0], 403)
+
+
+
+class T31_ChangesReachThePageAsTheyHappen(unittest.TestCase):
+    def test_a_message_wakes_the_co_rider(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        seen = s.changes(B)
+        got = []
+        waiter = threading.Thread(target=lambda: got.append(s.wait_change(B, seen, 5)))
+        waiter.start()
+        s.send_message(A, a, "on my way")
+        waiter.join(6)
+        self.assertTrue(got and got[0][0] > seen[0])
+
+    def test_a_new_ride_elsewhere_changes_the_feed(self):
+        s = fresh(A, C)
+        seen = s.changes(C)
+        post(s, A, destination="airport")
+        mine, feed = s.changes(C)
+        self.assertEqual(mine, seen[0])
+        self.assertGreater(feed, seen[1])
+
+    def test_nothing_is_announced_before_the_write_commits(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        seen = s.changes(B)
+        with s.lock:
+            s.send_message(A, a, "inside a write")
+            self.assertEqual(s.changes(B), seen)      # not yet
+        self.assertNotEqual(s.changes(B), seen)        # now
+
+    def test_the_stream_over_http(self):
+        import socket
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        app = live(self, s)
+        self.assertEqual(app.call("POST", "/events/ticket", {})[0], 401)
+        self.assertEqual(app.call("GET", "/events?ticket=nope")[0], 401)
+        sb = app.sign_in(B)
+        ticket = json.loads(app.call("POST", "/events/ticket", {}, sb)[1])["ticket"]
+        host, port = app.base.split("//")[1].split(":")
+        sock = socket.create_connection((host, int(port)), timeout=5)
+        sock.sendall(f"GET /events?ticket={ticket} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        buf = b""
+        while b"event: hello" not in buf:
+            buf += sock.recv(4096)
+        self.assertIn(b"text/event-stream", buf)
+        s.send_message(A, a, "here")
+        while b"event: change" not in buf:
+            buf += sock.recv(4096)
+        self.assertIn(b'"mine": true', buf)
+        sock.close()
+        s._touch([B])           # the closed stream finds out at once and ends
+        # a ticket works once (the test server is single-threaded, so ask
+        # the store rather than open a second connection)
+        from app.auth import AuthError
+        with self.assertRaises(AuthError):
+            s.use_ticket(ticket)
+
+
+
+class Release_ACleanStartOnce(unittest.TestCase):
+    """Going live: the test trips and test scores are wiped once; accounts,
+    blocks and settings stay; a restart never wipes again."""
+
+    def test_opening_a_store_alone_never_wipes(self):
+        s = fresh(A, B)
+        post(s, A)
+        s.db.execute("DELETE FROM maintenance")
+        Store(s.db.url)                                        # not the server
+        self.assertEqual(count(s, "requests"), 1)
+
+    def test_wipes_trips_and_scores_once_and_keeps_accounts(self):
+        import os
+        import tempfile
+        path = "sqlite://" + os.path.join(tempfile.mkdtemp(), "live.db")
+        box = {"t": NOW}
+        s = Store(path, clock=lambda: box["t"])
+        for e in (A, B):
+            s.sign_in("t", lambda t, e=e: claims(e))
+        s.block(A, C)
+        s.set_notify_prefs(A, {"messages": False})
+        a, b = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0), \
+            s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0)
+        s.send_message(A, a, "test message")
+        set_score(s, A, 33)
+        # pretend this database predates the clean start
+        s.db.execute("DELETE FROM maintenance")
+        s.db.commit()
+        with mock.patch("sys.stderr"):
+            live = Store(path, clock=lambda: box["t"])          # the new release
+            self.assertTrue(live.clean_start_once())            # the server starts
+        for table in Store.TRIP_TABLES:
+            self.assertEqual(count(live, table), 0, table)
+        self.assertEqual(live.score(A), credibility.START)
+        self.assertEqual(count(live, "users"), 2)
+        self.assertEqual(live.blocked(A), [C])
+        self.assertFalse(live.notify_prefs(A)["messages"])
+        # a restart, or the next deploy: nothing is wiped again
+        post_again = live.post_request(A, "kudasan", "from_campus", [LATER], 0, 0)
+        again = Store(path, clock=lambda: box["t"])
+        self.assertFalse(again.clean_start_once())
+        self.assertEqual(again.request(post_again).id, post_again)
+        self.assertEqual(count(again, "requests"), 1)
 
 
 if __name__ == "__main__":

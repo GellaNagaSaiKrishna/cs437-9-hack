@@ -8,7 +8,9 @@ The code above this layer always writes `?` placeholders and plain SQL; this
 module translates for Postgres. Keeping the dialect knowledge in one file is
 the point: nothing else needs to know which database it is talking to.
 """
+import contextlib
 import os
+import queue
 import sys
 import re
 import sqlite3
@@ -52,10 +54,13 @@ class Transaction:
         self._mutex = threading.RLock()
         self._depth = 0
         self._tx = None
+        self.owner = None           # the thread inside the block, if any
+        self._after = []            # run once the outermost block commits
 
     def __enter__(self):
         self._mutex.acquire()
         self._depth += 1
+        self.owner = threading.get_ident()
         if self._depth == 1 and self.db.engine == "postgres":
             self._tx = self.db.conn.transaction()
             self._tx.__enter__()
@@ -73,8 +78,23 @@ class Transaction:
                     self.db.conn.rollback()
         finally:
             self._depth -= 1
+            after = []
+            if self._depth == 0:
+                self.owner = None
+                after, self._after = self._after, []
             self._mutex.release()
+        if kind is None:
+            for fn in after:            # only for a write that committed
+                fn()
         return False
+
+    def after_commit(self, fn):
+        """Run `fn` when the write in progress has committed, or now if there
+        is none, so whoever it tells reads the new data, never the old."""
+        if self._depth and self.owner == threading.get_ident():
+            self._after.append(fn)
+        else:
+            fn()
 
     @property
     def active(self):
@@ -90,8 +110,18 @@ class Database:
             self.engine = "postgres"
             import psycopg                      # only needed in deployment
             self.conn = psycopg.connect(self.url, autocommit=True)
+            # Reads outside a write transaction go to a small pool of
+            # extra connections, so a page load waiting on the database
+            # does not hold up every other thread (docs/scale-review.md).
+            # Writes stay one at a time on `conn`, inside `with db.lock`.
+            # DB_POOL=1 keeps the old single shared connection.
+            self.readers = max(0, int(os.environ.get("DB_POOL", "4")) - 1)
+            self._idle = queue.LifoQueue()
+            self._made = 0
+            self._pool_lock = threading.Lock()
         else:
             self.engine = "sqlite"
+            self.readers = 0        # one connection: an in-memory database
             path = self.url.replace("sqlite://", "") or ":memory:"
             self.conn = sqlite3.connect(path, check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
@@ -107,7 +137,50 @@ class Database:
         return sql if self.engine == "sqlite" else sql.replace("?", "%s")
 
     # --- the API everything above uses -------------------------------
+    def _pooled(self):
+        """True when this statement may use a pooled connection: there is
+        a pool, and this thread is not inside a write transaction (which
+        must see its own writes, so it stays on `conn`)."""
+        return self.readers and self.lock.owner != threading.get_ident()
+
+    @contextlib.contextmanager
+    def _reader(self):
+        """A pooled connection for one statement; at most `readers` exist,
+        so a burst of requests waits for one rather than opening more."""
+        try:
+            conn = self._idle.get_nowait()
+        except queue.Empty:
+            with self._pool_lock:
+                make = self._made < self.readers
+                if make:
+                    self._made += 1
+            if make:
+                try:
+                    import psycopg
+                    conn = psycopg.connect(self.url, autocommit=True)
+                except Exception:
+                    with self._pool_lock:
+                        self._made -= 1
+                    raise
+            else:
+                conn = self._idle.get()
+        try:
+            yield conn
+        finally:
+            if conn.closed or conn.broken:      # replaced on the next ask
+                with self._pool_lock:
+                    self._made -= 1
+            else:
+                self._idle.put(conn)
+
     def execute(self, sql, params=()):
+        if self._pooled():
+            # an autocommit connection of its own; the result is read into
+            # the cursor before the connection goes back to the pool
+            with self._reader() as conn:
+                cur = conn.cursor()
+                cur.execute(self._sql(sql), tuple(params))
+                return cur
         # threads share one connection, so reads take the lock too; it is
         # re-entrant, so this costs nothing inside a write transaction
         with self.lock._mutex:
@@ -116,9 +189,13 @@ class Database:
             return cur
 
     def query(self, sql, params=()):
-        with self.lock._mutex:
+        if self._pooled():
             cur = self.execute(sql, params)
             rows = cur.fetchall()
+        else:
+            with self.lock._mutex:
+                cur = self.execute(sql, params)
+                rows = cur.fetchall()
         if self.engine == "sqlite":
             return rows
         cols = [c.name for c in cur.description]
@@ -187,6 +264,11 @@ class Database:
 
     def close(self):
         self.conn.close()
+        while self.readers:
+            try:
+                self._idle.get_nowait().close()
+            except queue.Empty:
+                break
 
 
 def schema(db):
@@ -218,6 +300,10 @@ def schema(db):
         f"""CREATE TABLE IF NOT EXISTS routes (
             place TEXT PRIMARY KEY, km {real} NOT NULL,
             source TEXT NOT NULL)""",
+        # road distance between two stops on one route, for per-leg fares (T26)
+        f"""CREATE TABLE IF NOT EXISTS route_legs (
+            start TEXT NOT NULL, stop TEXT NOT NULL, km {real} NOT NULL,
+            source TEXT NOT NULL, PRIMARY KEY (start, stop))""",
         # the one regroup at the freeze has run for this departure (T20)
         f"""CREATE TABLE IF NOT EXISTS regroups (
             destination TEXT NOT NULL, direction TEXT NOT NULL,
@@ -228,6 +314,20 @@ def schema(db):
             blocker TEXT NOT NULL, blocked TEXT NOT NULL,
             created {real} NOT NULL,
             PRIMARY KEY (blocker, blocked))""",
+        # what to tell a student, and which kinds they want (T29)
+        f"""CREATE TABLE IF NOT EXISTS notifications (
+            id {db.serial_pk},
+            email TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+            body TEXT NOT NULL, trip INTEGER, request INTEGER,
+            created {real} NOT NULL, read INTEGER NOT NULL DEFAULT 0,
+            dedupe TEXT)""",
+        f"""CREATE TABLE IF NOT EXISTS notification_prefs (
+            email TEXT NOT NULL, category TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            PRIMARY KEY (email, category))""",
+        # one-time jobs that have run on this database, e.g. a clean start
+        f"""CREATE TABLE IF NOT EXISTS maintenance (
+            name TEXT PRIMARY KEY, done {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS score_log (
             id {db.serial_pk},
             email TEXT NOT NULL, reason TEXT NOT NULL,

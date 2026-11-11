@@ -14,7 +14,15 @@ FADE_HALF_LIFE_DAYS = 30   # below START, half the gap comes back in this time
 DAY = 24 * 60 * 60
 LATE_CANCEL_PENALTY = -10
 NO_SHOW_PENALTY = -20      # worse than cancelling late, which at least warns
-RODE_REWARD = +10          # so a score can recover; see below
+# +5, not +10 (T17 amended after the credibility simulation): with +10
+# nearly everyone above a chronic no-show sat at 100, so the score told
+# reliable riders and cheaters apart only 71% of the time; +5 leaves room.
+RODE_REWARD = +5
+# a no-show penalty needs this many distinct reporters (fewer in a cab of 2),
+# and each reporter's reports count at most REPORT_CAP times per window
+REPORTS_NEEDED = 2
+REPORT_CAP = 3
+REPORT_WINDOW = 30 * 24 * 60 * 60
 
 
 def clamp(score):

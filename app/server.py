@@ -182,6 +182,24 @@ def make_handler(store, verifier=None):
                         b.get("party", 1), b.get("vehicle", "cab"))
                     return 201, store.view(self._who(), rid)
 
+                if method == "GET" and parts == ["browse"]:
+                    # the front page's feed of rides to join (T24)
+                    from urllib.parse import parse_qs, urlparse
+                    way = parse_qs(urlparse(self.path).query).get("direction", [None])[0]
+                    return 200, {"rides": store.browse(self._who(), way)}
+
+                if parts and parts[0] == "blocks" and len(parts) <= 2:
+                    # people this student never shares a cab with (T25)
+                    who = self._who()
+                    if method == "GET" and len(parts) == 1:
+                        return 200, {"blocked": store.blocked(who)}
+                    if method == "POST" and len(parts) == 1:
+                        store.block(who, self._body().get("email"))
+                        return 200, {"blocked": store.blocked(who)}
+                    if method == "POST" and parts == ["blocks", "remove"]:
+                        store.unblock(who, self._body().get("email"))
+                        return 200, {"blocked": store.blocked(who)}
+
                 if method == "GET" and parts == ["open-slots"]:
                     from urllib.parse import parse_qs, urlparse
                     qs = parse_qs(urlparse(self.path).query)

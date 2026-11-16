@@ -1479,7 +1479,11 @@ class Store:
                 if r.email not in seen:
                     seen.add(r.email)
                     riders.append(r)
-            groups, unmatched = matching.regroup(riders)
+            # the cabs as they stand are a floor: the regroup never seats
+            # fewer people than are seated already (issue #90)
+            groups, unmatched = matching.regroup(
+                riders, [[r for r in riders if r.trip_id == c and r.is_grouped]
+                         for c in cab_ids])
             before = {m.id: c for c in cab_ids for m in self._members(c)}
             mates_before = {rid: {x for x, c in before.items() if c == cab}
                             for rid, cab in before.items()}

@@ -706,7 +706,11 @@ class Store:
                 "partner_left": ("You’re back to waiting",
                                  "Your co-rider cancelled. We’ll group you again."),
                 "displaced": ("You’re back to waiting",
-                              "We’ll group you again at one of your times.")}
+                              "We’ll group you again at one of your times."),
+                # nobody cancelled: the final groups had no seat (#95, T20)
+                "regrouped_out": ("Final groups are set",
+                                  "The final groups at 15 minutes to go had no "
+                                  "seat for you, so your trip is back to waiting.")}
         title, body = text.get(why, ("Your ride changed", "Open it to see what changed."))
         self._notify(row["email"], "changed", title, body,
                      row["cab_id"], rid, f"changed:{rid}:{why}:{row['cab_id']}")
@@ -1175,15 +1179,19 @@ class Store:
         what makes this safe to allow from the moment a group forms rather than
         only at T-15 (T9, T10, T16).
         """
-        row = self._own(email, rid)
-        if row["state"] != "grouped":
-            raise Error("you are not in a group yet")
+        self._own(email, rid)
         if not isinstance(body, str) or not body.strip():
             raise Error("a message cannot be empty")
         body = body.strip()
         if len(body) > self.MESSAGE_MAX:
             raise Error(f"a message cannot be longer than {self.MESSAGE_MAX} characters")
         with self.lock:
+            # read the seat under the lock: a cancel or regroup between a
+            # check outside it and the insert sent the message to the cab
+            # the rider had just left (#95)
+            row = self._own(email, rid)
+            if row["state"] != "grouped":
+                raise Error("you are not in a group yet")
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
                 (row["cab_id"], self._handle(email), body, self.clock()))
@@ -1250,6 +1258,15 @@ class Store:
     def _after_departure(self, cab_id):
         return self.clock() >= self._cab(cab_id)["departure"]
 
+    def _refuse_once_settled(self, cab_id):
+        """Confirming and reporting end when the ride settles, two hours
+        after departure (T17). Answering "confirmed" or "reported" after
+        that, while changing nothing, misled the rider (#95). Caller holds
+        the lock, so a settle cannot slip in between."""
+        cab = self._cab(cab_id)
+        if cab["settled"] or self.clock() >= cab["departure"] + self.SETTLE_AFTER:
+            raise Error("this ride has been settled; it can no longer change")
+
     def confirm_ride(self, email, rid):
         """Say you took the ride. Only once the cab has left."""
         row = self._own(email, rid)
@@ -1258,6 +1275,7 @@ class Store:
         if not self._after_departure(row["cab_id"]):
             raise Error("the cab has not left yet")
         with self.lock:
+            self._refuse_once_settled(row["cab_id"])
             self.db.execute("UPDATE requests SET rode=1 WHERE id=?", (rid,))
             self.db.commit()
         return "confirmed"
@@ -1334,6 +1352,7 @@ class Store:
         if theirs and theirs["checked_in"]:
             raise Error("they checked in at the pickup point")
         with self.lock:
+            self._refuse_once_settled(row["cab_id"])
             self.db.execute(
                 "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created) "
                 "VALUES(?,?,?,?)" if self.db.engine == "sqlite" else
@@ -1477,7 +1496,7 @@ class Store:
                 if cab is None:
                     if r.id in before:
                         self._unseat(r.id)
-                        self._tell(r.id, "partner_left")
+                        self._tell(r.id, "regrouped_out")
                     continue
                 if r.id in before:
                     # still riding at this time: acceptance carries over,
@@ -1668,15 +1687,22 @@ class Store:
             if kind == "message" and trip:
                 # many messages in one ride are one notification, not many
                 old = self.db.one(
-                    "SELECT id, times FROM notifications WHERE email=? AND "
-                    "kind='message' AND trip=? AND read=0", (email, trip))
+                    "SELECT id, times, request FROM notifications WHERE "
+                    "email=? AND kind='message' AND trip=? AND read=0",
+                    (email, trip))
                 if old:
+                    # a new row, not an update: pages are cut by id, so an
+                    # old id with a new time showed twice across pages and
+                    # pushed the newest down (#95)
                     n = old["times"] + 1
+                    self.db.execute("DELETE FROM notifications WHERE id=?",
+                                    (old["id"],))
                     self.db.execute(
-                        "UPDATE notifications SET title=?, body=?, created=?, "
-                        "times=? WHERE id=?",
-                        (f"{n} new messages · {self._where(trip)} ride"[:120],
-                         body[:300], self.clock(), n, old["id"]))
+                        "INSERT INTO notifications(email, kind, title, body, "
+                        "trip, request, created, dedupe, times) "
+                        "VALUES (?, 'message', ?, ?, ?, ?, ?, NULL, ?)",
+                        (email, f"{n} new messages · {self._where(trip)} ride"[:120],
+                         body[:300], trip, old["request"], self.clock(), n))
                     return True
             self.db.execute(
                 "INSERT INTO notifications(email, kind, title, body, trip, "
@@ -1764,8 +1790,8 @@ class Store:
                 raise Error("before must be a notification id")
             sql += " AND id < ?"
             args.append(before)
+        # newest first by id, the same order the `before` cursor cuts by
         rows = self.db.query(sql + " ORDER BY id DESC LIMIT ?", args + [limit + 1])
-        rows.sort(key=lambda r: -r["created"])
         more = len(rows) > limit
         rows = rows[:limit]
         unread = self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "

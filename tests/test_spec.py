@@ -2605,6 +2605,127 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
+class T17_NothingChangesOnceSettled(unittest.TestCase):
+    """Issue #95: confirming or reporting after the ride settled answered
+    'confirmed' / 'reported' and changed nothing."""
+
+    def test_confirm_and_report_are_refused_after_settling(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 2 * HOUR + MIN
+        s.settle_due()
+        handle = s._handle(B)
+        before = (s.score(A), s.score(B), count(s, "reports"))
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, handle)
+        self.assertEqual((s.score(A), s.score(B), count(s, "reports")), before)
+        self.assertFalse(s._row(a)["rode"])
+
+    def test_the_two_hour_cut_off_applies_before_anyone_settles(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 2 * HOUR          # nobody has read since
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+
+
+class T16_AMessageNeverReachesACabYouJustLeft(unittest.TestCase):
+    """Issue #95: membership was read before the lock, so a message sent
+    while the rider cancelled reached the cab they had just left."""
+
+    def test_a_cancel_between_check_and_insert_refuses_the_message(self):
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        cab = s._row(a)["cab_id"]
+        real = s._own
+        calls = []
+
+        def own(email, rid):
+            row = real(email, rid)
+            if not calls:                      # the moment between the two
+                calls.append(1)
+                s.cancel(A, a)
+            return row
+        s._own = own
+        with self.assertRaises(Error):
+            s.send_message(A, a, "still here?")
+        s._own = real
+        self.assertEqual(s.db.one("SELECT COUNT(*) AS n FROM messages "
+                                  "WHERE cab_id=?", (cab,))["n"], 0)
+
+
+class T29_NotificationPagesNeverRepeat(unittest.TestCase):
+    """Issue #95: a merged chat notification took a new time but kept its
+    old id, so pages cut by id repeated it and pushed the newest down."""
+
+    def test_every_page_size_lists_each_once_newest_first(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "first")          # A's message notification
+        for i in range(35):                    # newer notifications for A
+            s.box["t"] += MIN
+            s._notify(A, "soon", f"n{i}", "x", None, None, f"t:{i}")
+        s.box["t"] += MIN
+        s.send_message(B, b, "latest")         # merges into the old one
+        whole = s.notifications(A, limit=100)["notifications"]
+        self.assertEqual(whole[0]["kind"], "message")
+        self.assertIn("latest", whole[0]["body"])
+        self.assertEqual(sum(n["kind"] == "message" for n in whole), 1)
+        for size in (1, 5, 10, 30):
+            seen, before = [], None
+            while True:
+                page = s.notifications(A, limit=size, before=before)
+                seen += [n["id"] for n in page["notifications"]]
+                before = page["older"]
+                if not before:
+                    break
+            self.assertEqual(seen, [n["id"] for n in whole], size)
+
+
+class T20_UnseatedAtTheFreezeIsToldWhy(unittest.TestCase):
+    """Issue #95: a rider the freeze regroup left without a seat was told
+    'Your co-rider cancelled', which did not happen."""
+
+    def test_the_notice_says_the_final_groups_changed(self):
+        s = fresh(A, B, C)
+        l1 = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0, 1, "auto")
+        l2 = s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0, 2, "auto")
+        w = s.post_request(C, "kudasan", "from_campus", [SLOT], 0, 0, 2, "auto")
+        self.assertEqual(s._row(w)["state"], "waiting")    # the auto is full
+        for e, sc in ((A, 100), (B, 10), (C, 100)):
+            set_score(s, e, sc)
+        at(s, SLOT, 14)
+        s.regroup_due()
+        self.assertEqual(s._row(l2)["state"], "waiting")
+        self.assertEqual(s._row(l2)["notice"], "regrouped_out")
+        news = [n for n in s.notifications(B)["notifications"]
+                if n["kind"] == "changed"]
+        self.assertTrue(news)
+        self.assertNotIn("cancel", json.dumps(news).lower())
+        self.assertEqual(s._row(l1)["state"], "grouped")
+
+
+class T29_TheHourReminderOnlyInsideItsHour(unittest.TestCase):
+    """Issue #95: widening the 'leaving in about an hour' window to three
+    hours kept every test green."""
+
+    def soon(self, s):
+        return [n for n in s.notifications(A)["notifications"]
+                if n["kind"] == "soon"]
+
+    def test_not_at_61_minutes_exactly_once_at_59(self):
+        s = fresh(A, B)
+        post(s, A), post(s, B)
+        for minutes in (180, 120, 61):
+            at(s, SLOT, minutes)
+            self.assertEqual(self.soon(s), [], minutes)
+        at(s, SLOT, 59)
+        self.soon(s)
+        self.assertEqual(len(self.soon(s)), 1)
+
+
 class T18_GpsCheckInAtThePickup(unittest.TestCase):
     def setUp(self):
         from app import checkin

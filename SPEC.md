@@ -263,11 +263,16 @@ Once a group forms, its members can send short messages to each other and read
 the group's messages, so they can agree where and when to meet. A sender is
 shown only as their relay handle, never as an address, so this works before the
 reveal without telling anyone who the others are. Nobody outside the cab can
-read or post, and a rider still waiting has no thread.
+read or post, and a rider still waiting has no thread. A rider reads only the
+messages written while they were in that cab: one who joins later, or whom
+the final regroup (T20) moves into another cab, never reads what was written
+to the riders before them.
 - *Test:* two grouped riders exchange messages and each sees both, marked as
   theirs or not; the payload contains no email address; a rider in another cab
   is refused on both reading and posting; a waiting rider has no thread; empty,
-  whitespace-only, non-string and over-long bodies are refused.
+  whitespace-only, non-string and over-long bodies are refused. A rider who
+  joins later sees none of the earlier messages; after the final regroup no
+  rider sees a message written in a cab they were not in at the time.
 
 ### T17 — Not turning up costs credibility, and riding earns it back
 After the cab has left, each member may confirm they took the ride, and may

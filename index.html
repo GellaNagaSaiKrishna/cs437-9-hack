@@ -1584,6 +1584,9 @@ async function loadThread(rid, older = false){
   try{
     if (older && !t.older) return;
     const out = await call('GET', `/requests/${rid}/messages` + (older ? `?before=${encodeURIComponent(t.older)}` : ''));
+    // moved to another cab (final regroup): never keep the old cab's thread (#93)
+    if (t.trip !== undefined && t.trip !== out.trip){ t.msgs.clear(); t.older = null; t.paged = false; }
+    t.trip = out.trip;
     out.messages.forEach(m => t.msgs.set(m.id, m));
     if (older || !t.paged) t.older = out.older;
     if (older) t.paged = true;

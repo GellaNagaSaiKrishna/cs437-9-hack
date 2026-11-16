@@ -75,16 +75,16 @@ without changing a statement.
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
-| Starting credibility | 100 (range 0–100) |
+| Starting credibility | 70 (range 0–100, see T21) |
 | Late-cancel penalty | −10 |
 
 ---
 
 ## Statements
 
-Fifteen statements. Each is one thing a student can do, or one thing that must
-never happen, so a test can check it. Seven are "never" statements (T1, T5, T9,
-T10, T12, T13, T15).
+Thirty-one statements. Each is one thing a student can do, or one thing that
+must never happen, so a test can check it. Eight are "never" statements (T1,
+T5, T9, T10, T12, T13, T15, T25).
 
 ### T1 — Never: only verified IITGN members can use the app
 Signing in is "Continue with Google" against IITGN's Google Workspace, and
@@ -282,7 +282,8 @@ member who confirmed or checked in, and was not penalised, gains 5 (was 10:
 with 10 nearly everyone sat at 100). Until a departed ride settles, My trips
 reminds a member who has not confirmed or checked in. A ride is never settled
 twice, and nothing can be confirmed or reported before the cab leaves.
-- *Test:* confirming or reporting before departure is refused; reporting
+- *Test:* confirming or reporting before departure, or once the ride has
+  settled or its two hours have passed, is refused and changes nothing; reporting
   yourself or a handle outside your cab is refused; settling before the two
   hours is refused; after it, a member who neither confirmed nor was reported
   is unchanged; in a cab of two, one report against a member who did not check
@@ -303,7 +304,7 @@ points for one, even if a report came first.
   outside the radius it is refused and says how far away you are; a position
   that is not a real one is refused; inside the window and radius it is
   accepted and counts as riding; reporting a checked-in rider is refused; a
-  rider reported before checking in still gains 10 at settlement; a waiting
+  rider reported before checking in still gains 5 at settlement (T17); a waiting
   rider and another student cannot check in.
 
 ### T19 — Each trip shows an estimated fare and each rider's share
@@ -517,7 +518,7 @@ grouped; someone joining or leaving your ride; your group changing (moved,
 back to waiting, final regroup); new group messages; a co-rider checking in;
 reminders (leaving in about an hour, names are in at 15 minutes, check-in
 open at 10, and after the ride two reminders to confirm or check in before it
-settles); a request whose times all passed with nobody; and the ride settling,
+settles; "leaving in about an hour" only from 60 minutes before); a request whose times all passed with nobody; and the ride settling,
 with the score change. Each time-based reminder is sent once, only inside its
 own window, so a quiet spell never floods anyone with stale ones. Like the
 rest of the app, a notification never names a co-rider or shows an address
@@ -562,6 +563,10 @@ from. The app still never takes payment (T13).
   far off the rate card is refused; a quote can be added later.
 
 ### T31 — Changes reach the page as they happen
+*Switched off on the deployed app (hotfix #85): holding a connection open per
+open app froze the whole site on Azure. `/events` answers 404 unless the
+server runs with `LIVE_EVENTS=1`, and the page polls instead. What follows
+describes the feature when it is switched on; its tests set `LIVE_EVENTS=1`.*
 While the app is open it keeps one live connection (`GET /events`, opened
 with a one-time ticket from `POST /events/ticket`, so the session never
 appears in a URL). The moment something changes for a student - a message,
@@ -572,7 +577,9 @@ after it is committed, so the page never re-reads old data. The connection
 sends a heartbeat every 15 seconds and is renewed every 30 minutes; if it
 drops, the page reconnects and still polls slowly meanwhile. A ticket works
 once, for a minute, and only for its own student.
-- *Test:* a co-rider's message wakes the waiting connection with "mine"; a
+- *Test:* by default `/events` and `/events/ticket` answer 404 and the page
+  still refreshes by polling. With `LIVE_EVENTS=1`: a co-rider's message wakes
+  the waiting connection with "mine"; a
   new ride elsewhere wakes it with "feed"; nothing wakes it before the write
   commits; over HTTP a ticket needs a session, works once, and the stream
   sends a change event when a co-rider writes.

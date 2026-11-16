@@ -1353,7 +1353,8 @@ const NOTICE = {
   partner_left: ['You’re back to waiting', 'The person you were riding with cancelled. Anyone who joins one of your times will be grouped with you.'],
   displaced: ['You’re back to waiting', 'A more reliable rider took your seat. You’re back to waiting for your times.'],
   moved: ['Your group changed', 'Check your new departure time below.'],
-  regrouped: ['Final groups are set', 'At 15 minutes to go we regrouped everyone leaving at this time, so you’re riding with different people.']
+  regrouped: ['Final groups are set', 'At 15 minutes to go we regrouped everyone leaving at this time, so you’re riding with different people.'],
+  regrouped_out: ['Final groups are set', 'The final groups at 15 minutes to go had no seat for you, so your trip is back to waiting. Nobody cancelled on you.']
 };
 function noticeRow(x){
   const n = x.notice && NOTICE[x.notice];

@@ -143,7 +143,8 @@ system still decides who sits in which cab.
   diverging branch, opposite direction, or no common slot → never grouped. There is no endpoint
   that lists other students' requests. The open-times list carries counts only
   — no name, handle or address — omits the student's own requests, omits full
-  cabs, times within 15 minutes and times their luggage would not fit; posting
+  cabs, times that have already left (*amended by T34: it used to stop 15
+  minutes before*) and times their luggage would not fit; posting
   for a listed time places the student in that group.
 
 ### T5 — Never: a student is in two groups at once
@@ -179,7 +180,8 @@ group: if a higher-credibility student posts a compatible request later, they
 can take a lower-credibility student's place. The displaced request goes back
 to `waiting` and is matched again if possible. Because nobody has seen anyone's
 identity yet, nobody can tell a swap happened. From 15 minutes before the slot,
-a group is fixed.
+a group is fixed: nobody in it is moved or swapped out (*amended by T34: a
+late rider may still take a free seat in it*).
 - *Test:* a full group with one member at 60; a new compatible request at 100
   arrives 1 hour before the slot → the 60 is moved out and back to `waiting`.
   The same arrival 10 minutes before the slot → the group is unchanged.
@@ -217,8 +219,9 @@ ride before its own reveal (T9).
 ### T11 — Cancelling only inside the window, and it counts
 A student can cancel their own grouped request:
 - more than `FREE_CANCEL_BEFORE` (2 hours) before the slot — free;
-- between 2 hours and `REVEAL_BEFORE` — allowed, but credibility drops by 10;
-- within `REVEAL_BEFORE` of the slot — not allowed in the app.
+- from 2 hours before until the ride leaves — allowed, but credibility drops
+  by 10 (*amended by T34: inside `REVEAL_BEFORE` it used to be refused*);
+- once the ride has left — not allowed.
 
 A request that is still `waiting` (nobody depends on it yet) can always be
 cancelled for free. A cancelled request is never matched again, and the rest
@@ -226,7 +229,8 @@ of the group goes back to matching for the freed place.
 - *Test:* cancel 3 hours before → `cancelled`, credibility unchanged.
   Cancel 1 hour before → `cancelled`, credibility −10, other members still
   grouped and the seat reopened (a waiting compatible request fills it).
-  Cancel 10 minutes before → refused.
+  Cancel 10 minutes before → `cancelled`, credibility −10. Cancel at
+  departure → refused.
 
 ### T12 — Never: a student cannot act on another's request
 A student cannot read, accept, cancel, or change the group of a request that
@@ -255,6 +259,23 @@ A signed-in student can sign out. From then on, that session is refused by
 every endpoint, and the student must sign in with Google again.
 - *Test:* sign in, sign out, then call the requests endpoints with the old
   session → 401 each time.
+
+### T34 — A ride can be booked until it leaves
+A student can post a trip, or join a listed time, at any moment before it
+leaves; there is no longer a 20-minute minimum. Late booking never breaks
+T8 or T20: inside the last `REVEAL_BEFORE` (15 minutes) nobody already
+seated is moved or swapped out, so a late rider only takes a free seat in a
+cab or rides with others still waiting at that time, and sees their
+co-riders' names at once (T9). What keeps late booking honest is T11:
+cancelling within `FREE_CANCEL_BEFORE` (2 hours) of leaving, including the
+last 15 minutes, costs 10 credibility. Once a ride has left, nobody can
+post for it, join it or cancel it.
+- *Test:* posting 10 minutes before is accepted. A rider joining 10 minutes
+  before takes the free seat in a cab of two and is revealed. Two riders
+  posting 5 minutes before ride together. A rider at 100 arriving 10 minutes
+  before a full cab with a member at 60 stays waiting and the cab is
+  unchanged. Cancelling 2 minutes before is `cancelled` and costs 10.
+  Posting or joining at the moment of departure is refused.
 
 ---
 
@@ -407,13 +428,13 @@ The first thing a signed-in student sees is a feed of every ride they could
 join right now: every destination, both directions, cab and auto, soonest
 first. Each shows the place, time, vehicle, how many are going, the seats
 left and the fare share one more person would pay. It uses the same rules as
-joining a time (T4), so a ride is listed only if it is more than 15 minutes
-away and has room, and the student's own trips and times they already hold
+joining a time (T4), so a ride is listed only if it has not left yet (T34)
+and has room, and the student's own trips and times they already hold
 are left out (T5). Like T4 it shows counts, never who is going (T9). Joining
 from the feed asks for luggage and party size and then joins that time.
 *Amended: a student waiting alone who offered several times is one ride in the feed, listing those times, not one ride per time; whoever joins picks the time. A cab already grouped has one time.*
 - *Test:* rides to two places in both directions are listed soonest first;
-  a full cab, a cab leaving within 15 minutes and the student's own trip are
+  a full cab, a ride that has left and the student's own trip are
   not listed; a time the student already holds is not listed; an auto ride
   is listed as an auto; the feed carries no name, email or handle; joining a
   listed ride groups the student into it; the endpoint needs a session.

@@ -1273,9 +1273,9 @@ async function joinTime(departure, btn){
 
 /* ---- step 4: your own times ----------------------------------------------- */
 let times = [];
-/* groups are fixed 15 minutes before leaving (T8), so a time sooner than
-   this could never be joined: the picker starts there */
-const SOONEST = 20 * 60 * 1000;
+/* a ride can be booked until it leaves (T34): the picker starts a minute
+   from now, so the time is still ahead when the post arrives */
+const SOONEST = 60 * 1000;
 function nextQuarter(ms){ const q = 15 * 60 * 1000; return Math.ceil(ms / q) * q; }
 function renderTimes(){
   if (!times.length) times = [localInput(new Date(nextQuarter(Date.now() + 3600*1000)))];
@@ -1316,9 +1316,8 @@ function renderSummary(){
 async function postTrip(){
   const slots = slotTimes();
   if (!slots.length){ say('Add at least one time you could leave', 'bad'); return; }
-  if (slots.every(t => t <= Date.now()/1000)){ say('Those times have already passed', 'bad'); return; }
-  if (slots.some(t => t * 1000 < Date.now() + SOONEST)){
-    say('Pick times at least 20 minutes away: groups are fixed 15 minutes before leaving', 'bad');
+  if (slots.some(t => t <= Date.now()/1000)){
+    say(slots.length > 1 ? 'One of those times has already passed' : 'That time has already passed', 'bad');
     return;
   }
   $('#primary').disabled = true;
@@ -1472,8 +1471,8 @@ function cancelRow(x){
   const btn = (late, text) => `<li><button class="row danger" data-cancel="${x.request}"${late ? ' data-late="1"' : ''} style="justify-content:center">${text}</button></li>`;
   if (!x.departure) return btn(false, 'Cancel request');       // still waiting
   const left = x.departure - Date.now()/1000;
-  if (x.fixed || left <= 15*60)
-    return `<li><button class="row" disabled style="justify-content:center">Can’t cancel in the last 15 minutes</button></li>`;
+  if (left <= 0)          // until it leaves, at a cost inside 2 hours (T11, T34)
+    return `<li><button class="row" disabled style="justify-content:center">This ride has left</button></li>`;
   return left > 2*3600 ? btn(false, 'Cancel trip') : btn(true, 'Cancel trip (−10 credibility)');
 }
 /* one row per rider: you, then "Rider 2"... until the reveal gives a name */
@@ -2032,7 +2031,7 @@ function band(n){ return n >= 90 ? 'Very reliable' : n >= 70 ? 'Reliable' : n >=
 const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n));
 const WHY = {
   rode:           ['You took a ride',                     'Confirmed with “I took this ride”'],
-  late_cancel:    ['Cancelled late',                      'Between 2 hours and 15 minutes before'],
+  late_cancel:    ['Cancelled late',                      'Within 2 hours of leaving'],
   no_show:        ['Reported as not turning up',          'You didn’t check in, and co-riders reported you'],
   cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
   cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free'],

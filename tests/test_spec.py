@@ -573,10 +573,14 @@ class T4_PickATimeNeverAPerson(unittest.TestCase):
         self.assertEqual(
             len(s.open_slots(A, "kudasan", "from_campus", suitcases=1)), 1)
 
-    def test_times_inside_fifteen_minutes_are_not_listed(self):
+    def test_times_are_listed_until_they_leave(self):
+        # T34 (Nov 2026): it used to stop 15 minutes before
         s = fresh(A, B)
         post(s, B)
         at(s, SLOT, 10)
+        self.assertEqual([o["departure"] for o in
+                          s.open_slots(A, "kudasan", "from_campus")], [SLOT])
+        at(s, SLOT, 0)
         self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
 
     def test_other_destination_and_direction_not_listed(self):
@@ -1391,13 +1395,14 @@ class T11_CancelWindow(unittest.TestCase):
         self.assertEqual(sorted(group), sorted([ids[B], ids[C], ids[E], d]))
         self.assertNotIn(ids[A], group)
 
-    def test_refused_ten_minutes_before(self):
+    def test_ten_minutes_before_is_allowed_and_costs_ten(self):
+        # T11 amended by T34 (Nov 2026): it used to be refused
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         at(s, SLOT, 10)
-        with self.assertRaises(Error):
-            s.cancel(A, a)
-        self.assertEqual(s.view(A, a)["state"], "grouped")
+        self.assertEqual(s.cancel(A, a), "cancelled")
+        self.assertEqual(s.score(A), credibility.START - 10)
+        self.assertEqual(s.view(B, b)["state"], "waiting")   # cab of one ends
 
     def test_waiting_request_cancels_free_and_never_matches(self):
         s = fresh(A, B)
@@ -1422,13 +1427,16 @@ class T11_CancelBoundariesExactly(unittest.TestCase):
         s = fresh(A, B, C)
         return s, post(s, A), post(s, B), post(s, C)
 
-    def test_exactly_fifteen_minutes_before_is_refused(self):
+    def test_at_departure_is_refused(self):
+        # T11 amended by T34 (Nov 2026): the refusal moved from 15 minutes
+        # before to the moment the ride leaves
         s, a, _, _ = self.grouped()
-        s.box["t"] = SLOT - 15 * MIN
+        s.box["t"] = SLOT
         with self.assertRaises(Error):
             s.cancel(A, a)
-        s.box["t"] = SLOT - 15 * MIN - 1          # one second earlier: allowed
+        s.box["t"] = SLOT - 1                     # one second earlier: allowed
         s.cancel(A, a)
+        self.assertEqual(s.score(A), credibility.START - 10)
 
     def test_exactly_two_hours_before_costs_ten(self):
         s, a, b, _ = self.grouped()
@@ -3229,8 +3237,10 @@ class T24_TheFrontPageShowsEveryRideToJoin(unittest.TestCase):
         self.assertEqual(s.browse(E), [])              # own trip, full cab
         post(s, F, slots=(LATER,), destination="gift_city")
         self.assertEqual(s.browse(F), [])              # F already holds LATER
-        at(s, LATER, 10)
-        self.assertEqual(s.browse(C), [])              # within 15 minutes
+        at(s, LATER, 10)                               # T34: still listed
+        self.assertTrue(s.browse(C))
+        at(s, LATER, 0)
+        self.assertEqual(s.browse(C), [])              # it has left
 
     def test_an_auto_is_listed_as_an_auto_and_nobody_is_named(self):
         s = fresh(A, B)
@@ -4113,7 +4123,7 @@ def assert_invariants(test, s, feeds_of=None):
         for ride in s.browse(u["email"]):
             test.assertGreaterEqual(ride["seats_free"], 1)
             for d in ride["times"]:
-                test.assertGreater(d - now, REVEAL_BEFORE)
+                test.assertGreater(d - now, 0)    # until it leaves (T34)
             text = repr(ride)
             test.assertNotIn("@", text)
 
@@ -4162,12 +4172,13 @@ class Hard_TheScenarioFromTheTeam(unittest.TestCase):
         self.assertEqual(share[me], share[kud])
         self.assertEqual(sum(share.values()),
                          s.trip_fare(cab.members, cab.members[0], "from_campus")["total"])
-        # the freeze: nobody else gets in, and the group stays
+        # the freeze: a full cab takes nobody else, and the group stays
+        # (T34: a late rider is refused for room, no longer for the time)
         at(s, t1, 14)
         s.regroup_due()
         with self.assertRaises(Error) as e:
             s.join_time(late, "kudasan", "from_campus", t1)
-        self.assertIn("under 15 minutes", str(e.exception))
+        self.assertIn("Not enough room", str(e.exception))
         self.assertEqual(len(s.trip(cab.id).members), 4)
         assert_invariants(self, s)
 
@@ -4416,10 +4427,12 @@ class Usability_MessagesSayWhatToDo(unittest.TestCase):
         self.assertIn("at most 1 suitcase", str(e.exception))
         self.assertNotIn("1 suitcases", str(e.exception))
 
-    def test_the_page_never_offers_a_time_too_soon_to_join(self):
+    def test_the_page_never_offers_a_time_that_has_passed(self):
+        # T34 (Nov 2026): the picker used to start 20 minutes ahead
         page = PAGE.read_text(encoding="utf-8")
-        self.assertIn("const SOONEST = 20 * 60 * 1000;", page)
+        self.assertIn("const SOONEST = 60 * 1000;", page)
         self.assertIn('min="${esc(min)}"', page)
+        self.assertNotIn("at least 20 minutes away", page)
 
 
 
@@ -4865,3 +4878,63 @@ class Release_ACleanStartOnce(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class T34_BookUntilItLeaves(unittest.TestCase):
+    """A ride can be posted, joined and cancelled until it leaves. Inside the
+    last 15 minutes groups stay fixed: a late rider only fills a free seat or
+    rides with others still waiting, and cancelling costs credibility."""
+
+    def test_posting_ten_minutes_before_is_accepted(self):
+        s = fresh(A)
+        at(s, SLOT, 10)
+        rid = post(s, A)
+        self.assertEqual(s.view(A, rid)["state"], "waiting")
+
+    def test_a_late_rider_takes_a_free_seat(self):
+        s = fresh(A, B, C)
+        post(s, A), post(s, B)
+        at(s, SLOT, 10)
+        s.regroup_due()
+        c = s.join_time(C, "kudasan", "from_campus", SLOT)
+        cab = s._row(c)["cab_id"]
+        self.assertIsNotNone(cab)
+        self.assertEqual(len(s.trip(cab).members), 3)
+        self.assertTrue(s.view(C, c)["group"]["revealed"])   # T9: names now
+
+    def test_two_late_riders_ride_together(self):
+        s = fresh(A, B)
+        at(s, SLOT, 5)
+        a, b = post(s, A), post(s, B)
+        self.assertEqual(sorted(s.group_of(a) or []), sorted([a, b]))
+
+    def test_nobody_seated_is_displaced_after_the_freeze(self):
+        s = fresh(A, B, C, D, E)
+        a = post(s, A)
+        for e in (B, C, D):
+            post(s, e)
+        set_score(s, D, 60)
+        cab = s._row(a)["cab_id"]
+        at(s, SLOT, 10)
+        s.regroup_due()
+        before = sorted(m.email for m in s.trip(cab).members)
+        e = post(s, E)                               # 100 beats the 60
+        self.assertEqual(sorted(m.email for m in s.trip(cab).members), before)
+        self.assertEqual(s.view(E, e)["state"], "waiting")
+
+    def test_cancelling_in_the_last_minutes_costs_ten(self):
+        s = fresh(A, B, C)
+        a, _, _ = post(s, A), post(s, B), post(s, C)
+        at(s, SLOT, 2)
+        s.cancel(A, a)
+        self.assertEqual(s.score(A), credibility.START
+                         + credibility.LATE_CANCEL_PENALTY)
+
+    def test_nothing_after_it_leaves(self):
+        s = fresh(A, B)
+        a = post(s, A)
+        s.box["t"] = SLOT
+        with self.assertRaises(Error):
+            post(s, B)
+        with self.assertRaises(Error):
+            s.join_time(B, "kudasan", "from_campus", SLOT)

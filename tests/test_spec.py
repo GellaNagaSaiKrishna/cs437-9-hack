@@ -715,6 +715,43 @@ class T5_NeverInTwoGroups(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
 
+class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
+    """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
+    held two seats at once and settling both rides paid them twice."""
+
+    def test_a_trip_within_an_hour_of_one_you_hold_is_refused(self):
+        s = fresh(A, B, C)
+        a1 = post(s, A)
+        post(s, B)
+        self.assertIsNotNone(s._row(a1)["cab_id"])
+        before = count(s, "requests")
+        for gap in (1 * MIN, 30 * MIN, 59 * MIN, -59 * MIN):
+            with self.assertRaises(Error):
+                post(s, A, slots=(SLOT + gap,), destination="airport")
+        self.assertEqual(count(s, "requests"), before)
+        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        with self.assertRaises(Error):            # joining is refused too
+            s.join_time(A, "airport", "from_campus", SLOT + MIN)
+        self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
+        self.assertEqual(count(s, "requests"), before + 1)
+
+    def test_a_trip_an_hour_or_more_away_is_fine(self):
+        s = fresh(A, B)
+        post(s, A)
+        later = post(s, A, slots=(SLOT + HOUR,), destination="airport")
+        self.assertEqual(s._row(later)["state"], "waiting")
+
+    def test_one_student_never_earns_twice_for_overlapping_rides(self):
+        s = fresh(A, B, C)
+        a1, b = post(s, A), post(s, B)
+        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        with self.assertRaises(Error):
+            post(s, A, slots=(SLOT + MIN,), destination="airport")
+        held = s.db.query("SELECT id FROM requests WHERE email=? AND "
+                          "state='grouped'", (A,))
+        self.assertEqual([r["id"] for r in held], [a1])
+
+
 class T6_GroupFitsOneCab(unittest.TestCase):
     def test_suitcases(self):
         s = fresh(A, B, C)
@@ -1117,6 +1154,46 @@ class T9_NeverRevealedEarly(unittest.TestCase):
                          [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
+class T9_AHandleNeverLinksTwoRides(unittest.TestCase):
+    """Issue #89: one handle for every ride let a co-rider who saw your name
+    beside it at one reveal recognise you in every later ride, long before
+    that ride's reveal."""
+
+    @staticmethod
+    def handles(*things):
+        import re
+        return set(re.findall(r"relay-[0-9a-f]+",
+                              json.dumps(things, default=str)))
+
+    def test_riders_grouped_again_get_handles_never_seen_before(self):
+        s = fresh(A, B)
+        a1, b1 = post(s, A), post(s, B)
+        s.send_message(B, b1, "first ride")
+        at(s, SLOT, 10)                        # the first reveal
+        view1 = s.view(A, a1)
+        self.assertEqual(view1["group"]["partners"][0]["name"], "bhav")
+        first = self.handles(view1, s.my_trips(A), s.messages(A, a1),
+                             s.notifications(A))
+        self.assertTrue(first)
+
+        second = SLOT + 2 * DAY                # grouped together again
+        a2 = post(s, A, slots=(second,))
+        b2 = post(s, B, slots=(second,))
+        cab2 = s._row(a2)["cab_id"]
+        self.assertEqual(cab2, s._row(b2)["cab_id"])
+        s.send_message(B, b2, "hi")
+        at(s, second, 120)                     # well before its reveal
+        view2 = s.view(A, a2)
+        self.assertFalse(view2["group"]["revealed"])
+        news = [n for n in s.notifications(A)["notifications"]
+                if n["trip"] == cab2]
+        cards = [c for c in s.my_trips(A)["trips"] if c["trip"] == cab2]
+        self.assertTrue(news and cards)
+        later = self.handles(view2, s.messages(A, a2), news, cards)
+        self.assertTrue(later)                 # B's message shows a handle
+        self.assertEqual(later & first, set())
+
+
 class T9_GenderIsOptionalAndRevealedOnlyWithTheName(unittest.TestCase):
     """#55 (Prof. Neeldhara) and the SeshX testers asked for a profile with
     details such as gender; our survey's top worries were safety and not
@@ -1500,6 +1577,41 @@ class T14_NameFromInstitute(unittest.TestCase):
         self.assertEqual(s.profile(A)["name"], "Asha R.")
 
 
+class T15_SigningOutLeavesNothingOnThePage(unittest.TestCase):
+    """Issue #91: after signing out the bell still showed the previous
+    student's notifications, message text included, and a second student
+    signing in in the same tab saw them mixed into their own."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def function(self, name):
+        page = self.page()
+        body = page[page.index(f"function {name}("):]
+        return body[:body.index("\nfunction ", 1)]
+
+    def test_signing_out_forgets_the_student(self):
+        out = self.function("signedOut")
+        self.assertIn("session = null", out)
+        self.assertIn("forgetStudent()", out)
+        forget = self.function("forgetStudent")
+        # the bell's list and count are emptied, then the bell is redrawn
+        # (hidden, since there is no session) and its window closed
+        self.assertIn("list: []", forget)
+        self.assertIn("unread: 0", forget)
+        self.assertIn("first: true", forget)       # no pop-ups of old ones
+        self.assertIn("renderBell()", forget)
+        self.assertIn("$('#notes').close()", forget)
+        self.assertIn("$('#notes-list').innerHTML = ''", forget)
+        # and the rest of what the page held about them
+        for cache in ("threads", "drafts", "mine =", "cards =", "blocked ="):
+            self.assertIn(cache, forget)
+
+    def test_the_bell_is_hidden_without_a_session(self):
+        self.assertIn("$('#bell').hidden = !session", self.function("renderBell"))
+
+
 class T16_MembersCanMessage(unittest.TestCase):
     def grouped(self):
         s = fresh(A, B, C)
@@ -1543,6 +1655,44 @@ class T16_MembersCanMessage(unittest.TestCase):
             with self.assertRaises(Error):
                 s.send_message(A, a, bad)
         self.assertEqual(s.messages(A, a), [])
+class T16_OnlyMessagesWrittenWhileYouWereThere(unittest.TestCase):
+    """Issue #93: a rider placed in a cab read everything written earlier,
+    including by riders no longer in it."""
+
+    def test_a_rider_who_joins_later_reads_only_what_follows(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "bhav here")
+        s.box["t"] += MIN
+        c = post(s, C)
+        self.assertEqual(s._row(c)["cab_id"], s._row(a)["cab_id"])
+        self.assertEqual([m["body"] for m in s.messages(C, c)], [])
+        s.send_message(A, a, "hello all")
+        self.assertEqual([m["body"] for m in s.messages(C, c)], ["hello all"])
+        self.assertEqual([m["body"] for m in s.messages(A, a)],
+                         ["bhav here", "hello all"])
+
+    def test_the_final_regroup_never_shows_a_cab_its_old_riders_messages(self):
+        riders = [f"r{i}@iitgn.ac.in" for i in range(8)]
+        s = fresh(*riders)
+        ids = [post(s, e) for e in riders]
+        cab_of = {i: s._row(i)["cab_id"] for i in ids}
+        for i, rid in enumerate(ids):           # each cab says something
+            s.send_message(riders[i], rid, f"from {i}")
+        for e, sc in zip(riders, (100, 100, 10, 10, 100, 100, 10, 10)):
+            set_score(s, e, sc)                 # the freeze reshuffles them
+        at(s, SLOT, 14)
+        s.regroup_due()
+        moved = [i for i in ids if s._row(i)["cab_id"] != cab_of[i]]
+        self.assertTrue(moved)
+        for k, rid in enumerate(ids):
+            seen = {m["body"] for m in s.messages(riders[k], rid)}
+            for j, other in enumerate(ids):
+                wrote_to_me = (cab_of[other] == cab_of[rid]
+                               and s._row(rid)["cab_id"] == cab_of[rid])
+                self.assertEqual(f"from {j}" in seen, wrote_to_me, (k, j))
+
+
 class T17_NoShowCostsCredibility(unittest.TestCase):
     def grouped(self):
         s = fresh(A, B)
@@ -2605,6 +2755,127 @@ def places_list():
     return [p for p in places.PLACES if p != places.CAMPUS]
 
 
+class T17_NothingChangesOnceSettled(unittest.TestCase):
+    """Issue #95: confirming or reporting after the ride settled answered
+    'confirmed' / 'reported' and changed nothing."""
+
+    def test_confirm_and_report_are_refused_after_settling(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 2 * HOUR + MIN
+        s.settle_due()
+        handle = s._handle(B)
+        before = (s.score(A), s.score(B), count(s, "reports"))
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+        with self.assertRaises(Error):
+            s.report_no_show(A, a, handle)
+        self.assertEqual((s.score(A), s.score(B), count(s, "reports")), before)
+        self.assertFalse(s._row(a)["rode"])
+
+    def test_the_two_hour_cut_off_applies_before_anyone_settles(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.box["t"] = SLOT + 2 * HOUR          # nobody has read since
+        with self.assertRaises(Error):
+            s.confirm_ride(A, a)
+
+
+class T16_AMessageNeverReachesACabYouJustLeft(unittest.TestCase):
+    """Issue #95: membership was read before the lock, so a message sent
+    while the rider cancelled reached the cab they had just left."""
+
+    def test_a_cancel_between_check_and_insert_refuses_the_message(self):
+        s = fresh(A, B, C)
+        a, b, c = post(s, A), post(s, B), post(s, C)
+        cab = s._row(a)["cab_id"]
+        real = s._own
+        calls = []
+
+        def own(email, rid):
+            row = real(email, rid)
+            if not calls:                      # the moment between the two
+                calls.append(1)
+                s.cancel(A, a)
+            return row
+        s._own = own
+        with self.assertRaises(Error):
+            s.send_message(A, a, "still here?")
+        s._own = real
+        self.assertEqual(s.db.one("SELECT COUNT(*) AS n FROM messages "
+                                  "WHERE cab_id=?", (cab,))["n"], 0)
+
+
+class T29_NotificationPagesNeverRepeat(unittest.TestCase):
+    """Issue #95: a merged chat notification took a new time but kept its
+    old id, so pages cut by id repeated it and pushed the newest down."""
+
+    def test_every_page_size_lists_each_once_newest_first(self):
+        s = fresh(A, B)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "first")          # A's message notification
+        for i in range(35):                    # newer notifications for A
+            s.box["t"] += MIN
+            s._notify(A, "soon", f"n{i}", "x", None, None, f"t:{i}")
+        s.box["t"] += MIN
+        s.send_message(B, b, "latest")         # merges into the old one
+        whole = s.notifications(A, limit=100)["notifications"]
+        self.assertEqual(whole[0]["kind"], "message")
+        self.assertIn("latest", whole[0]["body"])
+        self.assertEqual(sum(n["kind"] == "message" for n in whole), 1)
+        for size in (1, 5, 10, 30):
+            seen, before = [], None
+            while True:
+                page = s.notifications(A, limit=size, before=before)
+                seen += [n["id"] for n in page["notifications"]]
+                before = page["older"]
+                if not before:
+                    break
+            self.assertEqual(seen, [n["id"] for n in whole], size)
+
+
+class T20_UnseatedAtTheFreezeIsToldWhy(unittest.TestCase):
+    """Issue #95: a rider the freeze regroup left without a seat was told
+    'Your co-rider cancelled', which did not happen."""
+
+    def test_the_notice_says_the_final_groups_changed(self):
+        s = fresh(A, B, C)
+        l1 = s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0, 1, "auto")
+        l2 = s.post_request(B, "kudasan", "from_campus", [SLOT], 0, 0, 2, "auto")
+        w = s.post_request(C, "kudasan", "from_campus", [SLOT], 0, 0, 2, "auto")
+        self.assertEqual(s._row(w)["state"], "waiting")    # the auto is full
+        for e, sc in ((A, 100), (B, 10), (C, 100)):
+            set_score(s, e, sc)
+        at(s, SLOT, 14)
+        s.regroup_due()
+        self.assertEqual(s._row(l2)["state"], "waiting")
+        self.assertEqual(s._row(l2)["notice"], "regrouped_out")
+        news = [n for n in s.notifications(B)["notifications"]
+                if n["kind"] == "changed"]
+        self.assertTrue(news)
+        self.assertNotIn("cancel", json.dumps(news).lower())
+        self.assertEqual(s._row(l1)["state"], "grouped")
+
+
+class T29_TheHourReminderOnlyInsideItsHour(unittest.TestCase):
+    """Issue #95: widening the 'leaving in about an hour' window to three
+    hours kept every test green."""
+
+    def soon(self, s):
+        return [n for n in s.notifications(A)["notifications"]
+                if n["kind"] == "soon"]
+
+    def test_not_at_61_minutes_exactly_once_at_59(self):
+        s = fresh(A, B)
+        post(s, A), post(s, B)
+        for minutes in (180, 120, 61):
+            at(s, SLOT, minutes)
+            self.assertEqual(self.soon(s), [], minutes)
+        at(s, SLOT, 59)
+        self.soon(s)
+        self.assertEqual(len(self.soon(s)), 1)
+
+
 class T18_GpsCheckInAtThePickup(unittest.TestCase):
     def setUp(self):
         from app import checkin
@@ -2807,6 +3078,79 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         at(s, SLOT, 15)
         s.regroup_due()
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
+
+
+class T20_TheFreezeNeverTakesASeatAway(unittest.TestCase):
+    """Issue #90: the greedy fill at the freeze could seat fewer riders than
+    were already seated, 15 minutes before leaving."""
+
+    def test_the_review_example_keeps_all_five_seated(self):
+        s = fresh(A, B, C, D, E)
+        riders = ((A, 90, "rakshashakti", 1, 1), (B, 70, "rakshashakti", 0, 1),
+                  (C, 80, "airport", 2, 0), (D, 60, "kudasan", 0, 1),
+                  (E, 100, "kudasan", 0, 2))
+        ids = {}
+        for e, sc, stop, bags, cases in riders:
+            set_score(s, e, sc)
+            ids[e] = post(s, e, destination=stop, handbags=bags,
+                          suitcases=cases)
+        at(s, SLOT, 60)
+        before = [i for i in ids.values() if s._row(i)["state"] == "grouped"]
+        self.assertEqual(len(before), 5)
+        at(s, SLOT, 14)
+        s.regroup_due()
+        for e, rid in ids.items():
+            self.assertEqual(s._row(rid)["state"], "grouped", e)
+            self.assertNotEqual(s._row(rid)["notice"], "partner_left", e)
+
+    @staticmethod
+    def most_seated(reqs):
+        """Exhaustive: the most people any arrangement seats."""
+        best = 0
+
+        def walk(i, groups):
+            nonlocal best
+            if i == len(reqs):
+                best = max(best, sum(matching.people(g) for g in groups
+                                     if len(g) >= 2))
+                return
+            for g in groups:
+                if matching.fits(g + [reqs[i]]):
+                    g.append(reqs[i]); walk(i + 1, groups); g.pop()
+            groups.append([reqs[i]]); walk(i + 1, groups); groups.pop()
+        walk(0, [])
+        return best
+
+    def test_random_riders_are_seated_as_well_as_possible(self):
+        import random
+        rnd = random.Random(90)
+        stops = ("kudasan", "airport", "rakshashakti", "dholakuva_metro",
+                 "sargasan")
+        for _ in range(150):
+            n = rnd.randint(2, 7)
+            reqs = [matching.Req(i, rnd.choice(stops), "from_campus", (SLOT,),
+                                 handbags=rnd.randint(0, 2),
+                                 suitcases=rnd.randint(0, 2),
+                                 score=rnd.choice((20, 50, 70, 90, 100)),
+                                 created=i, party=rnd.choice((1, 1, 1, 2)))
+                    for i in range(n)]
+            # the groups as they stood: any arrangement that fits
+            current, pool = [], list(reqs)
+            rnd.shuffle(pool)
+            for r in pool:
+                home = [g for g in current if matching.fits(g + [r])]
+                (rnd.choice(home).append(r) if home and rnd.random() < 0.8
+                 else current.append([r]))
+            groups, alone = matching.regroup(reqs, current)
+            got = sum(matching.people(g) for g in groups)
+            for g in groups:
+                self.assertTrue(len(g) >= 2 and matching.fits(g), g)
+            ids = [r.id for g in groups for r in g]
+            self.assertEqual(len(ids), len(set(ids)))     # one seat each
+            self.assertEqual(len(alone) + sum(map(len, groups)), n)
+            self.assertGreaterEqual(got, sum(matching.people(g)
+                                             for g in current if len(g) >= 2))
+            self.assertEqual(got, self.most_seated(reqs), reqs)
 
 
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
@@ -4342,6 +4686,31 @@ class T30_RealPricesFromRiders(unittest.TestCase):
         # an old quote stops counting
         s.box["t"] += 31 * 24 * HOUR
         self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+
+    def test_one_account_or_cancelled_trips_never_move_other_estimates(self):
+        # issue #94: three high quotes from one student, cancelled at once,
+        # used to scale every estimate shown to everyone by up to 2.5x
+        s = fresh(A, B, C, D)
+        rate_air, rate_kud = self.rate(s, "airport"), self.rate(s)
+        ids = [s.post_request(A, "airport", "from_campus",
+                              [SLOT + i * 2 * HOUR], 0, 0,
+                              quote=int(rate_air * 3.9)) for i in range(3)]
+        self.assertEqual(s.fare("airport", 1)["price_source"], "rate")
+        for rid in ids:
+            s.cancel(A, rid)
+        for place, rate in (("airport", rate_air), ("kudasan", rate_kud)):
+            fare = s.fare(place, 1)
+            self.assertEqual((fare["total"], fare["price_source"]),
+                             (rate, "rate"), place)
+        # two other students' quotes and A's still make only three voices
+        for i, e in enumerate((B, C)):
+            s.post_request(e, "airport", "from_campus",
+                           [LATER + 9 * HOUR + i * 2 * HOUR], 0, 0,
+                           quote=int(rate_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+        s.post_request(A, "airport", "from_campus", [LATER + 20 * HOUR], 0, 0,
+                       quote=int(rate_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "riders")
 
     def test_one_odd_quote_barely_moves_the_median(self):
         s = fresh(A, B, C, D)

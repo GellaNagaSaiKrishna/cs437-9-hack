@@ -117,24 +117,103 @@ def fill(seed, candidates):
     return group
 
 
-def regroup(reqs):
+EXACT_LIMIT = 10      # riders at one time searched exhaustively at the freeze
+
+
+def regroup(reqs, current=()):
     """The final groups for everyone leaving at one time (T20).
 
-    Run once, at the freeze. Two aims, in order:
+    Run once, at the freeze. Aims, in order:
 
-    1. Seat as many riders as possible. Nobody is left out because of their
-       score while a cab has room for them: credibility only decides who
-       sits with whom, never whether someone rides (soft weighting).
-    2. Riders with similar scores ride together. Taking riders from the
-       highest score down and filling one cab at a time does that.
+    1. Seat as many people as possible. Nobody is left out because of their
+       score while there is room: credibility only decides who sits with
+       whom, never whether someone rides (soft weighting).
+    2. Use as few vehicles as that allows, so each fare is shared widely.
+    3. Riders with similar scores ride together: the smallest total spread
+       (highest minus lowest score in each cab).
 
-    A cab of one is not a group (T4). When the last rider would be alone,
-    they move into a cab with room, or take over the seat of the member of
-    the nearest-scored cab who rides best with them, so that member's cab
-    still has two. Only if neither works does the rider stay unmatched.
+    A cab of one is not a group (T4), so a rider nobody can sit with stays
+    unmatched. Up to `EXACT_LIMIT` riders every arrangement is searched, so
+    the result is the best there is (issues #90, #28): the greedy fill this
+    replaced could seat fewer riders than were already seated, and missed
+    arrangements with a smaller spread. With more riders the greedy fill is
+    used; `current`, the groups as they stand, is a floor either way: the
+    regroup never seats fewer people than are seated already.
 
     Returns (groups, unmatched): lists of lists of the given requests.
     """
+    reqs = list(reqs)
+    if len(reqs) <= EXACT_LIMIT:
+        groups = _best(reqs)
+    else:
+        groups = _greedy(reqs)
+    floor = [list(g) for g in current
+             if len(g) >= 2 and all(r in reqs for r in g) and fits(g)]
+    if people_seated(floor) > people_seated(groups):
+        groups = floor
+    seated = {id(r) for g in groups for r in g}
+    return groups, [r for r in reqs if id(r) not in seated]
+
+
+def people_seated(groups):
+    return sum(people(g) for g in groups if len(g) >= 2)
+
+
+def _spread(group):
+    return max(r.score for r in group) - min(r.score for r in group)
+
+
+def _best(reqs):
+    """Every arrangement of `reqs` into vehicles, best first by (most people
+    seated, fewest vehicles, smallest total spread); the first found wins a
+    tie, and riders are taken in credibility order, so ties keep the most
+    credible together."""
+    order = by_credibility(reqs)
+    left = [0] * (len(order) + 1)            # people from rider i onwards
+    for i in range(len(order) - 1, -1, -1):
+        left[i] = left[i + 1] + order[i].party
+    best = {"key": None, "groups": []}
+    groups = []
+
+    def key():
+        cabs = [g for g in groups if len(g) >= 2]
+        return (-sum(people(g) for g in cabs), len(cabs),
+                sum(_spread(g) for g in cabs))
+
+    def walk(i):
+        cabs = [g for g in groups if len(g) >= 2]
+        if best["key"] is not None:
+            # No arrangement below here beats this: it seats at most `most`,
+            # and vehicles and spread only grow as riders are added. If it
+            # seats fewer, its first part is already worse.
+            most = sum(people(g) for g in groups) + left[i]
+            bound = (-most, len(cabs), sum(_spread(g) for g in cabs))
+            if bound >= best["key"]:
+                return
+        if i == len(order):
+            k = key()
+            if best["key"] is None or k < best["key"]:
+                best["key"] = k
+                best["groups"] = [list(g) for g in groups if len(g) >= 2]
+            return
+        r = order[i]
+        for g in groups:
+            if fits(g + [r]):
+                g.append(r)
+                walk(i + 1)
+                g.pop()
+        groups.append([r])
+        walk(i + 1)
+        groups.pop()
+
+    walk(0)
+    return best["groups"]
+
+
+def _greedy(reqs):
+    """The fill used for large sets: highest score first, one cab at a
+    time; a rider who would be alone joins a cab with room, or takes the
+    seat of the closest-scored member of a cab of three or more."""
     cabs = []
     for r in by_credibility(reqs):
         for cab in cabs:
@@ -143,7 +222,6 @@ def regroup(reqs):
                 break
         else:
             cabs.append([r])
-    unmatched = []
     for lone in [c[0] for c in cabs if len(c) == 1]:
         cabs = [c for c in cabs if c != [lone]]
         others = sorted(cabs, key=lambda c: abs(_mean(c) - lone.score))
@@ -165,9 +243,7 @@ def regroup(reqs):
             cab, m = swap
             cab.remove(m)
             cabs.append([m, lone])
-        else:
-            unmatched.append(lone)
-    return [c for c in cabs if len(c) >= 2], unmatched
+    return [c for c in cabs if len(c) >= 2]
 
 
 def _mean(cab):

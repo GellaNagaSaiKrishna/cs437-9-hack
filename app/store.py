@@ -8,6 +8,8 @@ A raw phone number is stored (we need something to mask) but never leaves this
 module un-masked - see `new_handle` and SPEC T10.
 """
 import dataclasses
+import hashlib
+import hmac
 import math
 import re
 import secrets
@@ -20,6 +22,10 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
+# T5: one student's trips are at least this far apart. A cab ride from campus
+# takes up to about an hour, so two trips closer than this are one person in
+# two cabs at once (issue #92), not two rides.
+BUSY_GAP = 60 * 60                # seconds
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -137,6 +143,11 @@ def new_handle():
     return f"relay-{secrets.token_hex(5)}@share.iitgn"
 
 
+def near_busy(busy, departure):
+    """Is `departure` within `BUSY_GAP` of a time in `busy` (T5, #92)?"""
+    return any(abs(departure - b) < BUSY_GAP for b in busy)
+
+
 def real_type(db):
     return "REAL" if db.engine == "sqlite" else "DOUBLE PRECISION"
 
@@ -157,6 +168,9 @@ class Store:
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        # who reported, by account: a handle is per cab now (issue #89), so
+        # the 30-day report cap (T17) cannot count by handle any more
+        self.db.add_column_if_missing("reports", "reporter_email", "TEXT")
         self.db.add_column_if_missing("requests", "place_note", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
@@ -165,6 +179,9 @@ class Store:
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
+        # when the rider took their seat in this cab: they read only the
+        # messages written since (T16, issue #93)
+        self.db.add_column_if_missing("requests", "seated_at", real_type(self.db))
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
         # what Ola or Uber showed the rider for their trip, if they said (T30)
         self.db.add_column_if_missing("requests", "quote", real_type(self.db))
@@ -231,8 +248,31 @@ class Store:
             raise Error("no session: sign in with a verified IITGN account")
         return row
 
-    def _handle(self, email):
-        """This account's relay handle, minting one if the row predates it."""
+    def _handle(self, email, cab_id=None):
+        """This rider's relay handle in one cab (T10, issue #89).
+
+        Each cab gets its own handle, worked out from a random secret kept
+        on the account (never shown) and the cab's id. One handle for every
+        ride meant that once a co-rider had seen your name beside it at a
+        reveal, they knew you in every later ride long before its reveal
+        (T9). Handles from two cabs cannot be linked without the secret.
+
+        With no `cab_id`, the cab of this student's latest ride; with none
+        at all, a handle that belongs to no cab."""
+        if cab_id is None:
+            row = self.db.one(
+                "SELECT cab_id FROM requests WHERE email=? AND cab_id IS NOT "
+                "NULL ORDER BY CASE WHEN state='grouped' THEN 0 ELSE 1 END, "
+                "id DESC LIMIT 1", (email,))
+            cab_id = row["cab_id"] if row else None
+        tag = "account" if cab_id is None else f"cab:{cab_id}"
+        digest = hmac.new(self._handle_secret(email).encode(), tag.encode(),
+                          hashlib.sha256).hexdigest()[:10]
+        return f"relay-{digest}@share.iitgn"
+
+    def _handle_secret(self, email):
+        """The account's handle secret, minting one if the row predates it.
+        Only ever used as a key for `_handle`; never sent anywhere."""
         row = self._user(email)
         handle = row["handle"] if "handle" in row.keys() else None
         if not handle:
@@ -442,12 +482,16 @@ class Store:
         """T5: one student is never in two groups at once. Two of their trips
         offering the same time could be grouped together - one person in two
         seats, earning the T17 reward twice for one ride - or into two cabs
-        leaving at the same moment. A cab has one departure time, so trips
-        with no time in common can never meet."""
-        clash = self._busy_times(email) & set(slots)
-        if clash:
+        leaving at the same moment. Times a minute apart are the same
+        clash (issue #92), so no time may be within `BUSY_GAP` of one the
+        student already holds."""
+        busy = self._busy_times(email)
+        if busy & set(slots):
             raise Error("you already have a trip at that time; cancel it "
                         "or pick another time")
+        if any(near_busy(busy, d) for d in slots):
+            raise Error("you already have a trip within an hour of that "
+                        "time; cancel it or pick another time")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases, party=1, vehicle="cab"):
@@ -642,7 +686,8 @@ class Store:
         # posting or joining a time already says "I am going then", so a
         # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
-                        "accepted=1 WHERE id=?", (cab_id, rid))
+                        "accepted=1, seated_at=? WHERE id=?",
+                        (cab_id, self.clock(), rid))
         self._touch_cab(cab_id, feed=True)
         # T29: you have a ride; the others hear someone joined (never who)
         cab = self._cab(cab_id)
@@ -707,7 +752,11 @@ class Store:
                 "partner_left": ("You’re back to waiting",
                                  "Your co-rider cancelled. We’ll group you again."),
                 "displaced": ("You’re back to waiting",
-                              "We’ll group you again at one of your times.")}
+                              "We’ll group you again at one of your times."),
+                # nobody cancelled: the final groups had no seat (#95, T20)
+                "regrouped_out": ("Final groups are set",
+                                  "The final groups at 15 minutes to go had no "
+                                  "seat for you, so your trip is back to waiting.")}
         title, body = text.get(why, ("Your ride changed", "Open it to see what changed."))
         self._notify(row["email"], "changed", title, body,
                      row["cab_id"], rid, f"changed:{rid}:{why}:{row['cab_id']}")
@@ -894,7 +943,7 @@ class Store:
                                                        vehicle, to, loaded):
                     final = places.farthest(
                         [m.destination for m in members] + [stop])
-                    if d not in busy and (d, final) not in found:
+                    if not near_busy(busy, d) and (d, final) not in found:
                         found[(d, final)] = (members, stop)   # cabs first
                 # one student waiting alone with several times is one ride
                 # offering those times, not several rides (T24); a cab has
@@ -1056,9 +1105,13 @@ class Store:
         T25): gone, too close to leaving, not on your route, or no room.
         A ride closed to you only by a block gets the same answer as one
         that is gone, so a refusal never hints where a blocked student is."""
-        if departure in self._busy_times(email):
+        busy = self._busy_times(email)
+        if departure in busy:
             return ("You already have a trip at that time. Open it in My trips, "
                     "or cancel it to join this one.")
+        if near_busy(busy, departure):
+            return ("You already have a trip within an hour of that time. "
+                    "Open it in My trips, or cancel it to join this one.")
         if departure - self.clock() <= REVEAL_BEFORE:
             return "That ride leaves in under 15 minutes, so its group is fixed."
         others = [m for c in self.db.query(
@@ -1184,23 +1237,27 @@ class Store:
         what makes this safe to allow from the moment a group forms rather than
         only at T-15 (T9, T10, T16).
         """
-        row = self._own(email, rid)
-        if row["state"] != "grouped":
-            raise Error("you are not in a group yet")
+        self._own(email, rid)
         if not isinstance(body, str) or not body.strip():
             raise Error("a message cannot be empty")
         body = body.strip()
         if len(body) > self.MESSAGE_MAX:
             raise Error(f"a message cannot be longer than {self.MESSAGE_MAX} characters")
         with self.lock:
+            # read the seat under the lock: a cancel or regroup between a
+            # check outside it and the insert sent the message to the cab
+            # the rider had just left (#95)
+            row = self._own(email, rid)
+            if row["state"] != "grouped":
+                raise Error("you are not in a group yet")
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
-                (row["cab_id"], self._handle(email), body, self.clock()))
+                (row["cab_id"], self._handle(email, row["cab_id"]), body, self.clock()))
             self._touch_cab(row["cab_id"])          # the chat, live (T31)
             # T29: the others hear it, by handle only, like the chat (T16)
             self._notify_cab(row["cab_id"], "message",
                              f"New message · {self._where(row['cab_id'])} ride",
-                             f"{self._handle(email).split('@')[0]}: {body[:120]}",
+                             f"{self._handle(email, row['cab_id']).split('@')[0]}: {body[:120]}",
                              but=email)
             self.db.commit()
         return "sent"
@@ -1228,6 +1285,12 @@ class Store:
         if limit is not None:
             limit = page_size(limit, self.CHAT_PAGE, self.CHAT_PAGE_MAX)
         where, params = "cab_id=?", [row["cab_id"]]
+        if row["seated_at"] is not None:
+            # only what was written while this rider was in the cab: a
+            # newcomer, or a rider the final regroup moved into a reused
+            # cab, never reads what was said to the riders before (#93)
+            where += " AND created>=?"
+            params.append(row["seated_at"])
         if before:
             try:
                 at, mid = str(before).split("~")
@@ -1246,18 +1309,28 @@ class Store:
         rows = self.db.query(sql, params)
         more = limit is not None and len(rows) > limit
         rows = list(reversed(rows[:limit] if more else rows))
-        mine = self._handle(email)
+        mine = self._handle(email, row["cab_id"])
         return {"messages": [{"id": m["id"], "from": m["sender"],
                               "mine": m["sender"] == mine,
                               "body": m["body"], "at": m["created"]}
                              for m in rows],
                 "older": (f"{rows[0]['created']!r}~{rows[0]['id']}"
-                          if more else None)}
+                          if more else None),
+                "trip": row["cab_id"]}
     # --- after the ride: who turned up (T17) ---------------------------
     SETTLE_AFTER = 2 * 60 * 60        # seconds after departure
 
     def _after_departure(self, cab_id):
         return self.clock() >= self._cab(cab_id)["departure"]
+
+    def _refuse_once_settled(self, cab_id):
+        """Confirming and reporting end when the ride settles, two hours
+        after departure (T17). Answering "confirmed" or "reported" after
+        that, while changing nothing, misled the rider (#95). Caller holds
+        the lock, so a settle cannot slip in between."""
+        cab = self._cab(cab_id)
+        if cab["settled"] or self.clock() >= cab["departure"] + self.SETTLE_AFTER:
+            raise Error("this ride has been settled; it can no longer change")
 
     def confirm_ride(self, email, rid):
         """Say you took the ride. Only once the cab has left."""
@@ -1267,6 +1340,7 @@ class Store:
         if not self._after_departure(row["cab_id"]):
             raise Error("the cab has not left yet")
         with self.lock:
+            self._refuse_once_settled(row["cab_id"])
             self.db.execute("UPDATE requests SET rode=1 WHERE id=?", (rid,))
             self.db.commit()
         return "confirmed"
@@ -1332,8 +1406,8 @@ class Store:
             raise Error("you are not in a group")
         if not self._after_departure(row["cab_id"]):
             raise Error("the cab has not left yet")
-        members = {self._handle(e): e for e in self._member_emails(row["cab_id"])}
-        if handle == self._handle(email):
+        members = {self._handle(e, row["cab_id"]): e for e in self._member_emails(row["cab_id"])}
+        if handle == self._handle(email, row["cab_id"]):
             raise Error("you cannot report yourself")
         if handle not in members:
             raise Error("that handle is not in your cab")
@@ -1343,12 +1417,14 @@ class Store:
         if theirs and theirs["checked_in"]:
             raise Error("they checked in at the pickup point")
         with self.lock:
+            self._refuse_once_settled(row["cab_id"])
             self.db.execute(
-                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created) "
-                "VALUES(?,?,?,?)" if self.db.engine == "sqlite" else
-                "INSERT INTO reports(cab_id,reporter,accused,created) "
-                "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                (row["cab_id"], self._handle(email), handle, self.clock()))
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created,"
+                "reporter_email) VALUES(?,?,?,?,?)" if self.db.engine == "sqlite"
+                else "INSERT INTO reports(cab_id,reporter,accused,created,"
+                "reporter_email) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email, row["cab_id"]), handle,
+                 self.clock(), email))
             self.db.commit()
         return "reported"
 
@@ -1377,13 +1453,14 @@ class Store:
             need = min(credibility.REPORTS_NEEDED, len(members) - 1)
             reporters = {}                    # accused -> reporters that count
             for r in self.db.query(
-                    "SELECT reporter, accused, created FROM reports "
-                    "WHERE cab_id=?", (cab_id,)):
-                if self._report_counts(r["reporter"], r["created"]):
+                    "SELECT reporter, reporter_email, accused, created "
+                    "FROM reports WHERE cab_id=?", (cab_id,)):
+                if self._report_counts(r["reporter_email"] or r["reporter"],
+                                       r["created"]):
                     reporters.setdefault(r["accused"], set()).add(r["reporter"])
             for rid_, email in members:
                 row = self._row(rid_)
-                handle = self._handle(email)
+                handle = self._handle(email, cab_id)
                 score = self.score(email)
                 penalised = (not row["checked_in"] and need > 0
                              and len(reporters.get(handle, ())) >= need)
@@ -1458,7 +1535,11 @@ class Store:
                 if r.email not in seen:
                     seen.add(r.email)
                     riders.append(r)
-            groups, unmatched = matching.regroup(riders)
+            # the cabs as they stand are a floor: the regroup never seats
+            # fewer people than are seated already (issue #90)
+            groups, unmatched = matching.regroup(
+                riders, [[r for r in riders if r.trip_id == c and r.is_grouped]
+                         for c in cab_ids])
             before = {m.id: c for c in cab_ids for m in self._members(c)}
             mates_before = {rid: {x for x, c in before.items() if c == cab}
                             for rid, cab in before.items()}
@@ -1486,13 +1567,17 @@ class Store:
                 if cab is None:
                     if r.id in before:
                         self._unseat(r.id)
-                        self._tell(r.id, "partner_left")
+                        self._tell(r.id, "regrouped_out")
                     continue
                 if r.id in before:
                     # still riding at this time: acceptance carries over,
                     # it was for the time, never for the people (T4)
-                    self.db.execute("UPDATE requests SET cab_id=? WHERE id=?",
-                                    (cab, r.id))
+                    if cab != before[r.id]:
+                        # a different cab, even one reusing an old id: its
+                        # earlier messages were written to other people (#93)
+                        self.db.execute("UPDATE requests SET cab_id=?, "
+                                        "seated_at=? WHERE id=?",
+                                        (cab, self.clock(), r.id))
                     mates = {i for i, c in placed.items() if c == cab}
                     if mates != mates_before[r.id]:
                         self.db.execute("UPDATE requests SET notice="
@@ -1508,11 +1593,13 @@ class Store:
 
     def _report_counts(self, reporter, created):
         """A report counts unless its reporter already made `REPORT_CAP`
-        reports in the `REPORT_WINDOW` before it (T17)."""
+        reports in the `REPORT_WINDOW` before it (T17). `reporter` is the
+        reporter's email (their handle for reports made before #89)."""
         if created is None:                       # made before reports had times
             return True
         earlier = self.db.one(
-            "SELECT COUNT(*) AS n FROM reports WHERE reporter=? AND created<? "
+            "SELECT COUNT(*) AS n FROM reports "
+            "WHERE COALESCE(reporter_email, reporter)=? AND created<? "
             "AND created>=?", (reporter, created,
                                created - credibility.REPORT_WINDOW))["n"]
         return earlier < credibility.REPORT_CAP
@@ -1677,15 +1764,22 @@ class Store:
             if kind == "message" and trip:
                 # many messages in one ride are one notification, not many
                 old = self.db.one(
-                    "SELECT id, times FROM notifications WHERE email=? AND "
-                    "kind='message' AND trip=? AND read=0", (email, trip))
+                    "SELECT id, times, request FROM notifications WHERE "
+                    "email=? AND kind='message' AND trip=? AND read=0",
+                    (email, trip))
                 if old:
+                    # a new row, not an update: pages are cut by id, so an
+                    # old id with a new time showed twice across pages and
+                    # pushed the newest down (#95)
                     n = old["times"] + 1
+                    self.db.execute("DELETE FROM notifications WHERE id=?",
+                                    (old["id"],))
                     self.db.execute(
-                        "UPDATE notifications SET title=?, body=?, created=?, "
-                        "times=? WHERE id=?",
-                        (f"{n} new messages · {self._where(trip)} ride"[:120],
-                         body[:300], self.clock(), n, old["id"]))
+                        "INSERT INTO notifications(email, kind, title, body, "
+                        "trip, request, created, dedupe, times) "
+                        "VALUES (?, 'message', ?, ?, ?, ?, ?, NULL, ?)",
+                        (email, f"{n} new messages · {self._where(trip)} ride"[:120],
+                         body[:300], trip, old["request"], self.clock(), n))
                     return True
             self.db.execute(
                 "INSERT INTO notifications(email, kind, title, body, trip, "
@@ -1773,8 +1867,8 @@ class Store:
                 raise Error("before must be a notification id")
             sql += " AND id < ?"
             args.append(before)
+        # newest first by id, the same order the `before` cursor cuts by
         rows = self.db.query(sql + " ORDER BY id DESC LIMIT ?", args + [limit + 1])
-        rows.sort(key=lambda r: -r["created"])
         more = len(rows) > limit
         rows = rows[:limit]
         unread = self.db.one("SELECT COUNT(*) AS n FROM notifications WHERE "
@@ -1934,14 +2028,14 @@ class Store:
                  "rode": bool(row["rode"]), "settled": bool(cab["settled"]),
                  "co_riders": []}
         if group["departed"]:
-            mine = self._handle(email)
+            mine = self._handle(email, row["cab_id"])
             reported = {r["accused"] for r in self.db.query(
                 "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
                 (row["cab_id"], mine))}
             # handles only: they carry nothing about the account (T9, T10)
             for r in rows:
                 if r["id"] != rid:
-                    handle = self._handle(r["email"])
+                    handle = self._handle(r["email"], row["cab_id"])
                     group["co_riders"].append(
                         {"contact": handle, "reported": handle in reported})
         if group["revealed"]:
@@ -1949,7 +2043,8 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": self._handle(r["email"]),
+                        {"name": u["name"],
+                         "contact": self._handle(r["email"], row["cab_id"]),
                          # revealed with the name, and only if given (#55)
                          **({"gender": u["gender"]} if u["gender"] else {})})
         out["group"] = group
@@ -2178,10 +2273,18 @@ class Store:
             f = factor_of(whole, ride_km) if whole else factor_of(rows)
             if f is not None:
                 return f, ("quote_final" if whole else "quote"), len(whole or rows)
-        rows = self.db.query(
-            "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
-            "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
-            (vehicle, self.clock() - self.QUOTE_WINDOW))
+        # One voice per student, and never a cancelled trip (issue #94): one
+        # account posting three trips with a high quote and cancelling them
+        # used to move every estimate shown to everyone.
+        rows, voices = [], set()
+        for r in self.db.query(
+                "SELECT email, quote, destination FROM requests "
+                "WHERE quote IS NOT NULL AND state<>'cancelled' "
+                "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
+                (vehicle, self.clock() - self.QUOTE_WINDOW)):
+            if r["email"] not in voices:          # their latest quote only
+                voices.add(r["email"])
+                rows.append(r)
         if len(rows) >= self.QUOTES_TO_LEARN:
             return factor_of(rows), "riders", len(rows)
         return 1.0, "rate", 0
@@ -2459,15 +2562,22 @@ class Store:
         # the score plays no part in a card, so it is not faded here
         for m in self._as_reqs(rows, scored=False):
             members.setdefault(m.trip_id, []).append(m)
-        handles = {r["email"]: r["handle"] for r in self._in(
+        secrets_ = {r["email"]: r["handle"] for r in self._in(
             "SELECT email, handle FROM users WHERE email IN ({})",
             {r["email"] for r in rows} | {email}) if r["handle"]}
-        handle = lambda e: handles.get(e) or self._handle(e)   # noqa: E731
+
+        def handle(e, cab_id):
+            """`_handle`, from the secrets read above (issue #89)."""
+            if e not in secrets_:
+                return self._handle(e, cab_id)
+            return "relay-" + hmac.new(
+                secrets_[e].encode(), f"cab:{cab_id}".encode(),
+                hashlib.sha256).hexdigest()[:10] + "@share.iitgn"
         reported = {}
-        for r in self._in("SELECT cab_id, accused FROM reports WHERE "
-                          "reporter=? AND cab_id IN ({})", cab_ids,
-                          (handle(email),)):
-            reported.setdefault(r["cab_id"], set()).add(r["accused"])
+        for r in self._in("SELECT cab_id, accused, reporter FROM reports "
+                          "WHERE cab_id IN ({})", cab_ids):
+            if r["reporter"] == handle(email, r["cab_id"]):
+                reported.setdefault(r["cab_id"], set()).add(r["accused"])
         checked = {r["id"]: r["checked_in"] for r in rows}
         out = {}
         for c in self._in("SELECT * FROM cabs WHERE id IN ({})", cab_ids):
@@ -2497,7 +2607,7 @@ class Store:
                      "handbags": m.handbags, "suitcases": m.suitcases,
                      "party": m.party, "accepted": m.accepted}
             if not you and (revealed or departed):
-                rider["contact"] = handle(m.email)
+                rider["contact"] = handle(m.email, trip.id)
             if not you and revealed:
                 rider["name"] = self.student(m.email).name
                 gender = self._user(m.email)["gender"]

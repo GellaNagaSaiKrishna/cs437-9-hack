@@ -75,16 +75,16 @@ without changing a statement.
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
-| Starting credibility | 100 (range 0–100) |
+| Starting credibility | 70 (range 0–100, see T21) |
 | Late-cancel penalty | −10 |
 
 ---
 
 ## Statements
 
-Fifteen statements. Each is one thing a student can do, or one thing that must
-never happen, so a test can check it. Seven are "never" statements (T1, T5, T9,
-T10, T12, T13, T15).
+Thirty-one statements. Each is one thing a student can do, or one thing that
+must never happen, so a test can check it. Eight are "never" statements (T1,
+T5, T9, T10, T12, T13, T15, T25).
 
 ### T1 — Never: only verified IITGN members can use the app
 Signing in is "Continue with Google" against IITGN's Google Workspace, and
@@ -149,10 +149,14 @@ system still decides who sits in which cab.
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
 slots and is grouped in one of them, their other slots are released and can no
-longer be matched.
+longer be matched. Two of one student's trips are at least `BUSY_GAP` (1 hour)
+apart: a trip within an hour of one they already hold is refused when posting
+or joining and is left out of their feed, since two cabs a minute apart are
+still two seats at once.
 - *Test:* a request with slots 17:30 and 19:30 is grouped at 17:30; a later
   compatible request at 19:30 is not grouped with it, and no request id
-  appears in two groups.
+  appears in two groups. A second trip 1 to 59 minutes from a held one is
+  refused (posting and joining) and not in the feed; one an hour away is fine.
 
 ### T6 — A group always fits in one cab
 A group never has more riders than `MAX_SEATS`, more suitcases than
@@ -203,7 +207,9 @@ the group reaches each other through the relay chat (T10, T16).
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle
 that relays calls or messages. The raw phone number is never shown to another
-student, before or after the reveal.
+student, before or after the reveal. A rider gets a new handle in every cab,
+so a handle seen beside a name in one ride never identifies them in a later
+ride before its own reveal (T9).
 - *Test:* after the reveal the view has a name and a masked handle for each
   partner, no phone field, and the stored raw number appears in no response
   body, including every HTTP response.
@@ -257,11 +263,16 @@ Once a group forms, its members can send short messages to each other and read
 the group's messages, so they can agree where and when to meet. A sender is
 shown only as their relay handle, never as an address, so this works before the
 reveal without telling anyone who the others are. Nobody outside the cab can
-read or post, and a rider still waiting has no thread.
+read or post, and a rider still waiting has no thread. A rider reads only the
+messages written while they were in that cab: one who joins later, or whom
+the final regroup (T20) moves into another cab, never reads what was written
+to the riders before them.
 - *Test:* two grouped riders exchange messages and each sees both, marked as
   theirs or not; the payload contains no email address; a rider in another cab
   is refused on both reading and posting; a waiting rider has no thread; empty,
-  whitespace-only, non-string and over-long bodies are refused.
+  whitespace-only, non-string and over-long bodies are refused. A rider who
+  joins later sees none of the earlier messages; after the final regroup no
+  rider sees a message written in a cab they were not in at the time.
 
 ### T17 — Not turning up costs credibility, and riding earns it back
 After the cab has left, each member may confirm they took the ride, and may
@@ -276,7 +287,8 @@ member who confirmed or checked in, and was not penalised, gains 5 (was 10:
 with 10 nearly everyone sat at 100). Until a departed ride settles, My trips
 reminds a member who has not confirmed or checked in. A ride is never settled
 twice, and nothing can be confirmed or reported before the cab leaves.
-- *Test:* confirming or reporting before departure is refused; reporting
+- *Test:* confirming or reporting before departure, or once the ride has
+  settled or its two hours have passed, is refused and changes nothing; reporting
   yourself or a handle outside your cab is refused; settling before the two
   hours is refused; after it, a member who neither confirmed nor was reported
   is unchanged; in a cab of two, one report against a member who did not check
@@ -297,7 +309,7 @@ points for one, even if a report came first.
   outside the radius it is refused and says how far away you are; a position
   that is not a real one is refused; inside the window and radius it is
   accepted and counts as riding; reporting a checked-in rider is refused; a
-  rider reported before checking in still gains 10 at settlement; a waiting
+  rider reported before checking in still gains 5 at settlement (T17); a waiting
   rider and another student cannot check in.
 
 ### T19 — Each trip shows an estimated fare and each rider's share
@@ -324,10 +336,15 @@ direction at that time, once (*amended: it used to regroup each place on its
 own; riders to stops on one route can now share (T26), so every stop at that
 time regroups together and no cab ever gets stops on diverging branches*): every rider in a cab at that
 time and every waiting rider who offered it. First it seats as many riders as
-it can, so nobody is left out because of their score while there is room;
-then, among those riders, similar scores ride together. A rider who would be
-alone joins a cab with room or swaps with the closest-scored member of a cab
-of three or more; only if neither fits do they stay unmatched. A rider still
+it can, so nobody is left out because of their score while there is room,
+and never fewer than were already seated; then it uses as few vehicles as
+that allows; then, among those arrangements, similar scores ride together
+(the smallest total of highest minus lowest score per cab). *Amended (issues
+#90, #28): a greedy fill used to do this and could unseat a rider who had a
+seat, or miss the arrangement with the smallest spread. With up to 10 riders
+at one time every arrangement is now tried; above that the greedy fill is
+used, still never seating fewer than before.* A rider nobody can sit with
+stays unmatched. A rider still
 at that time keeps their acceptance (they accepted the time, not the people,
 T4); one whose co-riders changed sees "Your group changed". A cab keeps its
 message thread with the group that shares most of its riders. After this the
@@ -337,7 +354,9 @@ group never changes (T8).
   riders posted in mixed order end up as the four highest together and the
   four lowest together. The regroup runs once: a later score change moves
   nobody. A rider whose co-riders changed gets a notice and keeps their
-  acceptance; a lone rider stays waiting.
+  acceptance; a lone rider stays waiting. Five riders seated in two cabs
+  stay seated at the freeze; for random small sets the regroup seats as many
+  people as an exhaustive search finds and never fewer than were seated.
 
 ### T21 — Everyone starts in the middle, and old mistakes fade
 A new student starts at 70 (`credibility.START`), not at the maximum of 100,
@@ -510,7 +529,7 @@ grouped; someone joining or leaving your ride; your group changing (moved,
 back to waiting, final regroup); new group messages; a co-rider checking in;
 reminders (leaving in about an hour, names are in at 15 minutes, check-in
 open at 10, and after the ride two reminders to confirm or check in before it
-settles); a request whose times all passed with nobody; and the ride settling,
+settles; "leaving in about an hour" only from 60 minutes before); a request whose times all passed with nobody; and the ride settling,
 with the score change. Each time-based reminder is sent once, only inside its
 own window, so a quiet spell never floods anyone with stale ones. Like the
 rest of the app, a notification never names a co-rider or shows an address
@@ -539,8 +558,9 @@ a typo. Prices then follow, in this order:
    card for that rider's own trip (short trips cost more per km on Ola/Uber,
    which is why they only guide). A waiting request uses its own quote.
    Shares and per-leg parts (T26) scale with it and still add up exactly.
-2. **Recent quotes from everyone:** with at least three quotes for that
-   vehicle in the last 30 days, every other estimate (the feed, waiting
+2. **Recent quotes from everyone:** with quotes from at least three
+   students for that vehicle in the last 30 days (each student's latest
+   quote only, and never one on a cancelled trip), every other estimate (the feed, waiting
    requests, the place list) is scaled by their median, so the app learns
    real prices.
 3. **Otherwise** the rate card (T19).
@@ -548,11 +568,16 @@ The scale is kept between 0.5x and 2.5x. Each fare says where its price came
 from. The app still never takes payment (T13).
 - *Test:* a rider's quote sets their ride's fare and the shares add up; with
   no quote the rate card is used; three recent quotes adjust other riders'
-  estimates and two do not; one odd quote among several moves the median
+  estimates and two do not; three quotes from one student, or on cancelled
+  trips, leave everyone else on the rate card; one odd quote among several moves the median
   little; a blank quote is fine, while a non-number, a fraction, or a price
   far off the rate card is refused; a quote can be added later.
 
 ### T31 — Changes reach the page as they happen
+*Switched off on the deployed app (hotfix #85): holding a connection open per
+open app froze the whole site on Azure. `/events` answers 404 unless the
+server runs with `LIVE_EVENTS=1`, and the page polls instead. What follows
+describes the feature when it is switched on; its tests set `LIVE_EVENTS=1`.*
 While the app is open it keeps one live connection (`GET /events`, opened
 with a one-time ticket from `POST /events/ticket`, so the session never
 appears in a URL). The moment something changes for a student - a message,
@@ -563,7 +588,9 @@ after it is committed, so the page never re-reads old data. The connection
 sends a heartbeat every 15 seconds and is renewed every 30 minutes; if it
 drops, the page reconnects and still polls slowly meanwhile. A ticket works
 once, for a minute, and only for its own student.
-- *Test:* a co-rider's message wakes the waiting connection with "mine"; a
+- *Test:* by default `/events` and `/events/ticket` answer 404 and the page
+  still refreshes by polling. With `LIVE_EVENTS=1`: a co-rider's message wakes
+  the waiting connection with "mine"; a
   new ride elsewhere wakes it with "feed"; nothing wakes it before the write
   commits; over HTTP a ticket needs a session, works once, and the stream
   sends a change event when a co-rider writes.

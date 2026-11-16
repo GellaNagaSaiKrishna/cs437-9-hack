@@ -1353,7 +1353,8 @@ const NOTICE = {
   partner_left: ['You’re back to waiting', 'The person you were riding with cancelled. Anyone who joins one of your times will be grouped with you.'],
   displaced: ['You’re back to waiting', 'A more reliable rider took your seat. You’re back to waiting for your times.'],
   moved: ['Your group changed', 'Check your new departure time below.'],
-  regrouped: ['Final groups are set', 'At 15 minutes to go we regrouped everyone leaving at this time, so you’re riding with different people.']
+  regrouped: ['Final groups are set', 'At 15 minutes to go we regrouped everyone leaving at this time, so you’re riding with different people.'],
+  regrouped_out: ['Final groups are set', 'The final groups at 15 minutes to go had no seat for you, so your trip is back to waiting. Nobody cancelled on you.']
 };
 function noticeRow(x){
   const n = x.notice && NOTICE[x.notice];
@@ -1583,6 +1584,9 @@ async function loadThread(rid, older = false){
   try{
     if (older && !t.older) return;
     const out = await call('GET', `/requests/${rid}/messages` + (older ? `?before=${encodeURIComponent(t.older)}` : ''));
+    // moved to another cab (final regroup): never keep the old cab's thread (#93)
+    if (t.trip !== undefined && t.trip !== out.trip){ t.msgs.clear(); t.older = null; t.paged = false; }
+    t.trip = out.trip;
     out.messages.forEach(m => t.msgs.set(m.id, m));
     if (older || !t.paged) t.older = out.older;
     if (older) t.paged = true;
@@ -2072,9 +2076,24 @@ function showSignedIn(m){
   if (m.credibility) renderCredibility(m.credibility);
   if ($('#find').hidden && $('#trips').hidden && $('#settings').hidden) showTab('find');
 }
+/* everything the page holds about one student, dropped at sign-out so the
+   next person on this device sees none of it (#91): the bell and its list,
+   chat threads and drafts, trips, the block list */
+function forgetStudent(){
+  Object.assign(notes, {list: [], unread: 0, older: null, seen: 0, first: true});
+  for (const k of Object.keys(threads)) delete threads[k];
+  for (const k of Object.keys(drafts)) delete drafts[k];
+  for (const k of Object.keys(tripTab)) delete tripTab[k];
+  mine = {trips: [], requests: [], past: []}; me = null; cards = {}; openKey = null;
+  blocked = [];
+  if ($('#notes').open) $('#notes').close();
+  $('#notes-list').innerHTML = '';
+  renderBell();
+}
 function signedOut(text){
   stopLive();
   session = null; store.clear();
+  forgetStudent();
   $('#signin').hidden = false; $('#find').hidden = true; $('#trips').hidden = true;
   $('#settings').hidden = true;
   $('#dock').hidden = true; $('#me-btn').hidden = true; $('#back').hidden = true;

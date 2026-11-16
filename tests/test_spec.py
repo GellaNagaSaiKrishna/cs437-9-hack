@@ -1540,6 +1540,41 @@ class T14_NameFromInstitute(unittest.TestCase):
         self.assertEqual(s.profile(A)["name"], "Asha R.")
 
 
+class T15_SigningOutLeavesNothingOnThePage(unittest.TestCase):
+    """Issue #91: after signing out the bell still showed the previous
+    student's notifications, message text included, and a second student
+    signing in in the same tab saw them mixed into their own."""
+
+    def page(self):
+        return (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+
+    def function(self, name):
+        page = self.page()
+        body = page[page.index(f"function {name}("):]
+        return body[:body.index("\nfunction ", 1)]
+
+    def test_signing_out_forgets_the_student(self):
+        out = self.function("signedOut")
+        self.assertIn("session = null", out)
+        self.assertIn("forgetStudent()", out)
+        forget = self.function("forgetStudent")
+        # the bell's list and count are emptied, then the bell is redrawn
+        # (hidden, since there is no session) and its window closed
+        self.assertIn("list: []", forget)
+        self.assertIn("unread: 0", forget)
+        self.assertIn("first: true", forget)       # no pop-ups of old ones
+        self.assertIn("renderBell()", forget)
+        self.assertIn("$('#notes').close()", forget)
+        self.assertIn("$('#notes-list').innerHTML = ''", forget)
+        # and the rest of what the page held about them
+        for cache in ("threads", "drafts", "mine =", "cards =", "blocked ="):
+            self.assertIn(cache, forget)
+
+    def test_the_bell_is_hidden_without_a_session(self):
+        self.assertIn("$('#bell').hidden = !session", self.function("renderBell"))
+
+
 class T16_MembersCanMessage(unittest.TestCase):
     def grouped(self):
         s = fresh(A, B, C)

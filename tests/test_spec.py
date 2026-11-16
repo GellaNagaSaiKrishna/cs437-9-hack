@@ -2809,6 +2809,79 @@ class T20_OneFinalRegroupAtTheFreeze(unittest.TestCase):
         self.assertEqual([m["body"] for m in s.messages(B, b)], ["mess gate"])
 
 
+class T20_TheFreezeNeverTakesASeatAway(unittest.TestCase):
+    """Issue #90: the greedy fill at the freeze could seat fewer riders than
+    were already seated, 15 minutes before leaving."""
+
+    def test_the_review_example_keeps_all_five_seated(self):
+        s = fresh(A, B, C, D, E)
+        riders = ((A, 90, "rakshashakti", 1, 1), (B, 70, "rakshashakti", 0, 1),
+                  (C, 80, "airport", 2, 0), (D, 60, "kudasan", 0, 1),
+                  (E, 100, "kudasan", 0, 2))
+        ids = {}
+        for e, sc, stop, bags, cases in riders:
+            set_score(s, e, sc)
+            ids[e] = post(s, e, destination=stop, handbags=bags,
+                          suitcases=cases)
+        at(s, SLOT, 60)
+        before = [i for i in ids.values() if s._row(i)["state"] == "grouped"]
+        self.assertEqual(len(before), 5)
+        at(s, SLOT, 14)
+        s.regroup_due()
+        for e, rid in ids.items():
+            self.assertEqual(s._row(rid)["state"], "grouped", e)
+            self.assertNotEqual(s._row(rid)["notice"], "partner_left", e)
+
+    @staticmethod
+    def most_seated(reqs):
+        """Exhaustive: the most people any arrangement seats."""
+        best = 0
+
+        def walk(i, groups):
+            nonlocal best
+            if i == len(reqs):
+                best = max(best, sum(matching.people(g) for g in groups
+                                     if len(g) >= 2))
+                return
+            for g in groups:
+                if matching.fits(g + [reqs[i]]):
+                    g.append(reqs[i]); walk(i + 1, groups); g.pop()
+            groups.append([reqs[i]]); walk(i + 1, groups); groups.pop()
+        walk(0, [])
+        return best
+
+    def test_random_riders_are_seated_as_well_as_possible(self):
+        import random
+        rnd = random.Random(90)
+        stops = ("kudasan", "airport", "rakshashakti", "dholakuva_metro",
+                 "sargasan")
+        for _ in range(150):
+            n = rnd.randint(2, 7)
+            reqs = [matching.Req(i, rnd.choice(stops), "from_campus", (SLOT,),
+                                 handbags=rnd.randint(0, 2),
+                                 suitcases=rnd.randint(0, 2),
+                                 score=rnd.choice((20, 50, 70, 90, 100)),
+                                 created=i, party=rnd.choice((1, 1, 1, 2)))
+                    for i in range(n)]
+            # the groups as they stood: any arrangement that fits
+            current, pool = [], list(reqs)
+            rnd.shuffle(pool)
+            for r in pool:
+                home = [g for g in current if matching.fits(g + [r])]
+                (rnd.choice(home).append(r) if home and rnd.random() < 0.8
+                 else current.append([r]))
+            groups, alone = matching.regroup(reqs, current)
+            got = sum(matching.people(g) for g in groups)
+            for g in groups:
+                self.assertTrue(len(g) >= 2 and matching.fits(g), g)
+            ids = [r.id for g in groups for r in g]
+            self.assertEqual(len(ids), len(set(ids)))     # one seat each
+            self.assertEqual(len(alone) + sum(map(len, groups)), n)
+            self.assertGreaterEqual(got, sum(matching.people(g)
+                                             for g in current if len(g) >= 2))
+            self.assertEqual(got, self.most_seated(reqs), reqs)
+
+
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
     def test_a_new_student_starts_at_seventy(self):
         s = fresh(A)

@@ -324,10 +324,15 @@ direction at that time, once (*amended: it used to regroup each place on its
 own; riders to stops on one route can now share (T26), so every stop at that
 time regroups together and no cab ever gets stops on diverging branches*): every rider in a cab at that
 time and every waiting rider who offered it. First it seats as many riders as
-it can, so nobody is left out because of their score while there is room;
-then, among those riders, similar scores ride together. A rider who would be
-alone joins a cab with room or swaps with the closest-scored member of a cab
-of three or more; only if neither fits do they stay unmatched. A rider still
+it can, so nobody is left out because of their score while there is room,
+and never fewer than were already seated; then it uses as few vehicles as
+that allows; then, among those arrangements, similar scores ride together
+(the smallest total of highest minus lowest score per cab). *Amended (issues
+#90, #28): a greedy fill used to do this and could unseat a rider who had a
+seat, or miss the arrangement with the smallest spread. With up to 10 riders
+at one time every arrangement is now tried; above that the greedy fill is
+used, still never seating fewer than before.* A rider nobody can sit with
+stays unmatched. A rider still
 at that time keeps their acceptance (they accepted the time, not the people,
 T4); one whose co-riders changed sees "Your group changed". A cab keeps its
 message thread with the group that shares most of its riders. After this the
@@ -337,7 +342,9 @@ group never changes (T8).
   riders posted in mixed order end up as the four highest together and the
   four lowest together. The regroup runs once: a later score change moves
   nobody. A rider whose co-riders changed gets a notice and keeps their
-  acceptance; a lone rider stays waiting.
+  acceptance; a lone rider stays waiting. Five riders seated in two cabs
+  stay seated at the freeze; for random small sets the regroup seats as many
+  people as an exhaustive search finds and never fewer than were seated.
 
 ### T21 — Everyone starts in the middle, and old mistakes fade
 A new student starts at 70 (`credibility.START`), not at the maximum of 100,

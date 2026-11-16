@@ -72,18 +72,18 @@ without changing a statement.
 | --- | --- |
 | `REVEAL_BEFORE` | 15 minutes before slot start |
 | `FREE_CANCEL_BEFORE` | 2 hours before slot start |
-| `BUSY_GAP` | 40 minutes between one student's trips (at most 3 in any 2 hours) |
+| `BOOKING_LIMITS` | at most 5 rides booked in any 10 minutes, and 10 in any hour (T5) |
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
-| Starting credibility | 70 (range 0–100, see T21) |
+| Starting credibility | 100 (range 0–100, see T21) |
 | Late-cancel penalty | −10 |
 
 ---
 
 ## Statements
 
-Thirty-one statements. Each is one thing a student can do, or one thing that
+Thirty-five statements (T1–T35). Each is one thing a student can do, or one thing that
 must never happen, so a test can check it. Eight are "never" statements (T1,
 T5, T9, T10, T12, T13, T15, T25).
 
@@ -142,7 +142,8 @@ never see another student's request, and never pick their co-passengers. The
 system still decides who sits in which cab.
 - *Test:* two compatible requests → grouped together. A destination on a
   diverging branch, opposite direction, or no common slot → never grouped. There is no endpoint
-  that lists other students' requests. The open-times list carries counts only
+  that lists other students' requests to a student (the admin routes of T35
+  answer only admins). The open-times list carries counts only
   — no name, handle or address — omits the student's own requests, omits full
   cabs, times that have already left (*amended by T34: it used to stop 15
   minutes before*) and times their luggage would not fit; posting
@@ -151,17 +152,20 @@ system still decides who sits in which cab.
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
 slots and is grouped in one of them, their other slots are released and can no
-longer be matched. Two of one student's trips are at least `BUSY_GAP` (40
-minutes) apart, so they can hold up to 3 trips in any 2 hours (*amended: it was
-1 hour, so each trip blocked the 2 hours around it*): a trip within 40
-minutes of one they already hold is refused when posting or joining and is
-left out of their feed, since two cabs a minute apart are still two seats at
-once.
+longer be matched. A trip at a time the student already holds is refused
+when posting or joining and is left out of their feed. A student may book
+(post or join) at most 5 rides in any 10 minutes and 10 in any hour
+(`BOOKING_LIMITS`); cancelled bookings count. (*Amended: one student's trips
+used to have to be `BUSY_GAP` apart, first 1 hour and then 40 minutes
+(#92, #108). That gap is gone, so trips a minute apart are allowed again,
+and the booking limits replace it.*)
 - *Test:* a request with slots 17:30 and 19:30 is grouped at 17:30; a later
   compatible request at 19:30 is not grouped with it, and no request id
-  appears in two groups. A second trip 1 to 39 minutes from a held one is
-  refused (posting and joining) and not in the feed; one 40 minutes away is
-  fine, and three trips 40 minutes apart all fit within 2 hours.
+  appears in two groups. A second trip at the same time is refused (posting
+  and joining) and not in the feed; one a minute away is fine. A sixth
+  booking within 10 minutes and an eleventh within an hour are refused, and
+  allowed again once the window has passed; cancelled bookings and joins
+  count; another student is not limited by them.
 
 ### T6 — A group always fits in one cab
 A group never has more riders than `MAX_SEATS`, more suitcases than
@@ -682,6 +686,25 @@ post for it, join it or cancel it.
   before a full cab with a member at 60 stays waiting and the cab is
   unchanged. Cancelling 2 minutes before is `cancelled` and costs 10.
   Posting or joining at the moment of departure is refused.
+
+### T35 — Admins see every user and every ride
+An admin is an IITGN account on the admin list. A new database starts with
+one admin, `FIRST_ADMIN` (gella.saikrishna@iitgn.ac.in); after that only an
+admin changes the list, in Settings. An admin can see every account (email,
+name, credibility, rides booked and ridden, whether an admin) and every ride
+anyone has booked (who, where, when, its state and cab), a page at a time
+(T27), and can make any `@iitgn.ac.in` address an admin or remove an admin,
+themselves included, but never the last one. Nobody else can reach any of
+this: the admin routes answer 403 to a student and 401 without a session.
+Admin lists never carry a phone number or relay handle (T10), and signing
+out clears them from the page (T15).
+- *Test:* a new database has exactly the first admin. A student gets 403 on
+  every admin route and their `/me` says `admin: false`. An admin sees both
+  students and both rides with name, place and time, and neither list holds
+  a phone number or handle. An admin adds a second admin (a non-IITGN
+  address is refused); the second removes the first, who then gets 403; the
+  last admin cannot be removed. A removed first admin is not added back
+  when the server restarts. Both lists page correctly.
 
 ## Future scope (not in this version)
 

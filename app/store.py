@@ -22,10 +22,11 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
-# T5: one student's trips are at least this far apart, so two cabs a minute
-# apart are never one person in two seats (issue #92). 40 minutes (it was an
-# hour) lets a student hold up to 3 trips in any 2 hours.
-BUSY_GAP = 40 * 60                # seconds: 3 trips fit in 2 hours (T5)
+# T5: how many rides one student may book (post or join), cancelled ones
+# included, in any window: (window in seconds, most bookings). This replaced
+# the 40-minute gap between one student's trips; only two trips at the same
+# time are still refused.
+BOOKING_LIMITS = ((10 * 60, 5), (60 * 60, 10))
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -130,6 +131,18 @@ class NotYours(Error):
     """Acting on someone else's request (SPEC T12)."""
 
 
+class NotAdmin(NotYours):
+    """An admin-only action by someone who is not an admin (SPEC T35)."""
+
+
+# T35: the first admin, added when the admin list is empty (a new database).
+# After that the list is changed only by admins, in Settings.
+FIRST_ADMIN = "gella.saikrishna@iitgn.ac.in"
+ADMIN_PAGE = 100                  # users or rides per admin page (T27)
+ADMIN_PAGE_MAX = 500
+IITGN_EMAIL = re.compile(r"[a-z0-9._%+-]+@iitgn\.ac\.in")
+
+
 def new_handle():
     """A fresh relay handle, drawn at random (SPEC T10).
 
@@ -144,8 +157,9 @@ def new_handle():
 
 
 def near_busy(busy, departure):
-    """Is `departure` within `BUSY_GAP` of a time in `busy` (T5, #92)?"""
-    return any(abs(departure - b) < BUSY_GAP for b in busy)
+    """Does the student already hold a trip at `departure` (T5)? Only the
+    same time clashes; trips a minute apart are allowed (T5 amended)."""
+    return departure in busy
 
 
 def real_type(db):
@@ -219,6 +233,134 @@ class Store:
                           ["email", "created"])
         self.db.add_index("sessions_by_expiry", "sessions", ["expires"])
         self.db.add_index("blocks_by_blocked", "blocks", ["blocked"])
+        # T35: never an app with nobody able to look after it; one statement,
+        # so two servers starting at once add the first admin only once
+        self._ensure_an_admin()
+
+    # --- admins (T35) ----------------------------------------------------
+    def _ensure_an_admin(self):
+        """T35: the admin list is never empty. If it is (a new database, or
+        one whose tables were emptied), `FIRST_ADMIN` goes back on it. One
+        statement, so two servers doing this at once add it only once; the
+        cheap read first, so the usual case writes nothing."""
+        if self.db.one("SELECT 1 AS x FROM admins LIMIT 1") is not None:
+            return
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO admins(email,added_by,created) SELECT ?,NULL,? "
+                "WHERE NOT EXISTS (SELECT 1 FROM admins)",
+                (FIRST_ADMIN, self.clock()))
+            self.db.commit()
+
+    def is_admin(self, email):
+        self._ensure_an_admin()
+        return bool(email) and self.db.one(
+            "SELECT 1 AS x FROM admins WHERE email=?", (email,)) is not None
+
+    def _need_admin(self, email):
+        if not self.is_admin(email):
+            raise NotAdmin("only an admin can do that")
+
+    def admins(self, by):
+        """Everyone who is an admin, oldest first, with their name if they
+        have signed in."""
+        self._need_admin(by)
+        return [{"email": r["email"], "name": r["name"],
+                 "added_by": r["added_by"], "added": r["created"]}
+                for r in self.db.query(
+                    "SELECT a.email, a.added_by, a.created, u.name FROM admins a "
+                    "LEFT JOIN users u ON u.email=a.email "
+                    "ORDER BY a.created, a.email")]
+
+    def add_admin(self, by, email):
+        """An admin makes another IITGN account an admin; adding one who
+        already is changes nothing."""
+        self._need_admin(by)
+        if not isinstance(email, str) or len(email) > 120:
+            raise Error("give an IITGN email address")
+        email = email.strip().lower()
+        if not IITGN_EMAIL.fullmatch(email):
+            raise Error("only an @iitgn.ac.in address can be an admin")
+        with self.lock:
+            if not self.is_admin(email):
+                self.db.execute(
+                    "INSERT INTO admins(email,added_by,created) VALUES(?,?,?)",
+                    (email, by, self.clock()))
+                self.db.commit()
+        return self.admins(by)
+
+    def remove_admin(self, by, email):
+        """An admin removes an admin, themselves included, but never the
+        last one: someone must always be able to add admins back."""
+        self._need_admin(by)
+        email = (email or "").strip().lower() if isinstance(email, str) else ""
+        with self.lock:
+            if not self.is_admin(email):
+                raise Error("that address is not an admin")
+            left = self.db.one("SELECT COUNT(*) AS n FROM admins")["n"]
+            if left <= 1:
+                raise Error("there must always be at least one admin")
+            self.db.execute("DELETE FROM admins WHERE email=?", (email,))
+            self.db.commit()
+        return self.admins(by) if self.is_admin(by) else []
+
+    def admin_users(self, by, limit=None, after=None):
+        """Every account, by email, a page at a time (T27): name, stored
+        credibility, whether an admin, and how many rides they booked and
+        rode. Never a phone number or relay handle (T10)."""
+        self._need_admin(by)
+        n = page_size(limit, ADMIN_PAGE, ADMIN_PAGE_MAX)
+        after = after if isinstance(after, str) else ""
+        rows = self.db.query(
+            "SELECT u.email, u.name, u.score, u.gender, "
+            "(SELECT COUNT(*) FROM requests q WHERE q.email=u.email) AS booked, "
+            "(SELECT COUNT(*) FROM requests q WHERE q.email=u.email "
+            " AND q.rode=1) AS rode, "
+            "(SELECT COUNT(*) FROM admins a WHERE a.email=u.email) AS admin "
+            "FROM users u WHERE u.email>? ORDER BY u.email LIMIT ?",
+            (after, n + 1))
+        page = rows[:n]
+        return {"users": [{"email": r["email"], "name": r["name"],
+                           "score": round(r["score"], 1),
+                           "gender": r["gender"], "booked": r["booked"],
+                           "rode": r["rode"], "admin": bool(r["admin"])}
+                          for r in page],
+                "next": page[-1]["email"] if len(rows) > n else None,
+                "total": self.db.one("SELECT COUNT(*) AS n FROM users")["n"]}
+
+    def admin_rides(self, by, limit=None, before=None):
+        """Every ride anyone has booked, newest first, a page at a time
+        (T27): who, where, when, its state and its cab."""
+        self._need_admin(by)
+        n = page_size(limit, ADMIN_PAGE, ADMIN_PAGE_MAX)
+        before = whole_number(before, "before") if before not in (None, "") \
+            else None
+        rows = self.db.query(
+            "SELECT q.id, q.email, u.name, q.destination, q.direction, "
+            "q.vehicle, q.party, q.state, q.cab_id, q.rode, q.checked_in, "
+            "q.created, COALESCE(c.departure, (SELECT MIN(s.departure) FROM "
+            "request_slots s WHERE s.request_id=q.id)) AS departure "
+            "FROM requests q LEFT JOIN cabs c ON c.id=q.cab_id "
+            "LEFT JOIN users u ON u.email=q.email "
+            # no bare `? IS NULL`: PostgreSQL cannot tell that parameter's type
+            + ("WHERE q.id<? " if before is not None else "")
+            + "ORDER BY q.id DESC LIMIT ?",
+            ((before,) if before is not None else ()) + (n + 1,))
+        page = rows[:n]
+        return {"rides": [{"id": r["id"], "email": r["email"],
+                           "name": r["name"],
+                           "destination": r["destination"],
+                           "place": places.PLACES.get(r["destination"],
+                                                      r["destination"]),
+                           "direction": r["direction"],
+                           "vehicle": r["vehicle"], "party": r["party"],
+                           "state": r["state"], "cab": r["cab_id"],
+                           "rode": bool(r["rode"]),
+                           "checked_in": r["checked_in"] is not None,
+                           "departure": r["departure"],
+                           "booked": r["created"]} for r in page],
+                "next": page[-1]["id"] if len(rows) > n else None,
+                "total": self.db.one("SELECT COUNT(*) AS n FROM requests")["n"]}
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -289,7 +431,8 @@ class Store:
         cred = self.credibility(email)
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": cred["score"],
-                "gender": u["gender"], "credibility": cred}
+                "gender": u["gender"], "credibility": cred,
+                "admin": self.is_admin(email)}          # T35: shows Admin
 
     GENDERS = ("woman", "man", "non_binary")
 
@@ -547,16 +690,28 @@ class Store:
         """T5: one student is never in two groups at once. Two of their trips
         offering the same time could be grouped together - one person in two
         seats, earning the T17 reward twice for one ride - or into two cabs
-        leaving at the same moment. Times a minute apart are the same
-        clash (issue #92), so no time may be within `BUSY_GAP` of one the
-        student already holds."""
+        leaving at the same moment, so a time they already hold is refused.
+        (T5 amended: trips at different times, even a minute apart, are
+        allowed; `BOOKING_LIMITS` caps how many a student books instead.)"""
         busy = self._busy_times(email)
         if busy & set(slots):
             raise Error("you already have a trip at that time; cancel it "
                         "or pick another time")
-        if any(near_busy(busy, d) for d in slots):
-            raise Error("you already have a trip within 40 minutes of "
-                        "that time; cancel it or pick another time")
+        self._refuse_too_many_bookings(email)
+
+    def _refuse_too_many_bookings(self, email):
+        """T5: at most 5 rides booked in any 10 minutes and 10 in any hour.
+        Every post or join counts, cancelled ones too, so posting and
+        cancelling over and over cannot get round it."""
+        now = self.clock()
+        for window, most in BOOKING_LIMITS:
+            booked = self.db.one(
+                "SELECT COUNT(*) AS n FROM requests WHERE email=? AND created>?",
+                (email, now - window))["n"]
+            if booked >= most:
+                span = f"{window // 60} minutes" if window < 3600 else "an hour"
+                raise Error(f"you can book at most {most} rides in {span}; "
+                            "try again a little later")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases, party=1, vehicle="cab"):
@@ -1174,9 +1329,6 @@ class Store:
         if departure in busy:
             return ("You already have a trip at that time. Open it in My trips, "
                     "or cancel it to join this one.")
-        if near_busy(busy, departure):
-            return ("You already have a trip within 40 minutes of that time. "
-                    "Open it in My trips, or cancel it to join this one.")
         if departure <= self.clock():
             return "That ride has already left. Pick another time."
         others = [m for c in self.db.query(

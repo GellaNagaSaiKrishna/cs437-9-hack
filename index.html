@@ -671,6 +671,23 @@ dialog::backdrop{background:var(--scrim)}
       <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
       <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
     </div>
+    <div id="admin-box" hidden>
+      <p class="hdr">Admin</p>
+      <ul class="list" id="admin-list"></ul>
+      <form class="list block-add" id="admin-form" autocomplete="off">
+        <label class="sr" for="admin-email">IITGN email to make an admin</label>
+        <input id="admin-email" type="email" inputmode="email" placeholder="name@iitgn.ac.in" maxlength="120">
+        <button class="cap solid" type="submit">Make admin</button>
+      </form>
+      <ul class="list">
+        <li><button class="row tint" id="admin-users-btn" style="justify-content:center">Show all users</button></li>
+        <li><button class="row tint" id="admin-rides-btn" style="justify-content:center">Show all rides</button></li>
+      </ul>
+      <p class="hdr" id="admin-out-h" hidden></p>
+      <ul class="list" id="admin-out"></ul>
+      <ul class="list" id="admin-more-box" hidden><li><button class="row tint" id="admin-more" style="justify-content:center">Load more</button></li></ul>
+      <p class="ftr">Only admins see this. There is always at least one admin.</p>
+    </div>
     <p class="hdr">Account</p>
     <ul class="list">
       <li><button class="row" id="open-account"><span class="grow"><span class="t">Your account and credibility</span></span><svg class="icon chev" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></li>
@@ -2200,6 +2217,64 @@ function renderBlocks(){
     }catch (e){ btn.disabled = false; if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
 }
+/* ---- admin (T35): only for accounts /me marks as admin ------------------ */
+const admin = {kind: null, next: null};
+function showAdmin(m){
+  $('#admin-box').hidden = !(m && m.admin);
+  if (m && m.admin) loadAdmins();
+}
+function renderAdmins(list){
+  $('#admin-list').innerHTML = list.map(a => `<li><div class="row ico">
+      <span class="glyph">${svg('user')}</span>
+      <span class="grow"><span class="t">${esc(a.name || a.email)}</span><span class="s">${esc(a.email)}</span></span>
+      <button type="button" class="cap" data-unadmin="${esc(a.email)}">Remove</button></div></li>`).join('');
+  $$('[data-unadmin]').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try{
+      const out = await call('POST', '/admin/admins/remove', {email: btn.dataset.unadmin});
+      say('Removed from admins', 'good');
+      if (!out.admins.length){ me.admin = false; showAdmin(me); } else renderAdmins(out.admins);
+    }catch (e){ btn.disabled = false; if (e.message !== 'signed out') say(e.message, 'bad'); }
+  }));
+}
+async function loadAdmins(){
+  try { renderAdmins((await call('GET', '/admin/admins')).admins); }
+  catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+async function addAdmin(e){
+  e.preventDefault();
+  const input = $('#admin-email'), email = input.value.trim();
+  if (!email) return;
+  try{
+    renderAdmins((await call('POST', '/admin/admins', {email})).admins);
+    input.value = ''; say('Made an admin', 'good');
+  }catch (err){ if (err.message !== 'signed out') say(err.message, 'bad'); }
+}
+const adminRow = {
+  users: u => `<li><div class="row"><span class="grow"><span class="t">${esc(u.name || u.email)}${u.admin ? ' · admin' : ''}</span>
+      <span class="s">${esc(u.email)} · credibility ${esc(u.score)} · booked ${esc(u.booked)} · rode ${esc(u.rode)}</span></span></div></li>`,
+  rides: r => `<li><div class="row"><span class="grow"><span class="t">${esc(r.place)} · ${esc(dirName(r.direction))}${r.departure ? ' · ' + esc(fmt(r.departure)) : ''}</span>
+      <span class="s">${esc(r.name || r.email)} (${esc(r.email)}) · ${esc(r.state)}${r.cab ? ' · group #' + esc(r.cab) : ''} · ${esc(r.vehicle)} · ${esc(plural(r.party, 'person', 'people'))}${r.checked_in ? ' · checked in' : ''}${r.rode ? ' · rode' : ''}</span></span></div></li>`,
+};
+async function loadAdminList(kind, more){
+  if (!more){ admin.kind = kind; admin.next = null; $('#admin-out').innerHTML = ''; }
+  const cursor = admin.next == null ? '' : (kind === 'users' ? '&after=' : '&before=') + encodeURIComponent(admin.next);
+  try{
+    const out = await call('GET', `/admin/${kind}?limit=100${cursor}`);
+    const items = out[kind];
+    $('#admin-out-h').hidden = false;
+    $('#admin-out-h').textContent = kind === 'users' ? `All users · ${out.total}` : `All rides · ${out.total}`;
+    $('#admin-out').insertAdjacentHTML('beforeend', items.map(adminRow[kind]).join(''));
+    admin.next = out.next;
+    $('#admin-more-box').hidden = out.next == null;
+  }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+function forgetAdmin(){
+  Object.assign(admin, {kind: null, next: null});
+  $('#admin-box').hidden = true;
+  for (const id of ['#admin-list', '#admin-out']) $(id).innerHTML = '';
+  $('#admin-out-h').hidden = true; $('#admin-more-box').hidden = true;
+}
 async function addBlock(e){
   e.preventDefault();
   const input = $('#block-email'), email = input.value.trim();
@@ -2250,6 +2325,7 @@ function renderCredibility(c){
 function showSignedIn(m){
   me = m;
   if (typeof showGender === 'function') showGender(m.gender);
+  showAdmin(m);
   const name = m.name || m.email, initial = (name || '?').trim()[0].toUpperCase();
   $('#signin').hidden = true;
   $('#dock').hidden = false;
@@ -2273,6 +2349,7 @@ function forgetStudent(){
   for (const k of Object.keys(tripTab)) delete tripTab[k];
   mine = {trips: [], requests: [], past: []}; me = null; cards = {}; openKey = null;
   blocked = [];
+  forgetAdmin();                 // T35: the next student never sees admin data
   if ($('#notes').open) $('#notes').close();
   $('#notes-list').innerHTML = '';
   renderBell();
@@ -2387,6 +2464,10 @@ $('#note-perm').addEventListener('click', async () => {
 setInterval(() => { if (session && !liveOn) loadNotes(); }, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && session) loadNotes(); });
 $('#block-form').addEventListener('submit', addBlock);
+$('#admin-form').addEventListener('submit', addAdmin);
+$('#admin-users-btn').addEventListener('click', () => loadAdminList('users', false));
+$('#admin-rides-btn').addEventListener('click', () => loadAdminList('rides', false));
+$('#admin-more').addEventListener('click', () => loadAdminList(admin.kind, true));
 $('#open-account').addEventListener('click', () => $('#sheet').showModal());
 $('#settings-signout').addEventListener('click', signOut);
 $('#tab-trips').addEventListener('click', () => {

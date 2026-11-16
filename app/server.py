@@ -392,6 +392,25 @@ def make_handler(store, verifier=None):
                 if method == "GET" and parts == ["me"]:
                     return 200, store.profile(self._who())
 
+                if parts and parts[0] == "admin":
+                    # T35: admins only; anyone else gets 403 from NotAdmin
+                    who, get = self._who(), self._query()
+                    if method == "GET" and parts == ["admin", "users"]:
+                        return 200, store.admin_users(who, get("limit"),
+                                                      get("after"))
+                    if method == "GET" and parts == ["admin", "rides"]:
+                        return 200, store.admin_rides(who, get("limit"),
+                                                      get("before"))
+                    if method == "GET" and parts == ["admin", "admins"]:
+                        return 200, {"admins": store.admins(who)}
+                    if method == "POST" and parts == ["admin", "admins"]:
+                        return 200, {"admins": store.add_admin(
+                            who, self._body().get("email"))}
+                    if method == "POST" and parts == ["admin", "admins", "remove"]:
+                        return 200, {"admins": store.remove_admin(
+                            who, self._body().get("email"))}
+                    return 404, {"error": "no such route"}
+
                 if method == "GET" and parts == ["trips"]:
                     # trips, waiting requests and past rides as objects; the
                     # past a page at a time: `past_limit`, `past_before` =

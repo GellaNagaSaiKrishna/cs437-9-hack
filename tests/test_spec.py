@@ -17,7 +17,7 @@ from unittest import mock                                    # noqa: E402
 
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
-from app.store import (BUSY_GAP, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
+from app.store import (BOOKING_LIMITS, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
                        NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
@@ -197,6 +197,7 @@ class T15_SessionsAreStoredAndExpire(unittest.TestCase):
     redeploy, never expiring, and not shared between server instances."""
 
     def test_a_session_survives_a_restart(self):
+        import os
         import tempfile
         path = tempfile.mktemp(suffix=".db")
         self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
@@ -719,51 +720,88 @@ class T5_NeverInTwoGroups(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
 
-class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
-    """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
-    held two seats at once and settling both rides paid them twice."""
+class T5_OnlyTheSameTimeClashes(unittest.TestCase):
+    """T5 amended (Nov 2026): the 40-minute gap between one student's trips
+    (#92, #108) is gone. Only a second trip at a time the student already
+    holds is refused; how many they book is capped instead (below)."""
 
-    def test_a_trip_within_40_minutes_of_one_you_hold_is_refused(self):
-        # T5 amended (Nov 2026): BUSY_GAP went from 1 hour to 40 minutes
+    def test_a_second_trip_at_the_same_time_is_refused(self):
         s = fresh(A, B, C)
         a1 = post(s, A)
         post(s, B)
         self.assertIsNotNone(s._row(a1)["cab_id"])
         before = count(s, "requests")
-        for gap in (1 * MIN, 30 * MIN, 39 * MIN, -39 * MIN):
-            with self.assertRaises(Error):
-                post(s, A, slots=(SLOT + gap,), destination="airport")
+        with self.assertRaises(Error):
+            post(s, A, slots=(SLOT,), destination="airport")
         self.assertEqual(count(s, "requests"), before)
-        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        post(s, C, slots=(SLOT,), destination="airport")
         with self.assertRaises(Error):            # joining is refused too
-            s.join_time(A, "airport", "from_campus", SLOT + MIN)
-        self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
+            s.join_time(A, "airport", "from_campus", SLOT)
+        self.assertNotIn(SLOT, [r["departure"] for r in s.browse(A)])
         self.assertEqual(count(s, "requests"), before + 1)
 
-    def test_a_trip_40_minutes_or_more_away_is_fine(self):
+    def test_a_trip_a_minute_apart_is_allowed(self):
         s = fresh(A, B)
         post(s, A)
-        later = post(s, A, slots=(SLOT + 40 * MIN,), destination="airport")
-        self.assertEqual(s._row(later)["state"], "waiting")
+        for gap in (MIN, -MIN, 39 * MIN):
+            later = post(s, A, slots=(SLOT + gap,), destination="airport")
+            self.assertEqual(s._row(later)["state"], "waiting")
 
-    def test_three_trips_fit_in_two_hours(self):
-        s = fresh(A, B)
-        for gap in (0, 40 * MIN, 80 * MIN):
-            post(s, A, slots=(SLOT + gap,))
-        self.assertEqual(count(s, "requests"), 3)
-        with self.assertRaises(Error):            # a fourth inside them
-            post(s, A, slots=(SLOT + 100 * MIN,))
-        self.assertEqual(BUSY_GAP, 40 * MIN)
 
-    def test_one_student_never_earns_twice_for_overlapping_rides(self):
-        s = fresh(A, B, C)
-        a1, b = post(s, A), post(s, B)
-        post(s, C, slots=(SLOT + MIN,), destination="airport")
+class T5_BookingLimits(unittest.TestCase):
+    """T5 amended (Nov 2026): a student books (posts or joins) at most 5 rides
+    in any 10 minutes and 10 in any hour; cancelled bookings count too."""
+
+    def book(self, s, n, start=0):
+        return [post(s, A, slots=(SLOT + (start + i) * HOUR,))
+                for i in range(n)]
+
+    def test_the_limits_are_five_in_ten_minutes_and_ten_in_an_hour(self):
+        self.assertEqual(BOOKING_LIMITS, ((10 * MIN, 5), (HOUR, 10)))
+
+    def test_a_sixth_booking_in_ten_minutes_is_refused(self):
+        s = fresh(A)
+        self.book(s, 5)
+        with self.assertRaises(Error) as e:
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertIn("5 rides in 10 minutes", str(e.exception))
+        self.assertEqual(count(s, "requests"), 5)
+        s.box["t"] += 10 * MIN + 1                # the window has moved on
+        post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertEqual(count(s, "requests"), 6)
+
+    def test_an_eleventh_booking_in_an_hour_is_refused(self):
+        s = fresh(A)
+        self.book(s, 5)
+        s.box["t"] += 11 * MIN
+        self.book(s, 5, start=5)
+        s.box["t"] += 11 * MIN                    # 10 minutes are clear again
+        with self.assertRaises(Error) as e:
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertIn("10 rides in an hour", str(e.exception))
+        s.box["t"] = NOW + HOUR + 1               # the first five are past an hour
+        post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertEqual(count(s, "requests"), 11)
+
+    def test_cancelled_bookings_still_count(self):
+        s = fresh(A)
+        for rid in self.book(s, 5):
+            s.cancel(A, rid)
         with self.assertRaises(Error):
-            post(s, A, slots=(SLOT + MIN,), destination="airport")
-        held = s.db.query("SELECT id FROM requests WHERE email=? AND "
-                          "state='grouped'", (A,))
-        self.assertEqual([r["id"] for r in held], [a1])
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+
+    def test_joining_counts_as_a_booking(self):
+        s = fresh(A, B)
+        post(s, B, slots=(SLOT + 20 * HOUR,))
+        self.book(s, 5)
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", SLOT + 20 * HOUR)
+        self.assertEqual(count(s, "requests"), 6)
+
+    def test_other_students_are_not_limited(self):
+        s = fresh(A, B)
+        self.book(s, 5)
+        post(s, B, slots=(SLOT + 20 * HOUR,))
 
 
 class T6_GroupFitsOneCab(unittest.TestCase):
@@ -2258,6 +2296,7 @@ class T15_ReloadingKeepsYourTrip(unittest.TestCase):
     or a redeploy must not lose the rider's trip."""
 
     def setUp(self):
+        import os
         import tempfile
         self.path = tempfile.mktemp(suffix=".db")
         self.addCleanup(lambda: pathlib.Path(self.path).unlink(missing_ok=True))
@@ -2418,6 +2457,7 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 2)
 
     def test_an_old_database_with_a_duplicate_still_starts(self):
+        import os
         import os
         import tempfile
         from app.db import Database
@@ -3121,6 +3161,19 @@ class T20_TheFreezeNeverTakesASeatAway(unittest.TestCase):
         for e, rid in ids.items():
             self.assertEqual(s._row(rid)["state"], "grouped", e)
             self.assertNotEqual(s._row(rid)["notice"], "partner_left", e)
+
+    def test_six_riders_split_by_score_with_no_spread(self):
+        # issue #28: 0, 100, 0, 100, 0, 100 used to come back as a 0 riding
+        # with three 100s; two cabs of three seat everyone with spread 0
+        rs = [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
+                           created=i)
+              for i, sc in enumerate((0, 100, 0, 100, 0, 100))]
+        groups, alone = matching.regroup(rs)
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(sorted(r.score for r in g) for g in groups),
+                         [[0, 0, 0], [100, 100, 100]])
+        self.assertEqual(sum(max(r.score for r in g) - min(r.score for r in g)
+                             for g in groups), 0)
 
     @staticmethod
     def most_seated(reqs):
@@ -4860,6 +4913,7 @@ class Release_ACleanStartOnce(unittest.TestCase):
 
     def test_wipes_trips_and_scores_once_and_keeps_accounts(self):
         import os
+        import os
         import tempfile
         path = "sqlite://" + os.path.join(tempfile.mkdtemp(), "live.db")
         box = {"t": NOW}
@@ -5340,3 +5394,119 @@ class T34_BookUntilItLeaves(unittest.TestCase):
             post(s, B)
         with self.assertRaises(Error):
             s.join_time(B, "kudasan", "from_campus", SLOT)
+
+
+class T35_AdminsSeeEveryUserAndRide(unittest.TestCase):
+    """T35: an admin sees every user and every ride and changes who is an
+    admin; nobody else can, and the list is never empty."""
+
+    def setUp(self):
+        from app.store import FIRST_ADMIN
+        self.ADMIN = FIRST_ADMIN
+
+    def test_the_first_admin_is_there_on_a_new_database(self):
+        s = fresh()
+        self.assertTrue(s.is_admin(self.ADMIN))
+        self.assertFalse(s.is_admin(A))
+        self.assertEqual(count(s, "admins"), 1)
+
+    def test_nobody_else_can_use_the_admin_routes(self):
+        s = fresh()
+        app = live(self, s)
+        b = app.sign_in(B)
+        self.assertFalse(json.loads(app.call("GET", "/me", session=b)[1])["admin"])
+        for method, path, body in (("GET", "/admin/users", None),
+                                   ("GET", "/admin/rides", None),
+                                   ("GET", "/admin/admins", None),
+                                   ("POST", "/admin/admins", {"email": B}),
+                                   ("POST", "/admin/admins/remove",
+                                    {"email": self.ADMIN})):
+            self.assertEqual(app.call(method, path, body, b)[0], 403, path)
+            self.assertEqual(app.call(method, path, body)[0], 401, path)
+        self.assertFalse(s.is_admin(B))
+        self.assertTrue(s.is_admin(self.ADMIN))
+
+    def test_an_admin_sees_every_user_and_ride_but_no_phone_or_handle(self):
+        s = fresh()
+        app = live(self, s, names={A: "Asha Raman", B: "Bhavin Shah"})
+        adm, a, b = app.sign_in(self.ADMIN), app.sign_in(A), app.sign_in(B)
+        self.assertTrue(json.loads(app.call("GET", "/me", session=adm)[1])["admin"])
+        for who in (a, b):
+            code, text = app.call("POST", "/requests", {
+                "destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}, who)
+            self.assertEqual(code, 201, text)
+        code, users = app.call("GET", "/admin/users", session=adm)
+        self.assertEqual(code, 200, users)
+        got = {u["email"]: u for u in json.loads(users)["users"]}
+        self.assertEqual(set(got), {A, B, self.ADMIN})
+        self.assertEqual(got[A]["name"], "Asha Raman")
+        self.assertEqual(got[A]["booked"], 1)
+        self.assertTrue(got[self.ADMIN]["admin"])
+        code, rides = app.call("GET", "/admin/rides", session=adm)
+        self.assertEqual(code, 200, rides)
+        listed = json.loads(rides)["rides"]
+        self.assertEqual(sorted(r["email"] for r in listed), sorted([A, B]))
+        self.assertTrue(all(r["state"] == "grouped" and r["departure"] == SLOT
+                            for r in listed))
+        for text in (users, rides):               # T10 still holds
+            self.assertNotIn("phone", text)
+            self.assertNotIn("0000000000", text)
+            self.assertNotIn("relay-", text)
+
+    def test_admins_add_and_remove_admins_but_never_the_last(self):
+        s = fresh()
+        app = live(self, s)
+        adm, b = app.sign_in(self.ADMIN), app.sign_in(B)
+        code, text = app.call("POST", "/admin/admins", {"email": "x@gmail.com"}, adm)
+        self.assertEqual(code, 400, text)
+        code, text = app.call("POST", "/admin/admins", {"email": " " + B.upper()}, adm)
+        self.assertEqual(code, 200, text)
+        self.assertTrue(s.is_admin(B))
+        self.assertEqual(app.call("GET", "/admin/users", session=b)[0], 200)
+        code, text = app.call("POST", "/admin/admins/remove",
+                              {"email": self.ADMIN}, b)
+        self.assertEqual(code, 200, text)
+        self.assertFalse(s.is_admin(self.ADMIN))
+        self.assertEqual(app.call("GET", "/admin/users", session=adm)[0], 403)
+        code, text = app.call("POST", "/admin/admins/remove", {"email": B}, b)
+        self.assertEqual(code, 400, text)             # the last admin stays
+        self.assertTrue(s.is_admin(B))
+
+    def test_the_first_admin_is_not_added_back_after_a_restart(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            url = "sqlite://" + os.path.join(d, "rides.db")
+            s = Store(url, clock=lambda: NOW)
+            s.add_admin(self.ADMIN, B)
+            s.remove_admin(B, self.ADMIN)
+            s.db.close()
+            again = Store(url, clock=lambda: NOW)      # the server restarts
+            self.assertFalse(again.is_admin(self.ADMIN))
+            self.assertTrue(again.is_admin(B))
+            again.db.close()
+
+    def test_lists_come_a_page_at_a_time(self):
+        s = fresh(A, B, C)
+        s.sign_in("token", lambda t: claims(self.ADMIN))
+        for e in (A, B, C):
+            post(s, e, slots=(SLOT + HOUR * (ord(e[0]) - 96),))
+        page = s.admin_users(self.ADMIN, limit=2)
+        self.assertEqual([u["email"] for u in page["users"]], [A, B])
+        rest = s.admin_users(self.ADMIN, limit=2, after=page["next"])
+        self.assertEqual([u["email"] for u in rest["users"]], [C, self.ADMIN])
+        self.assertIsNone(rest["next"])
+        first = s.admin_rides(self.ADMIN, limit=2)
+        second = s.admin_rides(self.ADMIN, limit=2, before=first["next"])
+        self.assertEqual(len(first["rides"]) + len(second["rides"]), 3)
+        self.assertEqual(first["total"], 3)
+
+    def test_an_emptied_admin_list_gets_the_first_admin_back(self):
+        # as on PostgreSQL, where a test starts by emptying every table
+        s = fresh()
+        with s.lock:
+            s.db.execute("DELETE FROM admins")
+            s.db.commit()
+        self.assertTrue(s.is_admin(self.ADMIN))
+        self.assertEqual(count(s, "admins"), 1)

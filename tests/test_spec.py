@@ -1117,6 +1117,46 @@ class T9_NeverRevealedEarly(unittest.TestCase):
                          [{"name": "bhav", "contact": self.s._handle(B)}])
 
 
+class T9_AHandleNeverLinksTwoRides(unittest.TestCase):
+    """Issue #89: one handle for every ride let a co-rider who saw your name
+    beside it at one reveal recognise you in every later ride, long before
+    that ride's reveal."""
+
+    @staticmethod
+    def handles(*things):
+        import re
+        return set(re.findall(r"relay-[0-9a-f]+",
+                              json.dumps(things, default=str)))
+
+    def test_riders_grouped_again_get_handles_never_seen_before(self):
+        s = fresh(A, B)
+        a1, b1 = post(s, A), post(s, B)
+        s.send_message(B, b1, "first ride")
+        at(s, SLOT, 10)                        # the first reveal
+        view1 = s.view(A, a1)
+        self.assertEqual(view1["group"]["partners"][0]["name"], "bhav")
+        first = self.handles(view1, s.my_trips(A), s.messages(A, a1),
+                             s.notifications(A))
+        self.assertTrue(first)
+
+        second = SLOT + 2 * DAY                # grouped together again
+        a2 = post(s, A, slots=(second,))
+        b2 = post(s, B, slots=(second,))
+        cab2 = s._row(a2)["cab_id"]
+        self.assertEqual(cab2, s._row(b2)["cab_id"])
+        s.send_message(B, b2, "hi")
+        at(s, second, 120)                     # well before its reveal
+        view2 = s.view(A, a2)
+        self.assertFalse(view2["group"]["revealed"])
+        news = [n for n in s.notifications(A)["notifications"]
+                if n["trip"] == cab2]
+        cards = [c for c in s.my_trips(A)["trips"] if c["trip"] == cab2]
+        self.assertTrue(news and cards)
+        later = self.handles(view2, s.messages(A, a2), news, cards)
+        self.assertTrue(later)                 # B's message shows a handle
+        self.assertEqual(later & first, set())
+
+
 class T9_GenderIsOptionalAndRevealedOnlyWithTheName(unittest.TestCase):
     """#55 (Prof. Neeldhara) and the SeshX testers asked for a profile with
     details such as gender; our survey's top worries were safety and not

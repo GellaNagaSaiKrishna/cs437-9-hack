@@ -7,6 +7,7 @@ sends. Tests inject a fake `clock` instead, so they stay deterministic.
 A raw phone number is stored (we need something to mask) but never leaves this
 module un-masked - see `new_handle` and SPEC T10.
 """
+import dataclasses
 import hashlib
 import hmac
 import math
@@ -778,7 +779,13 @@ class Store:
         what `_candidates` read, so the feed reads it once, not per vehicle;
         its cabs and waiting riders are already in departure and id order."""
         now = self.clock()
-        avoid = self._avoid(email)
+        # Only a block made *against* this student closes a ride to them
+        # here. Their own blocks never change what they see (issue #88):
+        # otherwise blocking and unblocking someone and comparing the feed
+        # shows exactly which ride is theirs. The seating rule still keeps
+        # the two apart if they join (`_place`, T25).
+        against = self._blocked_by(email)
+        mine = self._blocked_set(email) - against
         cabs, waiting = loaded or self._candidates(direction)
         rides = []
         for d, members in cabs:
@@ -795,8 +802,10 @@ class Store:
                 [m.destination for m in members])
             me = matching.Req(0, stop, direction, (), handbags, suitcases,
                               party=party, vehicle=vehicle, email=email,
-                              avoid=avoid)        # never with a block (T25)
-            if matching.fits(members + [me]):
+                              avoid=against)      # never with a block (T25)
+            seen = [dataclasses.replace(m, avoid=m.avoid - {email})
+                    if m.email in mine else m for m in members]
+            if matching.fits(seen + [me]):
                 out.append((d, members, stop))
         return out
 
@@ -1112,8 +1121,8 @@ class Store:
                   and not any(x.email == email for x in m)]
         others += [[w] for w in self._waiting(None, direction)
                    if w.email != email and departure in w.slots]
-        avoid = self._avoid(email)
-        others = [m for m in others if not any(x.email in avoid for x in m)]
+        against = self._blocked_by(email)     # never this student's own (#88)
+        others = [m for m in others if not any(x.email in against for x in m)]
         if not others:
             return "Nobody is going at that time any more. Pick another time."
         me = matching.Req(0, destination, direction, (), handbags, suitcases,
@@ -2352,6 +2361,16 @@ class Store:
             "SELECT blocked AS other FROM blocks WHERE blocker=? "
             "UNION SELECT blocker AS other FROM blocks WHERE blocked=?",
             (email, email))}
+
+    def _blocked_set(self, email):
+        """Whoever this student blocked."""
+        return {r["blocked"] for r in self.db.query(
+            "SELECT blocked FROM blocks WHERE blocker=?", (email,))}
+
+    def _blocked_by(self, email):
+        """Whoever blocked this student. They never learn who (T25)."""
+        return {r["blocker"] for r in self.db.query(
+            "SELECT blocker FROM blocks WHERE blocked=?", (email,))}
 
     def blocked(self, email):
         """The emails this student blocked, newest first. Never who blocked

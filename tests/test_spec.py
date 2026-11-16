@@ -3835,16 +3835,46 @@ class T25_NeverWithSomeoneYouBlocked(unittest.TestCase):
             emails = {s._row(i)["email"] for i in g}
             self.assertFalse({more[0], more[1]} <= emails)
 
-    def test_their_rides_are_not_in_your_feed_and_joining_is_refused(self):
+    def test_joining_a_ride_of_someone_you_blocked_never_seats_you_with_them(self):
+        # Amended for issue #88 (was: their rides are not in your feed and
+        # joining is refused). Hiding the ride from the blocker's own feed
+        # was how blocking and unblocking showed where someone was going.
+        # The blocked student still does not see the blocker's rides, and
+        # the seating rule keeps the two apart.
         s = fresh(A, B, C)
-        post(s, B, slots=(SLOT,))
+        b = post(s, B, slots=(SLOT,))
         post(s, C, slots=(LATER,), destination="airport")
         s.block(A, B)
-        self.assertEqual([r["departure"] for r in s.browse(A)], [LATER])
-        self.assertEqual(s.open_slots(A, "kudasan", "from_campus"), [])
         self.assertEqual([r["departure"] for r in s.browse(B)], [LATER])
-        with self.assertRaises(Error):
-            s.join_time(A, "kudasan", "from_campus", SLOT)
+        a = s.join_time(A, "kudasan", "from_campus", SLOT)
+        self.assertFalse(self.cab(s, a) and self.cab(s, a) == self.cab(s, b))
+
+    def test_blocking_and_unblocking_never_changes_what_you_see(self):
+        # issue #88: comparing the feed with and without a block must not
+        # show which ride, place and time belong to the blocked student
+        s = fresh(A, B, C, D)
+        post(s, B, slots=(SLOT,), destination="airport")
+        post(s, C, slots=(LATER,))
+        post(s, D, slots=(SLOT,), destination="kudasan", direction="to_campus")
+
+        def seen():
+            feed = s.browse(A)
+            times = {f"{p} {w}": s.open_slots(A, p, w)
+                     for p in ("airport", "kudasan", "rakshashakti")
+                     for w in ("from_campus", "to_campus")}
+            answers = [s._why_not_open(A, "airport", "from_campus", d,
+                                       0, 0, 1, "cab")
+                       for d in (SLOT, LATER, LATER + HOUR)]
+            return json.dumps([feed, times, answers], sort_keys=True,
+                              default=str)
+
+        before = seen()
+        self.assertIn("airport", before)
+        s.block(A, B)
+        during = seen()
+        s.unblock(A, B)
+        self.assertEqual(before, during)
+        self.assertEqual(before, seen())
 
     def test_the_blocked_student_does_not_see_the_blockers_rides_either(self):
         s = fresh(A, B, C)

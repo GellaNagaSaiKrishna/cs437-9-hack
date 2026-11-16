@@ -5501,3 +5501,12 @@ class T35_AdminsSeeEveryUserAndRide(unittest.TestCase):
         second = s.admin_rides(self.ADMIN, limit=2, before=first["next"])
         self.assertEqual(len(first["rides"]) + len(second["rides"]), 3)
         self.assertEqual(first["total"], 3)
+
+    def test_an_emptied_admin_list_gets_the_first_admin_back(self):
+        # as on PostgreSQL, where a test starts by emptying every table
+        s = fresh()
+        with s.lock:
+            s.db.execute("DELETE FROM admins")
+            s.db.commit()
+        self.assertTrue(s.is_admin(self.ADMIN))
+        self.assertEqual(count(s, "admins"), 1)

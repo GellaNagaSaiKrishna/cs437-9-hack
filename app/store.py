@@ -235,6 +235,16 @@ class Store:
         self.db.add_index("blocks_by_blocked", "blocks", ["blocked"])
         # T35: never an app with nobody able to look after it; one statement,
         # so two servers starting at once add the first admin only once
+        self._ensure_an_admin()
+
+    # --- admins (T35) ----------------------------------------------------
+    def _ensure_an_admin(self):
+        """T35: the admin list is never empty. If it is (a new database, or
+        one whose tables were emptied), `FIRST_ADMIN` goes back on it. One
+        statement, so two servers doing this at once add it only once; the
+        cheap read first, so the usual case writes nothing."""
+        if self.db.one("SELECT 1 AS x FROM admins LIMIT 1") is not None:
+            return
         with self.lock:
             self.db.execute(
                 "INSERT INTO admins(email,added_by,created) SELECT ?,NULL,? "
@@ -242,8 +252,8 @@ class Store:
                 (FIRST_ADMIN, self.clock()))
             self.db.commit()
 
-    # --- admins (T35) ----------------------------------------------------
     def is_admin(self, email):
+        self._ensure_an_admin()
         return bool(email) and self.db.one(
             "SELECT 1 AS x FROM admins WHERE email=?", (email,)) is not None
 

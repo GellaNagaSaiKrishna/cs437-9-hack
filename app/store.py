@@ -130,6 +130,18 @@ class NotYours(Error):
     """Acting on someone else's request (SPEC T12)."""
 
 
+class NotAdmin(NotYours):
+    """An admin-only action by someone who is not an admin (SPEC T35)."""
+
+
+# T35: the first admin, added when the admin list is empty (a new database).
+# After that the list is changed only by admins, in Settings.
+FIRST_ADMIN = "gella.saikrishna@iitgn.ac.in"
+ADMIN_PAGE = 100                  # users or rides per admin page (T27)
+ADMIN_PAGE_MAX = 500
+IITGN_EMAIL = re.compile(r"[a-z0-9._%+-]+@iitgn\.ac\.in")
+
+
 def new_handle():
     """A fresh relay handle, drawn at random (SPEC T10).
 
@@ -219,6 +231,122 @@ class Store:
                           ["email", "created"])
         self.db.add_index("sessions_by_expiry", "sessions", ["expires"])
         self.db.add_index("blocks_by_blocked", "blocks", ["blocked"])
+        # T35: never an app with nobody able to look after it; one statement,
+        # so two servers starting at once add the first admin only once
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO admins(email,added_by,created) SELECT ?,NULL,? "
+                "WHERE NOT EXISTS (SELECT 1 FROM admins)",
+                (FIRST_ADMIN, self.clock()))
+            self.db.commit()
+
+    # --- admins (T35) ----------------------------------------------------
+    def is_admin(self, email):
+        return bool(email) and self.db.one(
+            "SELECT 1 AS x FROM admins WHERE email=?", (email,)) is not None
+
+    def _need_admin(self, email):
+        if not self.is_admin(email):
+            raise NotAdmin("only an admin can do that")
+
+    def admins(self, by):
+        """Everyone who is an admin, oldest first, with their name if they
+        have signed in."""
+        self._need_admin(by)
+        return [{"email": r["email"], "name": r["name"],
+                 "added_by": r["added_by"], "added": r["created"]}
+                for r in self.db.query(
+                    "SELECT a.email, a.added_by, a.created, u.name FROM admins a "
+                    "LEFT JOIN users u ON u.email=a.email "
+                    "ORDER BY a.created, a.email")]
+
+    def add_admin(self, by, email):
+        """An admin makes another IITGN account an admin; adding one who
+        already is changes nothing."""
+        self._need_admin(by)
+        if not isinstance(email, str) or len(email) > 120:
+            raise Error("give an IITGN email address")
+        email = email.strip().lower()
+        if not IITGN_EMAIL.fullmatch(email):
+            raise Error("only an @iitgn.ac.in address can be an admin")
+        with self.lock:
+            if not self.is_admin(email):
+                self.db.execute(
+                    "INSERT INTO admins(email,added_by,created) VALUES(?,?,?)",
+                    (email, by, self.clock()))
+                self.db.commit()
+        return self.admins(by)
+
+    def remove_admin(self, by, email):
+        """An admin removes an admin, themselves included, but never the
+        last one: someone must always be able to add admins back."""
+        self._need_admin(by)
+        email = (email or "").strip().lower() if isinstance(email, str) else ""
+        with self.lock:
+            if not self.is_admin(email):
+                raise Error("that address is not an admin")
+            left = self.db.one("SELECT COUNT(*) AS n FROM admins")["n"]
+            if left <= 1:
+                raise Error("there must always be at least one admin")
+            self.db.execute("DELETE FROM admins WHERE email=?", (email,))
+            self.db.commit()
+        return self.admins(by) if self.is_admin(by) else []
+
+    def admin_users(self, by, limit=None, after=None):
+        """Every account, by email, a page at a time (T27): name, stored
+        credibility, whether an admin, and how many rides they booked and
+        rode. Never a phone number or relay handle (T10)."""
+        self._need_admin(by)
+        n = page_size(limit, ADMIN_PAGE, ADMIN_PAGE_MAX)
+        after = after if isinstance(after, str) else ""
+        rows = self.db.query(
+            "SELECT u.email, u.name, u.score, u.gender, "
+            "(SELECT COUNT(*) FROM requests q WHERE q.email=u.email) AS booked, "
+            "(SELECT COUNT(*) FROM requests q WHERE q.email=u.email "
+            " AND q.rode=1) AS rode, "
+            "(SELECT COUNT(*) FROM admins a WHERE a.email=u.email) AS admin "
+            "FROM users u WHERE u.email>? ORDER BY u.email LIMIT ?",
+            (after, n + 1))
+        page = rows[:n]
+        return {"users": [{"email": r["email"], "name": r["name"],
+                           "score": round(r["score"], 1),
+                           "gender": r["gender"], "booked": r["booked"],
+                           "rode": r["rode"], "admin": bool(r["admin"])}
+                          for r in page],
+                "next": page[-1]["email"] if len(rows) > n else None,
+                "total": self.db.one("SELECT COUNT(*) AS n FROM users")["n"]}
+
+    def admin_rides(self, by, limit=None, before=None):
+        """Every ride anyone has booked, newest first, a page at a time
+        (T27): who, where, when, its state and its cab."""
+        self._need_admin(by)
+        n = page_size(limit, ADMIN_PAGE, ADMIN_PAGE_MAX)
+        before = whole_number(before, "before") if before not in (None, "") \
+            else None
+        rows = self.db.query(
+            "SELECT q.id, q.email, u.name, q.destination, q.direction, "
+            "q.vehicle, q.party, q.state, q.cab_id, q.rode, q.checked_in, "
+            "q.created, COALESCE(c.departure, (SELECT MIN(s.departure) FROM "
+            "request_slots s WHERE s.request_id=q.id)) AS departure "
+            "FROM requests q LEFT JOIN cabs c ON c.id=q.cab_id "
+            "LEFT JOIN users u ON u.email=q.email "
+            "WHERE (? IS NULL OR q.id<?) ORDER BY q.id DESC LIMIT ?",
+            (before, before, n + 1))
+        page = rows[:n]
+        return {"rides": [{"id": r["id"], "email": r["email"],
+                           "name": r["name"],
+                           "destination": r["destination"],
+                           "place": places.PLACES.get(r["destination"],
+                                                      r["destination"]),
+                           "direction": r["direction"],
+                           "vehicle": r["vehicle"], "party": r["party"],
+                           "state": r["state"], "cab": r["cab_id"],
+                           "rode": bool(r["rode"]),
+                           "checked_in": r["checked_in"] is not None,
+                           "departure": r["departure"],
+                           "booked": r["created"]} for r in page],
+                "next": page[-1]["id"] if len(rows) > n else None,
+                "total": self.db.one("SELECT COUNT(*) AS n FROM requests")["n"]}
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
@@ -289,7 +417,8 @@ class Store:
         cred = self.credibility(email)
         u = self._user(email)
         return {"email": u["email"], "name": u["name"], "score": cred["score"],
-                "gender": u["gender"], "credibility": cred}
+                "gender": u["gender"], "credibility": cred,
+                "admin": self.is_admin(email)}          # T35: shows Admin
 
     GENDERS = ("woman", "man", "non_binary")
 

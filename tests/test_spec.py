@@ -197,6 +197,7 @@ class T15_SessionsAreStoredAndExpire(unittest.TestCase):
     redeploy, never expiring, and not shared between server instances."""
 
     def test_a_session_survives_a_restart(self):
+        import os
         import tempfile
         path = tempfile.mktemp(suffix=".db")
         self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
@@ -2258,6 +2259,7 @@ class T15_ReloadingKeepsYourTrip(unittest.TestCase):
     or a redeploy must not lose the rider's trip."""
 
     def setUp(self):
+        import os
         import tempfile
         self.path = tempfile.mktemp(suffix=".db")
         self.addCleanup(lambda: pathlib.Path(self.path).unlink(missing_ok=True))
@@ -2418,6 +2420,7 @@ class T5_TheDatabaseRefusesASecondSeat(unittest.TestCase):
         self.assertEqual(count(s, "requests"), 2)
 
     def test_an_old_database_with_a_duplicate_still_starts(self):
+        import os
         import os
         import tempfile
         from app.db import Database
@@ -4860,6 +4863,7 @@ class Release_ACleanStartOnce(unittest.TestCase):
 
     def test_wipes_trips_and_scores_once_and_keeps_accounts(self):
         import os
+        import os
         import tempfile
         path = "sqlite://" + os.path.join(tempfile.mkdtemp(), "live.db")
         box = {"t": NOW}
@@ -5340,3 +5344,110 @@ class T34_BookUntilItLeaves(unittest.TestCase):
             post(s, B)
         with self.assertRaises(Error):
             s.join_time(B, "kudasan", "from_campus", SLOT)
+
+
+class T35_AdminsSeeEveryUserAndRide(unittest.TestCase):
+    """T35: an admin sees every user and every ride and changes who is an
+    admin; nobody else can, and the list is never empty."""
+
+    def setUp(self):
+        from app.store import FIRST_ADMIN
+        self.ADMIN = FIRST_ADMIN
+
+    def test_the_first_admin_is_there_on_a_new_database(self):
+        s = fresh()
+        self.assertTrue(s.is_admin(self.ADMIN))
+        self.assertFalse(s.is_admin(A))
+        self.assertEqual(count(s, "admins"), 1)
+
+    def test_nobody_else_can_use_the_admin_routes(self):
+        s = fresh()
+        app = live(self, s)
+        b = app.sign_in(B)
+        self.assertFalse(json.loads(app.call("GET", "/me", session=b)[1])["admin"])
+        for method, path, body in (("GET", "/admin/users", None),
+                                   ("GET", "/admin/rides", None),
+                                   ("GET", "/admin/admins", None),
+                                   ("POST", "/admin/admins", {"email": B}),
+                                   ("POST", "/admin/admins/remove",
+                                    {"email": self.ADMIN})):
+            self.assertEqual(app.call(method, path, body, b)[0], 403, path)
+            self.assertEqual(app.call(method, path, body)[0], 401, path)
+        self.assertFalse(s.is_admin(B))
+        self.assertTrue(s.is_admin(self.ADMIN))
+
+    def test_an_admin_sees_every_user_and_ride_but_no_phone_or_handle(self):
+        s = fresh()
+        app = live(self, s, names={A: "Asha Raman", B: "Bhavin Shah"})
+        adm, a, b = app.sign_in(self.ADMIN), app.sign_in(A), app.sign_in(B)
+        self.assertTrue(json.loads(app.call("GET", "/me", session=adm)[1])["admin"])
+        for who in (a, b):
+            code, text = app.call("POST", "/requests", {
+                "destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}, who)
+            self.assertEqual(code, 201, text)
+        code, users = app.call("GET", "/admin/users", session=adm)
+        self.assertEqual(code, 200, users)
+        got = {u["email"]: u for u in json.loads(users)["users"]}
+        self.assertEqual(set(got), {A, B, self.ADMIN})
+        self.assertEqual(got[A]["name"], "Asha Raman")
+        self.assertEqual(got[A]["booked"], 1)
+        self.assertTrue(got[self.ADMIN]["admin"])
+        code, rides = app.call("GET", "/admin/rides", session=adm)
+        self.assertEqual(code, 200, rides)
+        listed = json.loads(rides)["rides"]
+        self.assertEqual(sorted(r["email"] for r in listed), sorted([A, B]))
+        self.assertTrue(all(r["state"] == "grouped" and r["departure"] == SLOT
+                            for r in listed))
+        for text in (users, rides):               # T10 still holds
+            self.assertNotIn("phone", text)
+            self.assertNotIn("0000000000", text)
+            self.assertNotIn("relay-", text)
+
+    def test_admins_add_and_remove_admins_but_never_the_last(self):
+        s = fresh()
+        app = live(self, s)
+        adm, b = app.sign_in(self.ADMIN), app.sign_in(B)
+        code, text = app.call("POST", "/admin/admins", {"email": "x@gmail.com"}, adm)
+        self.assertEqual(code, 400, text)
+        code, text = app.call("POST", "/admin/admins", {"email": " " + B.upper()}, adm)
+        self.assertEqual(code, 200, text)
+        self.assertTrue(s.is_admin(B))
+        self.assertEqual(app.call("GET", "/admin/users", session=b)[0], 200)
+        code, text = app.call("POST", "/admin/admins/remove",
+                              {"email": self.ADMIN}, b)
+        self.assertEqual(code, 200, text)
+        self.assertFalse(s.is_admin(self.ADMIN))
+        self.assertEqual(app.call("GET", "/admin/users", session=adm)[0], 403)
+        code, text = app.call("POST", "/admin/admins/remove", {"email": B}, b)
+        self.assertEqual(code, 400, text)             # the last admin stays
+        self.assertTrue(s.is_admin(B))
+
+    def test_the_first_admin_is_not_added_back_after_a_restart(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            url = "sqlite://" + os.path.join(d, "rides.db")
+            s = Store(url, clock=lambda: NOW)
+            s.add_admin(self.ADMIN, B)
+            s.remove_admin(B, self.ADMIN)
+            s.db.close()
+            again = Store(url, clock=lambda: NOW)      # the server restarts
+            self.assertFalse(again.is_admin(self.ADMIN))
+            self.assertTrue(again.is_admin(B))
+            again.db.close()
+
+    def test_lists_come_a_page_at_a_time(self):
+        s = fresh(A, B, C)
+        s.sign_in("token", lambda t: claims(self.ADMIN))
+        for e in (A, B, C):
+            post(s, e, slots=(SLOT + HOUR * (ord(e[0]) - 96),))
+        page = s.admin_users(self.ADMIN, limit=2)
+        self.assertEqual([u["email"] for u in page["users"]], [A, B])
+        rest = s.admin_users(self.ADMIN, limit=2, after=page["next"])
+        self.assertEqual([u["email"] for u in rest["users"]], [C, self.ADMIN])
+        self.assertIsNone(rest["next"])
+        first = s.admin_rides(self.ADMIN, limit=2)
+        second = s.admin_rides(self.ADMIN, limit=2, before=first["next"])
+        self.assertEqual(len(first["rides"]) + len(second["rides"]), 3)
+        self.assertEqual(first["total"], 3)

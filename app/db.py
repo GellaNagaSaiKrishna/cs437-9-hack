@@ -460,6 +460,10 @@ def schema(db):
             cab_id INTEGER NOT NULL, reporter TEXT NOT NULL,
             accused TEXT NOT NULL,
             PRIMARY KEY (cab_id, reporter, accused))""",
+        # T35: who may see every user and ride, and change this list
+        f"""CREATE TABLE IF NOT EXISTS admins (
+            email TEXT PRIMARY KEY, added_by TEXT,
+            created {real} NOT NULL)""",
         f"""CREATE TABLE IF NOT EXISTS requests (
             id {db.serial_pk},
             email TEXT NOT NULL, destination TEXT NOT NULL,

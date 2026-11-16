@@ -142,7 +142,8 @@ never see another student's request, and never pick their co-passengers. The
 system still decides who sits in which cab.
 - *Test:* two compatible requests → grouped together. A destination on a
   diverging branch, opposite direction, or no common slot → never grouped. There is no endpoint
-  that lists other students' requests. The open-times list carries counts only
+  that lists other students' requests to a student (the admin routes of T35
+  answer only admins). The open-times list carries counts only
   — no name, handle or address — omits the student's own requests, omits full
   cabs, times that have already left (*amended by T34: it used to stop 15
   minutes before*) and times their luggage would not fit; posting
@@ -682,6 +683,25 @@ post for it, join it or cancel it.
   before a full cab with a member at 60 stays waiting and the cab is
   unchanged. Cancelling 2 minutes before is `cancelled` and costs 10.
   Posting or joining at the moment of departure is refused.
+
+### T35 — Admins see every user and every ride
+An admin is an IITGN account on the admin list. A new database starts with
+one admin, `FIRST_ADMIN` (gella.saikrishna@iitgn.ac.in); after that only an
+admin changes the list, in Settings. An admin can see every account (email,
+name, credibility, rides booked and ridden, whether an admin) and every ride
+anyone has booked (who, where, when, its state and cab), a page at a time
+(T27), and can make any `@iitgn.ac.in` address an admin or remove an admin,
+themselves included, but never the last one. Nobody else can reach any of
+this: the admin routes answer 403 to a student and 401 without a session.
+Admin lists never carry a phone number or relay handle (T10), and signing
+out clears them from the page (T15).
+- *Test:* a new database has exactly the first admin. A student gets 403 on
+  every admin route and their `/me` says `admin: false`. An admin sees both
+  students and both rides with name, place and time, and neither list holds
+  a phone number or handle. An admin adds a second admin (a non-IITGN
+  address is refused); the second removes the first, who then gets 403; the
+  last admin cannot be removed. A removed first admin is not added back
+  when the server restarts. Both lists page correctly.
 
 ## Future scope (not in this version)
 

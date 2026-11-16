@@ -171,7 +171,7 @@ push a group over any limit goes to another group or keeps waiting.
   form groups of at most four.
 
 ### T7 — Higher-credibility students are grouped together
-Each student has a credibility score (starts at 70, see T21). When there are more
+Each student has a credibility score (starts at 100, see T21). When there are more
 compatible requests than fit in one cab, the system fills groups starting from
 the highest credibility, so reliable riders end up together.
 - *Test:* five compatible requests with credibility 100, 100, 100, 100, 60;
@@ -362,18 +362,21 @@ group never changes (T8).
   stay seated at the freeze; for random small sets the regroup seats as many
   people as an exhaustive search finds and never fewer than were seated.
 
-### T21 — Everyone starts in the middle, and old mistakes fade
-A new student starts at 70 (`credibility.START`), not at the maximum of 100,
-so a reliable record can rise above a newcomer's. A score below the start
-recovers on its own: the gap halves every 30 days
-(`FADE_HALF_LIFE_DAYS`), in whole points, and each recovery is recorded in
-the score history as "Old mistakes fading", so the start plus every
-recorded change is still the score. A score at or above the start never
-fades, and nothing fades past the start.
-- *Test:* a new student is at 70; 25 below the start, after 30 days the
-  score is 12.5 back (12 whole points), recorded as `fading`; after a
-  further long wait it reaches 70 and stops; a score of 90 is unchanged
-  after a year; the history still adds up to the score.
+### T21 — Everyone starts at 100, and old mistakes fade
+*Amended (Nov 2026): the start was 70.* A new student starts at 100
+(`credibility.START`), the maximum: everyone is trusted until they cancel
+late or don't turn up. Nothing rises above 100, so a ride's +5 (T17) only
+earns back points lost to a mistake, and a newcomer and a rider with a clean
+record both show 100. A score below the start recovers on its own: the gap
+halves every 30 days (`FADE_HALF_LIFE_DAYS`), in whole points, and each
+recovery is recorded in the score history as "Old mistakes fading", so the
+start plus every recorded change is still the score; nothing fades past the
+start. Scores kept on the old scale are moved once, by +30 and at most to
+100 (`Store.rescale_once`), with any cut by the cap recorded as "rescaled".
+- *Test:* a new student is at 100; 20 below the start, after 30 days the
+  score is 10 back, recorded as `fading`; after a further long wait it
+  reaches 100 and stops; a ride at 100 stays 100; the history still adds up
+  to the score; old-scale scores 70, 50 and 85 become 100, 80 and 100, once.
 
 ### T22 — A rider says the vehicle and how many people are travelling
 A request names a vehicle, **cab** (up to 4 people, 3 suitcases, 4 handbags) or
@@ -598,6 +601,66 @@ once, for a minute, and only for its own student.
   new ride elsewhere wakes it with "feed"; nothing wakes it before the write
   commits; over HTTP a ticket needs a session, works once, and the stream
   sends a change event when a co-rider writes.
+
+### T32 — The app keeps answering when the database is slow
+One stuck database call must never freeze the whole app. A request waits at
+most `DB_LOCK_WAIT` (20 s) for the database and is then answered 503 "try
+again", with nothing half-written. Postgres connections give up connecting
+after 10 s, use TCP keepalives so a link dropped by the network is noticed in
+under a minute, cap each statement at `DB_STATEMENT_TIMEOUT_MS` (15 s), and a
+broken connection is replaced instead of failing every later write. The server
+serves at most `MAX_THREADS` connections at once and at most `MAX_LIVE` live
+streams (T31); one more is answered 503 straight away, and the page backs off
+its live reconnects from 3 s to a minute. Start-up jobs (the go-live wipe, road
+distances) run beside the server, never before its first answer. `GET /health`
+answers without a session and without waiting for the database, saying how long
+the database has been busy and whether the database survives a deploy (a SQLite
+file inside the app folder does not; on Azure without `DATABASE_URL` the file is
+kept in `/home/data`). The page is sent gzip-compressed with an ETag, so a
+reload costs a 304.
+- *Test:* while another thread holds the database, a post is answered 503 within
+  seconds and stores nothing, and succeeds once it is free; `/health` answers
+  meanwhile with no email in it; a SQLite file under `wwwroot` is flagged and the
+  Azure default is in `/home/data`; a stuck start-up job does not delay
+  `/config`; with one thread taken, the next request gets 503 at once and the
+  server recovers; with no live slots `/events` is 503 and the page backs off;
+  the page comes gzip-compressed and a matching ETag gets 304; Postgres
+  connections carry a connect timeout and keepalives.
+
+### T33 — Find a place by name, and see where rides are going on a map
+The list of stops stays fixed, since matching, fares and check-in depend on it.
+Step 1 shows a map of the stops drawn from their coordinates (no map service and
+no key), with a pin on each stop. A pin's number is how many rides the student
+could join there: the same rides as the front page (T24), so their own ride and
+rides with someone who blocked them (T25, as amended for #88) are not counted, and only counts are
+shown, never who (T9). Choosing a pin picks that stop. Under "Not on the list?",
+typing at least 3 letters searches OpenStreetMap through Photon, via our server
+only, limited to Gujarat, cached for a day and at most one lookup every half
+second (the public Nominatim server is not used: its rules forbid search as you
+type). Each result suggests its nearest listed stop, which the student can
+change. What students write there is logged with the stop they picked and no
+email, and `tools/other_places.py` lists the most asked-for places of the week,
+so common ones can be added as stops.
+- *Test:* results outside Gujarat and repeats are dropped and each carries its
+  nearest stop; the same search, in any case or spacing, is answered from the
+  cache; a second lookup within half a second is "busy" and a failure is not
+  cached; too short, too long, non-text and `GEOCODE=off` never reach Photon;
+  `/geocode` and `/ride-map` need a session; notes are logged and grouped
+  without any email, last week only; the map pins a joinable ride's stop,
+  leaves out the student's own ride and the ride of someone who blocked them,
+  and shows no email;
+  the page searches only through our server and credits OpenStreetMap.
+
+*T21, amended:* `/me` shows the score after old mistakes have faded, the same
+number as the credibility details beside it (it used to lag one load behind).
+The fade is timed from the last change that cost or earned points, from the
+score it left: free actions (cancelling a waiting trip, cancelling early) and
+the fading itself no longer restart it. Before, a student below the start who
+kept using the app never recovered, while one who stayed away did. *Test:*
+posting and cancelling a waiting trip every 3 days for 90 days fades exactly as
+staying away does (60 → 68); reading the score daily for 60 days gives 67 and
+the history still adds up; a new late cancel starts the fade again from its
+own score.
 
 ## Future scope (not in this version)
 

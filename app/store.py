@@ -284,10 +284,12 @@ class Store:
         return handle
 
     def profile(self, email):
+        # the credibility block first: it lets old mistakes fade (T21), and
+        # the score shown beside it must be the one after that, not before
+        cred = self.credibility(email)
         u = self._user(email)
-        return {"email": u["email"], "name": u["name"], "score": u["score"],
-                "gender": u["gender"],
-                "credibility": self.credibility(email)}
+        return {"email": u["email"], "name": u["name"], "score": cred["score"],
+                "gender": u["gender"], "credibility": cred}
 
     GENDERS = ("woman", "man", "non_binary")
 
@@ -391,11 +393,23 @@ class Store:
         now_score = self._user(email)["score"]
         if now_score >= credibility.START:
             return
-        last = self.db.one("SELECT MAX(created) AS t FROM score_log "
-                           "WHERE email=?", (email,))
+        # Measured from the last real change, not the last row: a free
+        # cancel writes a 0-point row, and fading writes its own rows, so
+        # timing from any row restarted the clock - a rider who kept using
+        # the app never recovered, while one who stayed away did. The gap
+        # halves from the score that change left, minus what has already
+        # faded back since, so whole-point rounding is not lost each time.
+        last = self.db.one(
+            "SELECT MAX(created) AS t FROM score_log WHERE email=? "
+            "AND reason<>'fading' AND change<>0", (email,))
         if last is None or last["t"] is None:
             return
-        target = credibility.faded(now_score, self.clock() - last["t"])
+        back = self.db.one(
+            "SELECT COALESCE(SUM(change), 0) AS n FROM score_log WHERE "
+            "email=? AND reason='fading' AND created>=?",
+            (email, last["t"]))["n"]
+        target = credibility.faded(now_score - back,
+                                   self.clock() - last["t"])
         gain = int(target - now_score)
         if credibility.START - target < 1:      # the last part of a point
             gain = credibility.START - now_score
@@ -461,7 +475,58 @@ class Store:
         if note:
             self.db.execute("UPDATE requests SET place_note=? WHERE id=?",
                             (note, rid))
+            # the log of places people want that are not stops yet: the
+            # text and the stop picked, never who wrote it (T33)
+            self.db.execute(
+                "INSERT INTO other_places(note, stop, created) VALUES(?,?,?)",
+                (note, self._row(rid)["destination"], self.clock()))
             self.db.commit()
+
+    def ride_map(self, email, direction=None):
+        """A pin for every listed stop, with how many rides this student
+        could join stop there (T33): the same rides as the feed (T24), so a
+        ride with someone who blocked them is not counted (T25), and like the
+        feed only counts, never who (T9). Campus comes first, unpinned."""
+        rides = self.browse(email, direction)
+        pins = {p: {"rides": 0, "seats_free": 0, "next": None}
+                for p in places.PLACES if p != places.CAMPUS}
+        for r in rides:
+            for stop in {s["place"] for s in r["stops"]} | set(r["passes"]):
+                pin = pins.get(stop)
+                if pin is None:
+                    continue
+                pin["rides"] += 1
+                pin["seats_free"] += r["seats_free"]
+                if pin["next"] is None or r["departure"] < pin["next"]:
+                    pin["next"] = r["departure"]
+        campus = places.COORDS[places.CAMPUS]
+        return {"campus": {"id": places.CAMPUS,
+                           "name": places.PLACES[places.CAMPUS],
+                           "lat": campus[0], "lng": campus[1]},
+                "stops": [{"id": p, "name": places.PLACES[p],
+                           "parent": places.PARENT.get(p),
+                           "lat": places.COORDS[p][0],
+                           "lng": places.COORDS[p][1], **pin}
+                          for p, pin in pins.items()]}
+
+    def other_places_report(self, days=7, top=20):
+        """The places written under "Not on the list?" in the last `days`,
+        most asked first: each with how many times, and the stop most often
+        picked as nearest. The weekly list of stops to consider adding
+        (T33, `tools/other_places.py`). No email is kept, so none is shown."""
+        since = self.clock() - days * 24 * 60 * 60
+        tally = {}
+        for r in self.db.query("SELECT note, stop FROM other_places "
+                               "WHERE created >= ?", (since,)):
+            key = " ".join(r["note"].lower().replace(",", " ").split())
+            entry = tally.setdefault(key, {"place": r["note"], "times": 0,
+                                           "stops": {}})
+            entry["times"] += 1
+            entry["stops"][r["stop"]] = entry["stops"].get(r["stop"], 0) + 1
+        out = sorted(tally.values(), key=lambda e: (-e["times"], e["place"]))
+        return [{"place": e["place"], "times": e["times"],
+                 "nearest_stop": max(e["stops"], key=e["stops"].get)}
+                for e in out[:top]]
 
     def _busy_times(self, email):
         """Departure times this student already holds on a live trip: the cab's
@@ -1629,6 +1694,29 @@ class Store:
             self.db.execute("INSERT INTO maintenance(name, done) VALUES (?, ?)",
                             (name, self.clock()))
         return True
+
+    RESCALE = "credibility-start-100"
+
+    def rescale_once(self):
+        """Move every score to the new start of 100 (T21 amended), once per
+        database: each score rises by the difference between the starts, at
+        most to 100, so a student keeps the same distance below the start.
+        Where the cap cut a score, the cut is recorded as "rescaled", so the
+        start plus every recorded change is still the score."""
+        return self._one_time(self.RESCALE, self._rescale)
+
+    def _rescale(self):
+        shift = credibility.START - credibility.PREVIOUS_START
+        for u in self.db.query("SELECT email, score FROM users"):
+            new = credibility.clamp(u["score"] + shift)
+            logged = self.db.one(
+                "SELECT COALESCE(SUM(change), 0) AS n FROM score_log "
+                "WHERE email=?", (u["email"],))["n"]
+            self.db.execute("UPDATE users SET score=? WHERE email=?",
+                            (new, u["email"]))
+            cut = new - (credibility.START + logged)
+            if cut:
+                self._note(u["email"], "rescaled", cut, None)
 
     def _clean_start(self):
         """Delete every trip, request, chat, report, notification and score

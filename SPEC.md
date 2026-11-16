@@ -533,8 +533,9 @@ a typo. Prices then follow, in this order:
    card for that rider's own trip (short trips cost more per km on Ola/Uber,
    which is why they only guide). A waiting request uses its own quote.
    Shares and per-leg parts (T26) scale with it and still add up exactly.
-2. **Recent quotes from everyone:** with at least three quotes for that
-   vehicle in the last 30 days, every other estimate (the feed, waiting
+2. **Recent quotes from everyone:** with quotes from at least three
+   students for that vehicle in the last 30 days (each student's latest
+   quote only, and never one on a cancelled trip), every other estimate (the feed, waiting
    requests, the place list) is scaled by their median, so the app learns
    real prices.
 3. **Otherwise** the rate card (T19).
@@ -542,7 +543,8 @@ The scale is kept between 0.5x and 2.5x. Each fare says where its price came
 from. The app still never takes payment (T13).
 - *Test:* a rider's quote sets their ride's fare and the shares add up; with
   no quote the rate card is used; three recent quotes adjust other riders'
-  estimates and two do not; one odd quote among several moves the median
+  estimates and two do not; three quotes from one student, or on cancelled
+  trips, leave everyone else on the rate card; one odd quote among several moves the median
   little; a blank quote is fine, while a non-number, a fraction, or a price
   far off the rate card is refused; a quote can be added later.
 

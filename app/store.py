@@ -2169,10 +2169,18 @@ class Store:
             f = factor_of(whole, ride_km) if whole else factor_of(rows)
             if f is not None:
                 return f, ("quote_final" if whole else "quote"), len(whole or rows)
-        rows = self.db.query(
-            "SELECT quote, destination FROM requests WHERE quote IS NOT NULL "
-            "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
-            (vehicle, self.clock() - self.QUOTE_WINDOW))
+        # One voice per student, and never a cancelled trip (issue #94): one
+        # account posting three trips with a high quote and cancelling them
+        # used to move every estimate shown to everyone.
+        rows, voices = [], set()
+        for r in self.db.query(
+                "SELECT email, quote, destination FROM requests "
+                "WHERE quote IS NOT NULL AND state<>'cancelled' "
+                "AND vehicle=? AND created>=? ORDER BY id DESC LIMIT 200",
+                (vehicle, self.clock() - self.QUOTE_WINDOW)):
+            if r["email"] not in voices:          # their latest quote only
+                voices.add(r["email"])
+                rows.append(r)
         if len(rows) >= self.QUOTES_TO_LEARN:
             return factor_of(rows), "riders", len(rows)
         return 1.0, "rate", 0

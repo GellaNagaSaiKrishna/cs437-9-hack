@@ -105,6 +105,26 @@ main{max-width:600px;margin:0 auto;
 .hdr{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--secondary);
      margin:22px 16px 7px}
 .ftr{font-size:13px;color:var(--secondary);margin:6px 16px 0;line-height:1.4}
+.ftr.attrib{font-size:12px;margin-top:4px}
+.ftr.attrib a{color:inherit}
+/* T33: the stop map, drawn from the stops' own coordinates */
+.map{margin:12px 0;background:var(--cell);border-radius:var(--r);padding:8px 8px 10px}
+.map .ftr{margin:4px 8px 0}
+#ride-map{display:block;width:100%;height:auto;max-height:420px}
+#ride-map .road{stroke:var(--fill-2);stroke-width:2.5;fill:none;stroke-linecap:round}
+#ride-map .lead{stroke:var(--secondary);stroke-width:1;stroke-dasharray:2 2}
+#ride-map .pin{cursor:pointer}
+#ride-map .pin circle{fill:var(--cell);stroke:var(--secondary);stroke-width:1.5}
+#ride-map .pin.has circle{fill:var(--tint);stroke:var(--tint)}
+#ride-map .pin text{font-size:11px;font-weight:700;text-anchor:middle;dominant-baseline:central;pointer-events:none;fill:var(--label)}
+#ride-map .pin.has text{fill:var(--on-tint)}
+#ride-map .pin[aria-pressed="true"] circle{stroke:var(--focus);stroke-width:3.5}
+#ride-map .pin:focus{outline:none}
+#ride-map .pin:focus-visible circle{stroke:var(--focus);stroke-width:4}
+#ride-map .campus rect{fill:var(--label)}
+#ride-map .campus text,#ride-map .you text{font-size:11px;fill:var(--secondary);text-anchor:middle}
+#ride-map .you circle{fill:var(--warn);stroke:var(--cell);stroke-width:2}
+#ride-map .lbl{font-size:10px;fill:var(--secondary);dominant-baseline:central}
 .row{
   position:relative;display:flex;align-items:center;gap:12px;min-height:var(--tap);
   padding:11px 16px;width:100%;border:0;background:none;text-align:left;
@@ -533,6 +553,11 @@ dialog::backdrop{background:var(--scrim)}
         <button type="button" data-dir="from_campus" aria-pressed="true">Leaving campus</button>
         <button type="button" data-dir="to_campus" aria-pressed="false">Back to campus</button>
       </div>
+      <!-- T33: every stop as a pin; a number is how many rides you could join there -->
+      <figure class="map" id="map-box">
+        <svg id="ride-map" viewBox="0 0 400 300" role="group" aria-label="Map of the stops. A pin with a number has rides you can join; choose a pin to pick that stop."></svg>
+        <figcaption class="ftr" id="map-cap" aria-live="polite">Pins with a number have rides you can join. Choose one to pick that stop.</figcaption>
+      </figure>
       <label class="where">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
         <span class="sr">Search the destinations</span>
@@ -542,9 +567,11 @@ dialog::backdrop{background:var(--scrim)}
       <p class="hdr">Not on the list?</p>
       <ul class="list"><li><div class="row">
         <label class="sr" for="place-note">Where exactly are you going?</label>
-        <input id="place-note" class="grow" maxlength="60" placeholder="Other place, e.g. Infocity, Sector 21" autocomplete="off">
+        <input id="place-note" class="grow" maxlength="60" placeholder="Other place, e.g. Infocity, Sector 21" autocomplete="off" aria-describedby="place-hint" aria-controls="place-hits">
       </div></li></ul>
-      <p class="ftr">Then pick the nearest stop above. You’re matched and priced by that stop, and your group sees where exactly you’re going.</p>
+      <ul class="list" id="place-hits" aria-label="Places found" hidden></ul>
+      <p class="ftr" id="place-hint">Then pick the nearest stop above. You’re matched and priced by that stop, and your group sees where exactly you’re going.</p>
+      <p class="ftr attrib">Place search: <a href="https://photon.komoot.io" rel="noopener" target="_blank">Photon</a>, data © <a href="https://www.openstreetmap.org/copyright" rel="noopener" target="_blank">OpenStreetMap</a> contributors</p>
     </div>
 
     <!-- 2 -->
@@ -872,6 +899,7 @@ function showStep(n, focus = true){
   $$('.step').forEach(el => el.hidden = +el.dataset.step !== step);
   $('#find-h1').hidden = $('#progress').hidden = step === 0;
   if (step === 0) loadFeed();
+  if (step === 1) loadMap();
   $('#bar').style.width = `${step / LAST * 100}%`;
   $('#stepno').textContent = `${step} of ${LAST}`;
   $('#step-sr').textContent = step === 0 ? 'Rides you can join' : `Step ${step} of ${LAST}`;
@@ -901,11 +929,163 @@ function renderPlaces(){
       <span class="end">${p.fare.km} km</span>
       ${svg('check', 'icon check')}
     </button></li>`).join('');
-  $$('[data-place]').forEach(b => b.addEventListener('click', () => {
-    draft.destination = b.dataset.place;
-    $$('[data-place]').forEach(x => x.setAttribute('aria-checked', x === b));
-    updateChrome();
-  }));
+  $$('[data-place]').forEach(b => b.addEventListener('click', () => pickStop(b.dataset.place)));
+}
+
+/* ---- step 1: the stop map (T33) ---------------------------------------------- */
+/* Every stop as a pin, placed from its own coordinates: no map service, no key.
+   A number on a pin is how many rides you could join that stop there (the
+   feed's rides, so counts only, never who). Choosing a pin picks the stop. */
+let rideMap = null, mapSeq = 0, youPoint = null;
+async function loadMap(){
+  const seq = ++mapSeq, dir = draft.direction;
+  try{
+    const out = await call('GET', `/ride-map?direction=${encodeURIComponent(dir)}`);
+    if (seq === mapSeq){ rideMap = out; renderMap(); }
+  }catch (_){ /* the list below still works without the map */ }
+}
+function mapLayout(m){
+  const W = 400, P = 28, R = 11;
+  const pts = [m.campus, ...m.stops];
+  // A schematic, not a survey: around campus, distance is shrunk to its
+  // square root and direction kept, so the Gandhinagar stops a few hundred
+  // metres apart get room while the Ahmedabad stations still fit.
+  const k = Math.cos(m.campus.lat * Math.PI / 180);
+  const bend = (lat, lng) => {
+    const dx = (lng - m.campus.lng) * 111.32 * k, dy = (m.campus.lat - lat) * 110.57;
+    const r = Math.hypot(dx, dy), s = r ? Math.sqrt(r) / r : 0;
+    return [dx * s, dy * s];
+  };
+  const bent = pts.map(p => bend(p.lat, p.lng));
+  const xs = bent.map(b => b[0]), ys = bent.map(b => b[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const spanX = Math.max(...xs) - x0 || 1, spanY = Math.max(...ys) - y0 || 1;
+  // as tall as the stops are, within reason
+  const H = Math.round(Math.min(420, Math.max(240, (W - 2*P) * spanY / spanX + 2*P)));
+  const sc = Math.min((W - 2*P) / spanX, (H - 2*P) / spanY);
+  const ox = (W - spanX * sc) / 2, oy = (H - spanY * sc) / 2;
+  const at = (lat, lng) => { const [bx, by] = bend(lat, lng);
+    return {x: ox + (bx - x0) * sc, y: oy + (by - y0) * sc}; };
+  const pos = {};
+  pts.forEach(p => { const q = at(p.lat, p.lng); pos[p.id] = {x: q.x, y: q.y, tx: q.x, ty: q.y}; });
+  // stops a few hundred metres apart would sit on top of each other: push
+  // overlapping pins apart and draw a dashed line back to where each really is
+  const ids = Object.keys(pos);
+  for (let it = 0; it < 60; it++){
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++){
+      const a = pos[ids[i]], b = pos[ids[j]];
+      let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+      if (d >= 2*R + 3) continue;
+      if (d < 0.01){ dx = 1; dy = (j % 2) ? 1 : -1; d = Math.SQRT2; }
+      const push = (2*R + 3 - d) / 2;
+      a.x -= dx / d * push; a.y -= dy / d * push; b.x += dx / d * push; b.y += dy / d * push;
+    }
+  }
+  ids.forEach(id => { const p = pos[id];
+    p.x = Math.min(W - R - 2, Math.max(R + 2, p.x)); p.y = Math.min(H - R - 2, Math.max(R + 2, p.y)); });
+  return {pos, at, W, H, R};
+}
+function renderMap(){
+  const m = rideMap, box = $('#ride-map');
+  if (!m || !box) return;
+  const {pos, at, W, H, R} = mapLayout(m);
+  box.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const n = (v) => v.toFixed(1);
+  let out = '';
+  m.stops.forEach(s => { const a = pos[s.parent || m.campus.id], b = pos[s.id];
+    if (a) out += `<line class="road" x1="${n(a.x)}" y1="${n(a.y)}" x2="${n(b.x)}" y2="${n(b.y)}"/>`; });
+  Object.values(pos).forEach(p => { if (Math.hypot(p.x - p.tx, p.y - p.ty) > 2)
+    out += `<line class="lead" x1="${n(p.tx)}" y1="${n(p.ty)}" x2="${n(p.x)}" y2="${n(p.y)}"/>`; });
+  const c = pos[m.campus.id];
+  out += `<g class="campus"><rect x="${n(c.x - 7)}" y="${n(c.y - 7)}" width="14" height="14" rx="3"/>
+    <text x="${n(c.x)}" y="${n(c.y - 12)}">Campus</text></g>`;
+  // a short name beside each pin, left out where it would cover another
+  const taken = Object.values(pos).map(p => [p.x - R, p.y - R, p.x + R, p.y + R]);
+  const hits = (b) => taken.some(t => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
+  m.stops.forEach(s => {
+    const p = pos[s.id], word = esc(s.name.split(/[\s(]/)[0]), w = word.length * 5.8;
+    for (const [lx, anchor] of [[p.x + R + 3, 'start'], [p.x - R - 3, 'end']]){
+      const bx = anchor === 'start' ? [lx, p.y - 7, lx + w, p.y + 7] : [lx - w, p.y - 7, lx, p.y + 7];
+      if (bx[0] < 0 || bx[2] > W || hits(bx)) continue;
+      taken.push(bx);
+      out += `<text class="lbl" x="${n(lx)}" y="${n(p.y)}" text-anchor="${anchor}" aria-hidden="true">${word}</text>`;
+      break;
+    }
+  });
+  m.stops.forEach(s => { const p = pos[s.id];
+    const label = esc(s.name + (s.rides ? `: ${plural(s.rides, 'ride')} you can join` : ': nobody going yet'));
+    out += `<g class="pin${s.rides ? ' has' : ''}" role="button" tabindex="0" data-map-place="${esc(s.id)}"
+        aria-pressed="${s.id === draft.destination}" aria-label="${label}">
+      <title>${label}</title><circle cx="${n(p.x)}" cy="${n(p.y)}" r="${R}"/>
+      ${s.rides ? `<text x="${n(p.x)}" y="${n(p.y)}">${s.rides > 99 ? '99+' : s.rides}</text>` : ''}</g>`; });
+  if (youPoint){                                      // on top of the pins
+    const y = at(youPoint.lat, youPoint.lng);
+    if (y.x > 0 && y.x < W && y.y > 0 && y.y < H)
+      out += `<g class="you" aria-hidden="true"><circle cx="${n(y.x)}" cy="${n(y.y)}" r="5"/><text x="${n(y.x)}" y="${n(y.y + 17)}">You</text></g>`;
+  }
+  box.innerHTML = out;
+  box.querySelectorAll('[data-map-place]').forEach(g => {
+    const pick = () => pickStop(g.dataset.mapPlace);
+    g.addEventListener('click', pick);
+    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); pick(); } });
+  });
+  mapCaption();
+}
+function mapCaption(){
+  const s = rideMap && rideMap.stops.find(x => x.id === draft.destination);
+  const busy = rideMap ? rideMap.stops.filter(x => x.rides).length : 0;
+  const stop = s ? s.name : '';                      // set as text, never markup
+  $('#map-cap').textContent = s
+    ? (s.rides ? `${stop}: ${plural(s.rides, 'ride')} you can join. Next: ${dayName(s.next)}, ${timeOf(s.next)}.`
+               : `${stop}: nobody is going yet. Post your times and others can join you.`)
+    : busy ? `Rides are going to ${plural(busy, 'stop')} now. The number on a pin is how many you can join. Choose one to pick that stop.`
+           : 'Nobody is going anywhere yet. Choose a pin to pick your stop.';
+}
+function pickStop(id){
+  draft.destination = id;
+  $$('[data-place]').forEach(x => x.setAttribute('aria-checked', x.dataset.place === id));
+  $$('#ride-map [data-map-place]').forEach(g => g.setAttribute('aria-pressed', g.dataset.mapPlace === id));
+  mapCaption(); updateChrome();
+}
+
+/* ---- step 1: "Not on the list?" search through Photon (T33) ------------------ */
+/* Waits for 3 letters and a pause in typing; the server limits it to Gujarat,
+   caches it and spaces the lookups out. A result suggests the nearest stop. */
+let geoTimer = null, geoSeq = 0, geoHits = [];
+function onPlaceNote(e){
+  draft.place_note = e.target.value;
+  clearTimeout(geoTimer);
+  const q = e.target.value.trim();
+  if (q.length < 3){ $('#place-hits').hidden = true; return; }
+  geoTimer = setTimeout(() => searchPlace(q), 450);
+}
+async function searchPlace(q, tries = 0){
+  const seq = ++geoSeq;
+  let out;
+  try { out = await call('GET', '/geocode?q=' + encodeURIComponent(q)); } catch (_) { return; }
+  if (seq !== geoSeq) return;
+  if (out.source === 'busy' && tries < 3){ geoTimer = setTimeout(() => searchPlace(q, tries + 1), 700); return; }
+  geoHits = out.results || [];
+  const box = $('#place-hits');
+  box.hidden = false;
+  box.innerHTML = geoHits.length ? geoHits.map((h, i) => `
+    <li><button type="button" class="row" data-hit="${i}">
+      <span class="grow"><span class="t">${esc(h.label)}</span>
+        <span class="s">Nearest stop: ${esc(placeName(h.nearest))}, ${esc(h.km_to_nearest)} km away</span></span>
+    </button></li>`).join('')
+    : `<li><div class="row"><span class="grow s">${esc(out.source === 'unavailable' || out.source === 'off'
+        ? 'Place search isn’t available right now. Keep what you wrote and pick the nearest stop above.'
+        : 'No match in Gujarat. Keep what you wrote and pick the nearest stop above.')}</span></div></li>`;
+  box.querySelectorAll('[data-hit]').forEach(b => b.addEventListener('click', () => pickHit(geoHits[+b.dataset.hit])));
+}
+function pickHit(h){
+  if (!h) return;
+  draft.place_note = h.label; $('#place-note').value = h.label;
+  youPoint = h;
+  $('#place-hits').hidden = true;
+  const near = placeName(h.nearest);                 // set as text, never markup
+  $('#place-hint').textContent = `We picked ${near}, the nearest stop (${h.km_to_nearest} km in a straight line). If another stop is closer by road, pick it above.`;
+  pickStop(h.nearest); renderMap();
 }
 
 /* ---- step 2: luggage ------------------------------------------------------ */
@@ -1340,6 +1520,8 @@ function resetDraft(){
   draft.place_note = ''; placeQ = '';
   if ($('#place-q')) $('#place-q').value = '';
   if ($('#place-note')) $('#place-note').value = '';
+  youPoint = null; geoHits = []; $('#place-hits').hidden = true;
+  $('#place-hint').textContent = 'Then pick the nearest stop above. You’re matched and priced by that stop, and your group sees where exactly you’re going.';
   setVehicle('cab');
   $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
   renderPlaces(); showStep(0, false);
@@ -1845,6 +2027,10 @@ async function act(id, what, done){
    the feed, and the page reloads just that. The timers below stay as a slow
    backup for when the connection is down. */
 let live = null, liveOn = false, liveWant = {mine: false, feed: false}, liveTimer = null;
+// retries back off, 3 s doubling to a minute, so a busy server is not hit
+// by every open page every few seconds (T32); a working connection resets it
+let liveDelay = 3000;
+const liveRetry = () => { const d = liveDelay; liveDelay = Math.min(liveDelay * 2, 60000); return d; };
 async function connectLive(){
   if (!session || live || !('EventSource' in window)) return;
   live = 'opening';
@@ -1852,7 +2038,7 @@ async function connectLive(){
     const {ticket} = await call('POST', '/events/ticket', {});
     const es = new EventSource('/events?ticket=' + encodeURIComponent(ticket));
     live = es;
-    es.addEventListener('hello', () => { liveOn = true; });
+    es.addEventListener('hello', () => { liveOn = true; liveDelay = 3000; });
     es.addEventListener('change', (e) => {
       let d = {}; try { d = JSON.parse(e.data); } catch (_) {}
       liveWant.mine ||= !!d.mine; liveWant.feed ||= !!d.feed;
@@ -1861,13 +2047,13 @@ async function connectLive(){
     });
     es.onerror = () => {                             // tickets work once: get a new one
       es.close(); if (live === es) live = null; liveOn = false;
-      if (session) setTimeout(connectLive, 3000);
+      if (session) setTimeout(connectLive, liveRetry());
     };
   }catch (e){
     live = null; liveOn = false;
     // live updates switched off on this server: stop asking, keep polling
     if (/live updates are off/.test(e.message || '')){ live = 'off'; return; }
-    if (session) setTimeout(connectLive, 10000);
+    if (session) setTimeout(connectLive, liveRetry());   // backs off (T32)
   }
 }
 function stopLive(){
@@ -1883,6 +2069,7 @@ async function applyLive(){
   } else if (want.feed && tab === 'find' && step === 0 && !$('#ride').open){
     loadFeed();
   }
+  if (want.feed && tab === 'find' && step === 1) loadMap();   // the pins stay current
 }
 
 /* ---- notifications (T29) ------------------------------------------------------ */
@@ -2036,7 +2223,8 @@ const WHY = {
   no_show:        ['Reported as not turning up',          'You didn’t check in, and co-riders reported you'],
   cancel_waiting: ['Cancelled before anyone joined',      'Nobody was depending on it, so it’s free'],
   cancel_early:   ['Cancelled more than 2 hours ahead',   'Early enough to be free'],
-  fading:         ['Old mistakes fading',                 'Below the starting score, half the gap comes back every month']
+  fading:         ['Old mistakes fading',                 'Below the starting score, half the gap comes back every month'],
+  rescaled:       ['Moved to the new scale',              'Everyone now starts at 100; a score can’t go above it']
 };
 function renderCredibility(c){
   const r = c.rule;
@@ -2251,6 +2439,7 @@ setInterval(() => { if (!liveOn && !document.hidden && tab === 'find' && step ==
 $$('[data-dir]').forEach(b => b.addEventListener('click', () => {
   draft.direction = b.dataset.dir;
   $$('[data-dir]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  if (step === 1) loadMap();                          // pins follow the direction
 }));
 $$('[data-vehicle]').forEach(b => b.addEventListener('click', () => setVehicle(b.dataset.vehicle)));
 $$('[data-more]').forEach(b => b.addEventListener('click', () => bump(b.dataset.more, +1)));
@@ -2281,7 +2470,7 @@ async function restore(){
 
 // destination search and 'Not on the list?' (#56)
 $('#place-q').addEventListener('input', (e) => { placeQ = e.target.value; renderPlaces(); });
-$('#place-note').addEventListener('input', (e) => { draft.place_note = e.target.value; });
+$('#place-note').addEventListener('input', onPlaceNote);
 
 (async function start(){
   try { config = await call('GET', '/config'); } catch (_) { config = {}; }

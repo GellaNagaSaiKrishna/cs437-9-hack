@@ -17,7 +17,7 @@ from unittest import mock                                    # noqa: E402
 
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
-from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
+from app.store import (BUSY_GAP, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
                        NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
@@ -719,13 +719,14 @@ class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
     """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
     held two seats at once and settling both rides paid them twice."""
 
-    def test_a_trip_within_an_hour_of_one_you_hold_is_refused(self):
+    def test_a_trip_within_40_minutes_of_one_you_hold_is_refused(self):
+        # T5 amended (Nov 2026): BUSY_GAP went from 1 hour to 40 minutes
         s = fresh(A, B, C)
         a1 = post(s, A)
         post(s, B)
         self.assertIsNotNone(s._row(a1)["cab_id"])
         before = count(s, "requests")
-        for gap in (1 * MIN, 30 * MIN, 59 * MIN, -59 * MIN):
+        for gap in (1 * MIN, 30 * MIN, 39 * MIN, -39 * MIN):
             with self.assertRaises(Error):
                 post(s, A, slots=(SLOT + gap,), destination="airport")
         self.assertEqual(count(s, "requests"), before)
@@ -735,11 +736,20 @@ class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
         self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
         self.assertEqual(count(s, "requests"), before + 1)
 
-    def test_a_trip_an_hour_or_more_away_is_fine(self):
+    def test_a_trip_40_minutes_or_more_away_is_fine(self):
         s = fresh(A, B)
         post(s, A)
-        later = post(s, A, slots=(SLOT + HOUR,), destination="airport")
+        later = post(s, A, slots=(SLOT + 40 * MIN,), destination="airport")
         self.assertEqual(s._row(later)["state"], "waiting")
+
+    def test_three_trips_fit_in_two_hours(self):
+        s = fresh(A, B)
+        for gap in (0, 40 * MIN, 80 * MIN):
+            post(s, A, slots=(SLOT + gap,))
+        self.assertEqual(count(s, "requests"), 3)
+        with self.assertRaises(Error):            # a fourth inside them
+            post(s, A, slots=(SLOT + 100 * MIN,))
+        self.assertEqual(BUSY_GAP, 40 * MIN)
 
     def test_one_student_never_earns_twice_for_overlapping_rides(self):
         s = fresh(A, B, C)
@@ -1766,13 +1776,14 @@ class T17_NoShowCostsCredibility(unittest.TestCase):
         longer cancels a report; a GPS check-in still does (T18)."""
         from app import checkin
         s, a, b = self.grouped()
+        set_score(s, B, 80)                   # below the 100 cap (T21 amended)
         at(s, SLOT, 5)
         s.check_in(B, b, *checkin.campus_point())
         self.after_departure(s)
         with self.assertRaises(Error):        # a checked-in rider cannot be reported
             s.report_no_show(A, a, s._handle(B))
         self.settled(s, a)
-        self.assertEqual(s.score(B), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(B), 80 + credibility.RODE_REWARD)
 
     def test_tapping_confirm_no_longer_cancels_a_report(self):
         s, a, b = self.grouped()
@@ -3154,10 +3165,11 @@ class T20_TheFreezeNeverTakesASeatAway(unittest.TestCase):
 
 
 class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
-    def test_a_new_student_starts_at_seventy(self):
+    def test_a_new_student_starts_at_100(self):
+        # T21 amended (Nov 2026): the start moved from 70 to 100
         s = fresh(A)
-        self.assertEqual(credibility.START, 70)
-        self.assertEqual(s.score(A), 70)
+        self.assertEqual(credibility.START, 100)
+        self.assertEqual(s.score(A), 100)
 
     def no_show(self, s):
         a, b = post(s, A), post(s, B)
@@ -3185,20 +3197,23 @@ class T21_StartInTheMiddleAndMistakesFade(unittest.TestCase):
         self.assertEqual(credibility.START + sum(
             h["change"] for h in cred["history"]), s.score(A))
 
-    def test_a_good_score_does_not_fade(self):
+    def test_a_ride_at_the_start_stays_there_and_never_fades(self):
+        # T21 amended: the start is now the maximum, so a ride at 100 earns
+        # nothing more and the score stays at 100 for good
         s = fresh(A, B)
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
         s.box["t"] = SLOT + 3 * HOUR
         s.settle_due()
-        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(A), credibility.HIGH)
         s.box["t"] += 365 * credibility.DAY
-        self.assertEqual(s.score(A), credibility.START + credibility.RODE_REWARD)
+        self.assertEqual(s.score(A), credibility.HIGH)
 
     def test_the_fade_rule(self):
-        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 57.5)
-        self.assertEqual(credibility.faded(90, 999 * credibility.DAY), 90)
+        # T21 amended: gaps are measured from the new start, 100
+        self.assertEqual(credibility.faded(45, 30 * credibility.DAY), 72.5)
+        self.assertEqual(credibility.faded(100, 999 * credibility.DAY), 100)
         self.assertEqual(credibility.faded(45, 0), 45)
 
 
@@ -4541,6 +4556,7 @@ class T29_AStudentIsToldWhatHappens(unittest.TestCase):
 
     def test_settling_reports_the_score_change(self):
         s = fresh(A, B)
+        set_score(s, A, 80)                   # below the 100 cap (T21 amended)
         a, b = post(s, A), post(s, B)
         s.box["t"] = SLOT + MIN
         s.confirm_ride(A, a)
@@ -4861,6 +4877,392 @@ class Release_ACleanStartOnce(unittest.TestCase):
         self.assertFalse(again.clean_start_once())
         self.assertEqual(again.request(post_again).id, post_again)
         self.assertEqual(count(again, "requests"), 1)
+
+
+class T21_TheScoreShownIsTheFadedOne(unittest.TestCase):
+    """T21: /me returned the score read before the fade ran, so the number
+    on screen lagged one load behind the account sheet beside it."""
+
+    def test_the_first_read_after_a_month_shows_the_recovered_score(self):
+        s = fresh(A)
+        set_score(s, A, 45)
+        s.db.execute("INSERT INTO score_log(email,reason,change,destination,"
+                     "created) VALUES(?,?,?,?,?)",
+                     (A, "no_show", -25, "kudasan", NOW - 60 * DAY))
+        s.db.commit()
+        me = s.profile(A)
+        self.assertGreater(me["score"], 45)
+        self.assertEqual(me["score"], me["credibility"]["score"])
+        self.assertEqual(me["score"], s.score(A))
+
+
+class T21_UsingTheAppNeverStopsOldMistakesFading(unittest.TestCase):
+    """T21: fading was timed from the newest row of the score history, and a
+    free cancel writes a 0-point row, so a rider below the start who kept
+    posting and cancelling waiting trips restarted the clock every time and
+    never recovered, while one who stayed away did."""
+
+    def late_cancel(self, s):
+        a, _ = post(s, A), post(s, B)
+        at(s, SLOT, 60)
+        s.cancel(A, a)                                   # 100 -> 90
+        return s.box["t"]
+
+    def test_free_cancels_do_not_restart_the_clock(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)
+        for d in range(3, 91, 3):
+            s.box["t"] = t0 + d * DAY
+            w = post(s, A, slots=(s.box["t"] + 10 * DAY,))
+            s.cancel(A, w)                               # free, 0 points
+        idle = fresh(A, B)
+        idle.box["t"] = self.late_cancel(idle) + 90 * DAY
+        self.assertEqual(s.score(A), idle.score(A))
+        self.assertEqual(s.score(A), 98)                 # gap 10 -> 1.25
+
+    def test_reading_the_score_daily_fades_like_not_reading_it(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)
+        for d in range(1, 61):
+            s.box["t"] = t0 + d * DAY
+            s.score(A)
+        self.assertEqual(s.score(A), 97)                 # gap 10 -> 2.5
+        total = s.db.one("SELECT SUM(change) AS t FROM score_log "
+                         "WHERE email=?", (A,))["t"]
+        self.assertEqual(credibility.START + total, s.score(A))
+
+    def test_a_new_mistake_starts_the_fade_again(self):
+        s = fresh(A, B)
+        t0 = self.late_cancel(s)                         # 60
+        s.box["t"] = t0 + 30 * DAY
+        self.assertEqual(s.score(A), 95)
+        a, _ = (post(s, A, slots=(s.box["t"] + 5 * HOUR,)),
+                post(s, B, slots=(s.box["t"] + 5 * HOUR,)))
+        s.box["t"] += 4 * HOUR
+        s.cancel(A, a)                                   # 95 -> 85
+        self.assertEqual(s.score(A), 85)
+        s.box["t"] += 30 * DAY
+        self.assertEqual(s.score(A), 92)                 # gap 15 -> 7.5
+
+
+class T21_OldScoresMoveToTheNewStart(unittest.TestCase):
+    """T21 amended: scores kept on the old scale (start 70) move once to the
+    new one (start 100): +30, at most 100, and the history still adds up."""
+
+    def test_old_scores_move_once_and_still_add_up(self):
+        s = fresh(A, B, C)
+        old = {A: 70, B: 50, C: 85}               # new, -20 so far, +15 so far
+        for e, v in old.items():
+            set_score(s, e, v)
+            s.db.execute("DELETE FROM score_log WHERE email=?", (e,))
+            if v != 70:
+                s.db.execute("INSERT INTO score_log(email,reason,change,"
+                             "destination,created) VALUES(?,?,?,?,?)",
+                             (e, "no_show" if v < 70 else "rode", v - 70,
+                              "kudasan", NOW))
+        s.db.commit()
+        self.assertTrue(s.rescale_once())
+        self.assertEqual([s.score(e) for e in (A, B, C)], [100, 80, 100])
+        for e in (A, B, C):
+            total = s.db.one("SELECT COALESCE(SUM(change),0) AS t FROM "
+                             "score_log WHERE email=?", (e,))["t"]
+            self.assertEqual(credibility.START + total, s.score(e), e)
+        self.assertFalse(s.rescale_once())        # never twice
+        self.assertEqual([s.score(e) for e in (A, B, C)], [100, 80, 100])
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("rescaled:", page)          # the history explains it
+
+
+class T32_TheAppKeepsAnsweringWhenTheDatabaseIsSlow(unittest.TestCase):
+    """T32: one stuck database call used to freeze the whole live app:
+    every request queued behind the lock, threads piled up, and even the
+    page itself stopped loading until Azure restarted the app."""
+
+    def hold_the_database(self, s):
+        """Hold the store's lock from another thread until the test ends."""
+        held, done = threading.Event(), threading.Event()
+
+        def holder():
+            with s.db.lock:
+                held.set()
+                done.wait(10)
+        threading.Thread(target=holder, daemon=True).start()
+        held.wait(5)
+        self.addCleanup(done.set)
+        return done
+
+    def test_a_request_that_cannot_get_the_database_is_told_to_retry(self):
+        import time
+        from app import db
+        s = fresh()
+        app = live(self, s)
+        token = app.sign_in(A)
+        body = {"destination": "kudasan", "slots": [SLOT],
+                "handbags": 0, "suitcases": 0}
+        with mock.patch.object(db, "LOCK_WAIT", 0.3):
+            release = self.hold_the_database(s)
+            started = time.monotonic()
+            code, text = app.call("POST", "/requests", body, token)
+            self.assertEqual(code, 503, text)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertIn("try again", text)
+            release.set()
+            time.sleep(0.1)
+            code, _ = app.call("POST", "/requests", body, token)
+        self.assertEqual(code, 201)
+        self.assertEqual(count(s, "requests"), 1)
+
+    def test_health_answers_while_the_database_is_held(self):
+        s = fresh(A)
+        app = live(self, s)
+        self.hold_the_database(s)
+        code, text = app.call("GET", "/health")       # no session needed
+        self.assertEqual(code, 200)
+        out = json.loads(text)
+        self.assertIsNotNone(out["db_busy_for_s"])
+        self.assertEqual(out["engine"], s.db.engine)
+        self.assertNotIn("@", text)
+
+    def test_health_says_whether_the_database_survives_a_deploy(self):
+        from app.db import Database
+        from app.server import default_database
+        d = Database("sqlite://:memory:")
+        d.url = "sqlite:///home/site/wwwroot/rides.db"   # inside the zip
+        self.assertFalse(d.describe()["kept_across_deploys"])
+        d.url = "sqlite:///home/data/rides.db"
+        self.assertTrue(d.describe()["kept_across_deploys"])
+        env = {"WEBSITE_HOSTNAME": "cabsharing.azurewebsites.net"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch("os.makedirs"):
+            import os
+            os.environ.pop("DATABASE_URL", None)
+            self.assertEqual(default_database(), "sqlite:///home/data/rides.db")
+
+    def test_one_time_jobs_never_hold_up_a_request(self):
+        import time
+        s = fresh()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        s.clean_start_once = lambda: gate.wait(10)      # a stuck start-up job
+        s.start_route_lookup = lambda: None
+        app = live(self, s)
+        with mock.patch.dict("os.environ", {"WEBSITE_HOSTNAME": "x"}):
+            started = time.monotonic()
+            code, _ = app.call("GET", "/config")
+            self.assertEqual(code, 200)
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_past_max_threads_a_request_is_answered_503_at_once(self):
+        import socket
+        import time
+        from app import server
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 5):
+            httpd = server.serve(fresh(), 0, max_threads=1)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = httpd.server_address[1]
+        idle = socket.create_connection(("127.0.0.1", port), timeout=5)
+        time.sleep(0.3)                    # the one thread is now taken
+        base = f"http://127.0.0.1:{port}"
+        started = time.monotonic()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(base + "/config", timeout=5)
+        self.assertEqual(caught.exception.code, 503)
+        self.assertLess(time.monotonic() - started, 2)
+        idle.close()                       # the thread comes free again
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen(base + "/config", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    break
+            except urllib.error.HTTPError:
+                time.sleep(0.1)
+        else:
+            self.fail("the server did not recover")
+
+    def test_live_streams_are_capped(self):
+        from app import server
+        app = live(self, fresh())
+        token = app.sign_in(A)
+        # live updates are off unless LIVE_EVENTS=1 (hotfix #85)
+        with mock.patch.dict("os.environ", {"LIVE_EVENTS": "1"}):
+            ticket = json.loads(app.call("POST", "/events/ticket", {}, token)[1])["ticket"]
+            with mock.patch.object(server, "MAX_LIVE", 0):
+                code, _ = app.call("GET", f"/events?ticket={ticket}")
+        self.assertEqual(code, 503)
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("liveRetry", page)            # the page backs off
+        self.assertIn("60000", page)
+
+    def test_the_page_is_compressed_and_revalidated(self):
+        import gzip
+        app = live(self, fresh())
+        req = urllib.request.Request(app.base + "/",
+                                     headers={"Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.headers["Content-Encoding"], "gzip")
+            etag = r.headers["ETag"]
+            self.assertIn("script-src", r.headers["Content-Security-Policy"])
+            self.assertEqual(gzip.decompress(r.read()), PAGE.read_bytes())
+        req = urllib.request.Request(app.base + "/",
+                                     headers={"If-None-Match": etag})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(caught.exception.code, 304)
+        with urllib.request.urlopen(app.base + "/", timeout=5) as r:
+            self.assertIsNone(r.headers["Content-Encoding"])   # not asked for
+            self.assertEqual(r.read(), PAGE.read_bytes())
+
+    def test_postgres_connections_time_out_and_notice_a_dead_link(self):
+        from app.db import pg_connect_args
+        args = pg_connect_args()
+        self.assertTrue(args["autocommit"])
+        self.assertLessEqual(args["connect_timeout"], 15)
+        self.assertEqual(args["keepalives"], 1)
+        self.assertLessEqual(args["keepalives_idle"]
+                             + args["keepalives_interval"]
+                             * args["keepalives_count"], 90)
+
+
+class T33_FindAPlaceOnTheMap(unittest.TestCase):
+    """T33: "Not on the list?" searches OpenStreetMap through Photon, limited
+    to Gujarat, cached and spaced out; what students write is logged without
+    who wrote it; and the stop map pins every stop with the rides a student
+    could join there, counts only."""
+
+    INFOCITY = {"type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [72.6366, 23.1919]},
+                "properties": {"name": "Infocity", "city": "Gandhinagar"}}
+    MUMBAI = {"type": "Feature",
+              "geometry": {"type": "Point", "coordinates": [72.8777, 19.0760]},
+              "properties": {"name": "Infocity", "city": "Mumbai"}}
+
+    def setUp(self):
+        from app import geocode
+        geocode.clear_cache()
+        self.addCleanup(geocode.clear_cache)
+
+    def answer(self, *features):
+        calls = []
+
+        def fetch(q):
+            calls.append(q)
+            return {"features": list(features)}
+        return fetch, calls
+
+    def test_results_are_in_gujarat_with_the_nearest_stop(self):
+        from app import geocode
+        fetch, _ = self.answer(self.INFOCITY, self.MUMBAI, self.INFOCITY)
+        results, source = geocode.search("Infocity", fetch, now=lambda: 100.0)
+        self.assertEqual(source, "photon")
+        self.assertEqual(len(results), 1)                 # Mumbai and repeat gone
+        hit = results[0]
+        self.assertEqual(hit["label"], "Infocity, Gandhinagar")
+        self.assertIn(hit["nearest"], all_place_ids())
+        self.assertNotEqual(hit["nearest"], "iitgn")
+        self.assertLess(hit["km_to_nearest"], 5)
+
+    def test_the_same_search_is_answered_from_the_cache(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        geocode.search("Infocity", fetch, now=lambda: 100.0)
+        _, source = geocode.search("  infocity ", fetch, now=lambda: 200.0)
+        self.assertEqual(source, "cache")
+        self.assertEqual(len(calls), 1)
+
+    def test_lookups_are_spaced_out_and_failures_not_cached(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        geocode.search("Infocity", fetch, now=lambda: 100.0)
+        results, source = geocode.search("Sector 21", fetch, now=lambda: 100.1)
+        self.assertEqual((results, source), ([], "busy"))
+        self.assertEqual(len(calls), 1)
+
+        def broken(q):
+            raise OSError("down")
+        self.assertEqual(geocode.search("Sector 21", broken, now=lambda: 105.0),
+                         ([], "unavailable"))
+        geocode.search("Sector 21", fetch, now=lambda: 110.0)
+        self.assertEqual(len(calls), 2)                   # tried again, not cached
+
+    def test_short_long_and_switched_off_searches(self):
+        from app import geocode
+        fetch, calls = self.answer(self.INFOCITY)
+        for bad in ("ab", "x" * 61, None, 5):
+            with self.assertRaises(geocode.SearchError):
+                geocode.search(bad, fetch)
+        with mock.patch.dict("os.environ", {"GEOCODE": "off"}):
+            self.assertEqual(geocode.search("Infocity", fetch), ([], "off"))
+        self.assertEqual(calls, [])
+
+    def test_over_http_search_needs_a_session(self):
+        from app import geocode
+        app = live(self, fresh())
+        self.assertEqual(app.call("GET", "/geocode?q=Infocity")[0], 401)
+        token = app.sign_in(A)
+        fetch, _ = self.answer(self.INFOCITY)
+        with mock.patch.object(geocode, "fetch", fetch):
+            code, text = app.call("GET", "/geocode?q=Infocity", session=token)
+            self.assertEqual(code, 200, text)
+            self.assertEqual(json.loads(text)["results"][0]["label"],
+                             "Infocity, Gandhinagar")
+            self.assertEqual(app.call("GET", "/geocode?q=ab", session=token)[0], 400)
+
+    def test_other_places_are_logged_without_who(self):
+        s = fresh(A, B)
+        s.post_request(A, "kudasan", "from_campus", [SLOT], 0, 0,
+                       place_note="Infocity")
+        s.post_request(B, "kudasan", "from_campus", [LATER], 0, 0,
+                       place_note="infocity ")
+        s.post_request(B, "sargasan", "from_campus", [SLOT + DAY], 0, 0,
+                       place_note="Sector 21")
+        post(s, A, slots=(SLOT + 2 * DAY,))                # no note: not logged
+        self.assertEqual(count(s, "other_places"), 3)
+        report = s.other_places_report()
+        self.assertEqual(report[0]["times"], 2)
+        self.assertEqual(report[0]["nearest_stop"], "kudasan")
+        self.assertEqual(report[1]["place"], "Sector 21")
+        self.assertNotIn("@", json.dumps(report))
+        s.box["t"] = NOW + 8 * DAY                        # last week only
+        self.assertEqual(s.other_places_report(days=7), [])
+
+    def test_the_map_pins_rides_you_can_join_and_never_who(self):
+        s = fresh(A, B, C)
+        post(s, A)                                        # to Kudasan
+        m = s.ride_map(B, "from_campus")
+        pins = {p["id"]: p for p in m["stops"]}
+        self.assertEqual(set(pins), set(all_place_ids()) - {"iitgn"})
+        self.assertEqual(pins["kudasan"]["rides"], 1)
+        self.assertEqual(pins["kudasan"]["next"], SLOT)
+        self.assertEqual(pins["airport"]["rides"], 0)      # another branch
+        self.assertEqual(m["campus"]["id"], "iitgn")
+        self.assertNotIn("@", json.dumps(m))
+        own = {p["id"]: p for p in s.ride_map(A, "from_campus")["stops"]}
+        self.assertEqual(own["kudasan"]["rides"], 0)       # own ride left out
+        # T25 as amended for #88: a ride with someone who blocked you is left
+        # out (your own blocks never change what you see)
+        s.block(A, C)
+        self.assertEqual({p["id"]: p for p in s.ride_map(C)["stops"]}
+                         ["kudasan"]["rides"], 0)
+        app = live(self, s)
+        self.assertEqual(app.call("GET", "/ride-map")[0], 401)
+
+    def test_the_page_searches_through_our_server_only(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn('id="ride-map"', page)
+        self.assertIn('id="place-hits"', page)
+        self.assertIn("/geocode?q=", page)
+        self.assertIn("OpenStreetMap", page)              # the data's licence
+        script = page.split("<script>")[1]
+        self.assertNotIn("photon.komoot.io/api", script)
+        self.assertNotIn("nominatim", page.lower())
+        self.assertNotIn("maps.googleapis", page)
+
+
+def all_place_ids():
+    from app import places
+    return list(places.PLACES)
 
 
 if __name__ == "__main__":

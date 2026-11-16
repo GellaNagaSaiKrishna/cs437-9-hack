@@ -81,12 +81,15 @@ other students.
 
 ### Examples
 
-- Asha is new, at 70, and cancels 3 hours before → still **70**.
-- Bhav is at 70 and cancels 1 hour before → **60**. A month later, without
-  doing anything, he is back at **65**.
-- Chit is at 60, rides, and checks in at the pickup → **70**. One good ride
-  undoes one late cancel.
-- Dev is at 70, never confirms or checks in, and Asha reports him → **50**.
+Everyone starts at **100**, the top (T21, amended from 70 in Nov 2026).
+
+- Asha is new, at 100, and cancels 3 hours before → still **100**.
+- Bhav is at 100 and cancels 1 hour before → **90**. A month later, without
+  doing anything, he is back at **95**.
+- Chit is at 90, rides, and checks in at the pickup → **95**. Two good rides
+  undo one late cancel.
+- Dev is at 100, never confirms or checks in, and Asha reports him → **80**.
+- Farid is at 100 and rides → still **100**: nothing goes above the top.
 - Esha forgets to confirm, but nobody reports her → stays the same.
 
 ---

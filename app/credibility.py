@@ -5,10 +5,13 @@ more reliable student arrives (T8). This module only knows the numbers; the
 grouping rules live in `matching.py` and `store.py`.
 """
 
-# A new student starts in the middle, not at the top (T21). Starting at the
-# maximum made a newcomer look exactly as reliable as someone with a term of
-# rides behind them, and left the ride reward nowhere to go.
-START = 70
+# A new student starts at the top, 100 (T21, amended: it was 70). Everyone
+# is trusted until they cancel late or don't turn up; a ride earns points
+# back after a mistake, and old mistakes fade back towards 100. The cost,
+# accepted by the team: a newcomer and a rider with a long clean record
+# show the same 100, since nothing rises above it.
+START = 100
+PREVIOUS_START = 70        # the old scale; `Store.rescale_once` moves scores
 LOW, HIGH = 0, 100
 FADE_HALF_LIFE_DAYS = 30   # below START, half the gap comes back in this time
 DAY = 24 * 60 * 60

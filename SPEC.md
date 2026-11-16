@@ -73,6 +73,7 @@ without changing a statement.
 | `REVEAL_BEFORE` | 15 minutes before slot start |
 | `FREE_CANCEL_BEFORE` | 2 hours before slot start |
 | `BOOKING_LIMITS` | at most 5 rides booked in any 10 minutes, and 10 in any hour (T5) |
+| `EDIT_BEFORE` | 5 minutes: a waiting trip can be edited until then (T36) |
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
@@ -83,7 +84,7 @@ without changing a statement.
 
 ## Statements
 
-Thirty-five statements (T1–T35). Each is one thing a student can do, or one thing that
+Thirty-six statements (T1–T36). Each is one thing a student can do, or one thing that
 must never happen, so a test can check it. Eight are "never" statements (T1,
 T5, T9, T10, T12, T13, T15, T25).
 
@@ -697,14 +698,36 @@ anyone has booked (who, where, when, its state and cab), a page at a time
 themselves included, but never the last one. Nobody else can reach any of
 this: the admin routes answer 403 to a student and 401 without a session.
 Admin lists never carry a phone number or relay handle (T10), and signing
-out clears them from the page (T15).
+out clears them from the page (T15). Choosing a student shows their history:
+every ride they booked, newest first, with where and when, what happened
+(waiting, grouped, checked in, rode, cancelled), who else was in that cab,
+and the credibility changes that ride caused; then any changes tied to no
+ride (old mistakes fading, or entries from before rides were recorded).
 - *Test:* a new database has exactly the first admin. A student gets 403 on
   every admin route and their `/me` says `admin: false`. An admin sees both
   students and both rides with name, place and time, and neither list holds
   a phone number or handle. An admin adds a second admin (a non-IITGN
   address is refused); the second removes the first, who then gets 403; the
   last admin cannot be removed. A removed first admin is not added back
-  when the server restarts. Both lists page correctly.
+  when the server restarts. Both lists page correctly. A student's history
+  shows a ride they took with its partner and +5, and a ride they cancelled
+  late with its partner and −10; another student gets 403 on it.
+
+### T36 — A waiting trip can be edited until 5 minutes before it leaves
+While nobody is riding with a student yet (the trip is `waiting`), they can
+change it: where, the direction, the times, luggage, vehicle and people.
+Editing is allowed until `EDIT_BEFORE` (5 minutes) before the trip's
+earliest time. Every field is checked as when posting (T2, T3, T22, T28); a
+time the student already holds on another trip is refused (T5). Editing is
+not a new booking, so the booking limits don't count it. The edited trip is
+placed again, so it may be grouped at once. Once grouped, it can't be
+edited: cancel it (T11) and post again.
+- *Test:* a waiting trip's place, times and luggage change in place (still
+  one request). Editing it to match another rider groups it at once. A
+  grouped trip, a cancelled trip and another student's trip are refused
+  (the last with 403 over HTTP). 6 minutes before it's allowed; 4 minutes
+  before it's refused. Bad values change nothing. The sixth action in 10
+  minutes is allowed when it's an edit.
 
 ## Future scope (not in this version)
 

@@ -780,6 +780,7 @@ let session = null, config = {}, places = [], mine = {trips: [], requests: [], p
 // the trip open on its own screen, from #trip/<key> so a reload keeps it
 let openKey = (/^#trip\/([tpr]\d+)(?:\/\w+)?$/.exec(location.hash) || [])[1] || null, cards = {};
 let step = 1, tab = 'find';
+let editing = null;                   // T36: the waiting trip being edited, or null
 const LAST = 4;
 const draft = {destination: null, direction: 'from_campus', cases: 0, bags: 0,
                party: 1, vehicle: 'cab', place_note: ''};
@@ -908,11 +909,12 @@ function updateChrome(){
     if (openEmpty){ p.textContent = 'Choose my times'; }
     else { p.hidden = true; s.hidden = false; s.textContent = 'Post my own times instead'; }
   }
-  if (step === 4){ p.textContent = 'Post my trip'; }
+  if (step === 4){ p.textContent = editing ? 'Save changes' : 'Post my trip'; }
 }
 
 function showStep(n, focus = true){
   step = Math.min(LAST, Math.max(0, n));
+  if (step === 0) editing = null;      // left the edit: the next post is new (T36)
   $$('.step').forEach(el => el.hidden = +el.dataset.step !== step);
   $('#find-h1').hidden = $('#progress').hidden = step === 0;
   if (step === 0) loadFeed();
@@ -1520,12 +1522,16 @@ async function postTrip(){
   $('#primary').disabled = true;
   try{
     const quote = draft.quote;
-    const out = await call('POST', '/requests', {destination: draft.destination,
+    const body = {destination: draft.destination,
       direction: draft.direction, slots, suitcases: draft.cases, handbags: draft.bags,
       party: draft.party, vehicle: draft.vehicle, place_note: draft.place_note,
-      ...(quote ? {quote} : {})});
-    say(out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.', 'good');
-    resetDraft(); await refresh(); showTab('trips');
+      ...(quote ? {quote} : {})};
+    const was = editing;
+    const out = was ? await call('POST', `/requests/${was}/edit`, body)
+                    : await call('POST', '/requests', body);
+    say(was ? (out.state === 'grouped' ? 'Saved — you’re now in a group' : 'Trip updated')
+            : (out.state === 'grouped' ? 'Posted — you’re already in a group' : 'Posted. We’ll group you.'), 'good');
+    editing = null; resetDraft(); await refresh(); showTab('trips');
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   finally { $('#primary').disabled = false; }
 }
@@ -1748,7 +1754,26 @@ function requestCard(q){
       <li><div class="row"><span class="grow s">${q.over
         ? 'Nobody else was going at these times.'
         : 'We’ll group you with students going there at one of these times.'}</span></div></li>
+      ${q.over || !editable(q) ? '' : `<li><button class="row tint" data-edit="${q.request}" style="justify-content:center">Edit trip</button></li>`}
       ${q.over ? '' : cancelRow(q)}</ul>`);
+}
+/* T36: a waiting trip can be edited until 5 minutes before its first time */
+const EDIT_BEFORE = 5 * 60;
+const editable = (q) => q.slots.length && Math.min(...q.slots) - Date.now()/1000 > EDIT_BEFORE;
+function startEdit(rid){
+  const q = mine.requests.find(r => r.request === +rid);
+  if (!q) return;
+  resetDraft();
+  editing = q.request;
+  draft.destination = q.destination; draft.direction = q.direction;
+  draft.cases = q.suitcases; draft.bags = q.handbags; draft.party = q.party;
+  draft.place_note = q.place_note || '';
+  setVehicle(q.vehicle);
+  times = q.slots.map(s => localInput(new Date(s * 1000)));
+  $$('[data-dir]').forEach(b => b.setAttribute('aria-pressed', b.dataset.dir === draft.direction));
+  renderPlaces();
+  showTab('find'); showStep(4);
+  say('Change anything, then save. Go back for the place or luggage.', 'good');
 }
 /* after the cab leaves (T17): confirm you rode, report who didn't turn up */
 function pastCard(t){
@@ -1902,6 +1927,7 @@ function renderTrips(){
       await refresh();
     } catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
   }));
+  $$('#trips [data-edit]').forEach(b => b.addEventListener('click', () => startEdit(b.dataset.edit)));
   $$('#trips [data-cancel]').forEach(b => b.addEventListener('click', () => {
     // every cancel asks first, so a stray tap never cancels a trip (T23)
     if (!confirm(b.dataset.late
@@ -2251,8 +2277,9 @@ async function addAdmin(e){
   }catch (err){ if (err.message !== 'signed out') say(err.message, 'bad'); }
 }
 const adminRow = {
-  users: u => `<li><div class="row"><span class="grow"><span class="t">${esc(u.name || u.email)}${u.admin ? ' · admin' : ''}</span>
-      <span class="s">${esc(u.email)} · credibility ${esc(u.score)} · booked ${esc(u.booked)} · rode ${esc(u.rode)}</span></span></div></li>`,
+  users: u => `<li><button type="button" class="row" data-admin-user="${esc(u.email)}"><span class="grow"><span class="t">${esc(u.name || u.email)}${u.admin ? ' · admin' : ''}</span>
+      <span class="s">${esc(u.email)} · credibility ${esc(u.score)} · booked ${esc(u.booked)} · rode ${esc(u.rode)}</span></span>
+      <svg class="icon chev" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></li>`,
   rides: r => `<li><div class="row"><span class="grow"><span class="t">${esc(r.place)} · ${esc(dirName(r.direction))}${r.departure ? ' · ' + esc(fmt(r.departure)) : ''}</span>
       <span class="s">${esc(r.name || r.email)} (${esc(r.email)}) · ${esc(r.state)}${r.cab ? ' · group #' + esc(r.cab) : ''} · ${esc(r.vehicle)} · ${esc(plural(r.party, 'person', 'people'))}${r.checked_in ? ' · checked in' : ''}${r.rode ? ' · rode' : ''}</span></span></div></li>`,
 };
@@ -2265,8 +2292,54 @@ async function loadAdminList(kind, more){
     $('#admin-out-h').hidden = false;
     $('#admin-out-h').textContent = kind === 'users' ? `All users · ${out.total}` : `All rides · ${out.total}`;
     $('#admin-out').insertAdjacentHTML('beforeend', items.map(adminRow[kind]).join(''));
+    $$('#admin-out [data-admin-user]').forEach(b => {
+      if (b.dataset.wired) return;
+      b.dataset.wired = '1';
+      b.addEventListener('click', () => loadAdminUser(b.dataset.adminUser));
+    });
     admin.next = out.next;
     $('#admin-more-box').hidden = out.next == null;
+  }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
+}
+/* T35: one student's history - rides, what happened, partners, and the
+   credibility each ride changed */
+const REASON = {rode: 'rode', no_show: 'no-show', late_cancel: 'late cancel',
+                cancel_early: 'cancelled early (free)', cancel_waiting: 'cancelled while waiting (free)',
+                fading: 'old mistakes fading'};
+function scoreLines(list){
+  return list.map(c => `${esc(signed(c.change))} ${esc(REASON[c.reason] || c.reason)}`).join(' · ');
+}
+async function loadAdminUser(email){
+  try{
+    const h = await call('GET', '/admin/users/' + encodeURIComponent(email));
+    admin.kind = null; admin.next = null;
+    $('#admin-more-box').hidden = true;
+    $('#admin-out-h').hidden = false;
+    $('#admin-out-h').textContent = 'History · ' + (h.user.name || h.user.email);
+    const t = h.totals;
+    const head = `<li><button type="button" class="row tint" id="admin-back" style="justify-content:center">‹ All users</button></li>
+      <li><div class="row"><span class="grow"><span class="t">${esc(h.user.name || h.user.email)}${h.user.admin ? ' · admin' : ''}</span>
+      <span class="s">${esc(h.user.email)} · credibility ${esc(h.user.score)}</span>
+      <span class="s">booked ${esc(t.booked)} · rode ${esc(t.rode)} · cancelled ${esc(t.cancelled)} · no-shows ${esc(t.no_shows)}</span></span></div></li>`;
+    const rides = h.rides.map(r => {
+      const what = r.state === 'cancelled' ? 'cancelled' : r.rode ? 'rode' : r.checked_in ? 'checked in'
+        : r.state === 'grouped' ? 'grouped' : 'waiting';
+      const partners = r.partners.length
+        ? r.partners.map(p => `${esc(p.name || p.email)} (${esc(p.email)}${p.state === 'cancelled' ? ', cancelled' : p.rode ? ', rode' : ''})`).join(', ')
+        : 'nobody';
+      return `<li><div class="row"><span class="grow">
+        <span class="t">${esc(r.place)} · ${esc(dirName(r.direction))}${r.departure ? ' · ' + esc(fmt(r.departure)) : ''}</span>
+        <span class="s">${esc(what)} · ${esc(r.vehicle)} · ${esc(plural(r.party, 'person', 'people'))}${r.cab ? ' · group #' + esc(r.cab) : ''}</span>
+        <span class="s">With: ${partners}</span>
+        <span class="s">Credibility: ${r.score_changes.length ? scoreLines(r.score_changes) : 'no change'}</span>
+      </span></div></li>`;
+    }).join('') || `<li><div class="row"><span class="grow s">No rides booked yet.</span></div></li>`;
+    const other = h.other_changes.length
+      ? `<li><div class="row"><span class="grow"><span class="t">Other credibility changes</span>
+         <span class="s">${scoreLines(h.other_changes)}</span></span></div></li>` : '';
+    $('#admin-out').innerHTML = head + rides + other;
+    $('#admin-back').addEventListener('click', () => loadAdminList('users', false));
+    $('#admin-out-h').scrollIntoView({block: 'start'});
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }
 }
 function forgetAdmin(){
@@ -2348,7 +2421,7 @@ function forgetStudent(){
   for (const k of Object.keys(drafts)) delete drafts[k];
   for (const k of Object.keys(tripTab)) delete tripTab[k];
   mine = {trips: [], requests: [], past: []}; me = null; cards = {}; openKey = null;
-  blocked = [];
+  blocked = []; editing = null;
   forgetAdmin();                 // T35: the next student never sees admin data
   if ($('#notes').open) $('#notes').close();
   $('#notes-list').innerHTML = '';
@@ -2422,8 +2495,11 @@ async function refresh(){
   if (!session) return;
   try{
     const [m, out] = await Promise.all([call('GET', '/me'), loadMine()]);
+    const first = !mine.loaded;          // the first load after a (re)load
     showSignedIn(m); mine = {...out, loaded: true};
-    if (openKey && tab !== 'trips') showTab('trips');   // reloaded on a trip
+    // reloaded on a trip: open it, once. Every later refresh leaves the
+    // student where they are (it used to pull them back from Settings)
+    if (first && openKey && tab !== 'trips') showTab('trips');
     renderTrips();
     if (tab === 'find' && step === 0) loadFeed();       // your own trips drop out of it
     loadNotes();

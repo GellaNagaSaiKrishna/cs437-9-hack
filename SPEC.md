@@ -149,10 +149,14 @@ system still decides who sits in which cab.
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
 slots and is grouped in one of them, their other slots are released and can no
-longer be matched.
+longer be matched. Two of one student's trips are at least `BUSY_GAP` (1 hour)
+apart: a trip within an hour of one they already hold is refused when posting
+or joining and is left out of their feed, since two cabs a minute apart are
+still two seats at once.
 - *Test:* a request with slots 17:30 and 19:30 is grouped at 17:30; a later
   compatible request at 19:30 is not grouped with it, and no request id
-  appears in two groups.
+  appears in two groups. A second trip 1 to 59 minutes from a held one is
+  refused (posting and joining) and not in the feed; one an hour away is fine.
 
 ### T6 — A group always fits in one cab
 A group never has more riders than `MAX_SEATS`, more suitcases than

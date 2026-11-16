@@ -715,6 +715,43 @@ class T5_NeverInTwoGroups(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
 
+class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
+    """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
+    held two seats at once and settling both rides paid them twice."""
+
+    def test_a_trip_within_an_hour_of_one_you_hold_is_refused(self):
+        s = fresh(A, B, C)
+        a1 = post(s, A)
+        post(s, B)
+        self.assertIsNotNone(s._row(a1)["cab_id"])
+        before = count(s, "requests")
+        for gap in (1 * MIN, 30 * MIN, 59 * MIN, -59 * MIN):
+            with self.assertRaises(Error):
+                post(s, A, slots=(SLOT + gap,), destination="airport")
+        self.assertEqual(count(s, "requests"), before)
+        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        with self.assertRaises(Error):            # joining is refused too
+            s.join_time(A, "airport", "from_campus", SLOT + MIN)
+        self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
+        self.assertEqual(count(s, "requests"), before + 1)
+
+    def test_a_trip_an_hour_or_more_away_is_fine(self):
+        s = fresh(A, B)
+        post(s, A)
+        later = post(s, A, slots=(SLOT + HOUR,), destination="airport")
+        self.assertEqual(s._row(later)["state"], "waiting")
+
+    def test_one_student_never_earns_twice_for_overlapping_rides(self):
+        s = fresh(A, B, C)
+        a1, b = post(s, A), post(s, B)
+        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        with self.assertRaises(Error):
+            post(s, A, slots=(SLOT + MIN,), destination="airport")
+        held = s.db.query("SELECT id FROM requests WHERE email=? AND "
+                          "state='grouped'", (A,))
+        self.assertEqual([r["id"] for r in held], [a1])
+
+
 class T6_GroupFitsOneCab(unittest.TestCase):
     def test_suitcases(self):
         s = fresh(A, B, C)

@@ -22,10 +22,11 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
-# T5: one student's trips are at least this far apart, so two cabs a minute
-# apart are never one person in two seats (issue #92). 40 minutes (it was an
-# hour) lets a student hold up to 3 trips in any 2 hours.
-BUSY_GAP = 40 * 60                # seconds: 3 trips fit in 2 hours (T5)
+# T5: how many rides one student may book (post or join), cancelled ones
+# included, in any window: (window in seconds, most bookings). This replaced
+# the 40-minute gap between one student's trips; only two trips at the same
+# time are still refused.
+BOOKING_LIMITS = ((10 * 60, 5), (60 * 60, 10))
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -144,8 +145,9 @@ def new_handle():
 
 
 def near_busy(busy, departure):
-    """Is `departure` within `BUSY_GAP` of a time in `busy` (T5, #92)?"""
-    return any(abs(departure - b) < BUSY_GAP for b in busy)
+    """Does the student already hold a trip at `departure` (T5)? Only the
+    same time clashes; trips a minute apart are allowed (T5 amended)."""
+    return departure in busy
 
 
 def real_type(db):
@@ -547,16 +549,28 @@ class Store:
         """T5: one student is never in two groups at once. Two of their trips
         offering the same time could be grouped together - one person in two
         seats, earning the T17 reward twice for one ride - or into two cabs
-        leaving at the same moment. Times a minute apart are the same
-        clash (issue #92), so no time may be within `BUSY_GAP` of one the
-        student already holds."""
+        leaving at the same moment, so a time they already hold is refused.
+        (T5 amended: trips at different times, even a minute apart, are
+        allowed; `BOOKING_LIMITS` caps how many a student books instead.)"""
         busy = self._busy_times(email)
         if busy & set(slots):
             raise Error("you already have a trip at that time; cancel it "
                         "or pick another time")
-        if any(near_busy(busy, d) for d in slots):
-            raise Error("you already have a trip within 40 minutes of "
-                        "that time; cancel it or pick another time")
+        self._refuse_too_many_bookings(email)
+
+    def _refuse_too_many_bookings(self, email):
+        """T5: at most 5 rides booked in any 10 minutes and 10 in any hour.
+        Every post or join counts, cancelled ones too, so posting and
+        cancelling over and over cannot get round it."""
+        now = self.clock()
+        for window, most in BOOKING_LIMITS:
+            booked = self.db.one(
+                "SELECT COUNT(*) AS n FROM requests WHERE email=? AND created>?",
+                (email, now - window))["n"]
+            if booked >= most:
+                span = f"{window // 60} minutes" if window < 3600 else "an hour"
+                raise Error(f"you can book at most {most} rides in {span}; "
+                            "try again a little later")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases, party=1, vehicle="cab"):
@@ -1174,9 +1188,6 @@ class Store:
         if departure in busy:
             return ("You already have a trip at that time. Open it in My trips, "
                     "or cancel it to join this one.")
-        if near_busy(busy, departure):
-            return ("You already have a trip within 40 minutes of that time. "
-                    "Open it in My trips, or cancel it to join this one.")
         if departure <= self.clock():
             return "That ride has already left. Pick another time."
         others = [m for c in self.db.query(

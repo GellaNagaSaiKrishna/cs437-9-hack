@@ -5699,3 +5699,34 @@ class Page_EveryTopLevelNameIsDeclaredOnce(unittest.TestCase):
         for n in names:
             (twice if n in seen else seen).add(n)
         self.assertEqual(twice, set())
+
+
+class T35_AStudentsHistoryShowsBlocksAndReports(unittest.TestCase):
+    """T35: the history also shows whom the student blocked and who blocked
+    them, and in each ride whom they reported as a no-show and who
+    reported them, by name and email, never by relay handle (T10)."""
+
+    def test_blocks_and_reports(self):
+        from app.store import FIRST_ADMIN
+        s = fresh(A, B, C, D)
+        s.sign_in("token", lambda t: claims(FIRST_ADMIN))
+        s.block(A, D)
+        s.block(C, A)
+        ra, rb = post(s, A), post(s, B)
+        cab = s._row(ra)["cab_id"]
+        self.assertIsNotNone(cab)
+        s.box["t"] = SLOT + MIN                       # after it left
+        s.report_no_show(B, rb, s._handle(A, cab))
+        s.report_no_show(A, ra, s._handle(B, cab))
+        h = s.admin_user_history(FIRST_ADMIN, A)
+        self.assertEqual([b["email"] for b in h["blocked"]], [D])
+        self.assertEqual([b["email"] for b in h["blocked_by"]], [C])
+        ride = h["rides"][0]
+        self.assertEqual(ride["reported"], [B])
+        self.assertEqual(ride["reported_by"], [B])
+        self.assertEqual((h["activity"]["reports_made"],
+                          h["activity"]["reports_received"]), (1, 1))
+        self.assertNotIn("relay-", repr(h))
+        b = s.admin_user_history(FIRST_ADMIN, B)
+        self.assertEqual(b["rides"][0]["reported_by"], [A])
+        self.assertEqual(b["blocked"], [])

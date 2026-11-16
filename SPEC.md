@@ -703,6 +703,10 @@ every ride they booked, newest first, with where and when, what happened
 (waiting, grouped, checked in, rode, cancelled), who else was in that cab,
 and the credibility changes that ride caused; then any changes tied to no
 ride (old mistakes fading, or entries from before rides were recorded).
+It also shows whom the student blocked and who blocked them, how often
+they checked in and cancelled late, and in each ride whom they reported
+as a no-show and who reported them, by name and email (reports are kept
+by relay handle, which is never shown).
 - *Test:* a new database has exactly the first admin. A student gets 403 on
   every admin route and their `/me` says `admin: false`. An admin sees both
   students and both rides with name, place and time, and neither list holds
@@ -711,7 +715,10 @@ ride (old mistakes fading, or entries from before rides were recorded).
   last admin cannot be removed. A removed first admin is not added back
   when the server restarts. Both lists page correctly. A student's history
   shows a ride they took with its partner and +5, and a ride they cancelled
-  late with its partner and −10; another student gets 403 on it.
+  late with its partner and −10; another student gets 403 on it. With A
+  blocking D and C blocking A, and A and B reporting each other, A's
+  history lists D as blocked, C as blocking them, and B both ways, with
+  no handle in it.
 
 ### T36 — A waiting trip can be edited until 5 minutes before it leaves
 While nobody is riding with a student yet (the trip is `waiting`), they can

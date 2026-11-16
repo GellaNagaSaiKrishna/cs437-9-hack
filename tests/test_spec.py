@@ -4498,6 +4498,31 @@ class T30_RealPricesFromRiders(unittest.TestCase):
         s.box["t"] += 31 * 24 * HOUR
         self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
 
+    def test_one_account_or_cancelled_trips_never_move_other_estimates(self):
+        # issue #94: three high quotes from one student, cancelled at once,
+        # used to scale every estimate shown to everyone by up to 2.5x
+        s = fresh(A, B, C, D)
+        rate_air, rate_kud = self.rate(s, "airport"), self.rate(s)
+        ids = [s.post_request(A, "airport", "from_campus",
+                              [SLOT + i * 2 * HOUR], 0, 0,
+                              quote=int(rate_air * 3.9)) for i in range(3)]
+        self.assertEqual(s.fare("airport", 1)["price_source"], "rate")
+        for rid in ids:
+            s.cancel(A, rid)
+        for place, rate in (("airport", rate_air), ("kudasan", rate_kud)):
+            fare = s.fare(place, 1)
+            self.assertEqual((fare["total"], fare["price_source"]),
+                             (rate, "rate"), place)
+        # two other students' quotes and A's still make only three voices
+        for i, e in enumerate((B, C)):
+            s.post_request(e, "airport", "from_campus",
+                           [LATER + 9 * HOUR + i * 2 * HOUR], 0, 0,
+                           quote=int(rate_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "rate")
+        s.post_request(A, "airport", "from_campus", [LATER + 20 * HOUR], 0, 0,
+                       quote=int(rate_air * 1.2))
+        self.assertEqual(s.fare("kudasan", 1)["price_source"], "riders")
+
     def test_one_odd_quote_barely_moves_the_median(self):
         s = fresh(A, B, C, D)
         base = self.rate(s, "airport")

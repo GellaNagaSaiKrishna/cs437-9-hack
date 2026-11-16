@@ -22,10 +22,10 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
-# T5: one student's trips are at least this far apart. A cab ride from campus
-# takes up to about an hour, so two trips closer than this are one person in
-# two cabs at once (issue #92), not two rides.
-BUSY_GAP = 60 * 60                # seconds
+# T5: one student's trips are at least this far apart, so two cabs a minute
+# apart are never one person in two seats (issue #92). 40 minutes (it was an
+# hour) lets a student hold up to 3 trips in any 2 hours.
+BUSY_GAP = 40 * 60                # seconds: 3 trips fit in 2 hours (T5)
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -490,8 +490,8 @@ class Store:
             raise Error("you already have a trip at that time; cancel it "
                         "or pick another time")
         if any(near_busy(busy, d) for d in slots):
-            raise Error("you already have a trip within an hour of that "
-                        "time; cancel it or pick another time")
+            raise Error("you already have a trip within 40 minutes of "
+                        "that time; cancel it or pick another time")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases, party=1, vehicle="cab"):
@@ -1110,7 +1110,7 @@ class Store:
             return ("You already have a trip at that time. Open it in My trips, "
                     "or cancel it to join this one.")
         if near_busy(busy, departure):
-            return ("You already have a trip within an hour of that time. "
+            return ("You already have a trip within 40 minutes of that time. "
                     "Open it in My trips, or cancel it to join this one.")
         if departure - self.clock() <= REVEAL_BEFORE:
             return "That ride leaves in under 15 minutes, so its group is fixed."

@@ -72,6 +72,7 @@ without changing a statement.
 | --- | --- |
 | `REVEAL_BEFORE` | 15 minutes before slot start |
 | `FREE_CANCEL_BEFORE` | 2 hours before slot start |
+| `BUSY_GAP` | 40 minutes between one student's trips (at most 3 in any 2 hours) |
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
@@ -149,14 +150,17 @@ system still decides who sits in which cab.
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
 slots and is grouped in one of them, their other slots are released and can no
-longer be matched. Two of one student's trips are at least `BUSY_GAP` (1 hour)
-apart: a trip within an hour of one they already hold is refused when posting
-or joining and is left out of their feed, since two cabs a minute apart are
-still two seats at once.
+longer be matched. Two of one student's trips are at least `BUSY_GAP` (40
+minutes) apart, so they can hold up to 3 trips in any 2 hours (*amended: it was
+1 hour, so each trip blocked the 2 hours around it*): a trip within 40
+minutes of one they already hold is refused when posting or joining and is
+left out of their feed, since two cabs a minute apart are still two seats at
+once.
 - *Test:* a request with slots 17:30 and 19:30 is grouped at 17:30; a later
   compatible request at 19:30 is not grouped with it, and no request id
-  appears in two groups. A second trip 1 to 59 minutes from a held one is
-  refused (posting and joining) and not in the feed; one an hour away is fine.
+  appears in two groups. A second trip 1 to 39 minutes from a held one is
+  refused (posting and joining) and not in the feed; one 40 minutes away is
+  fine, and three trips 40 minutes apart all fit within 2 hours.
 
 ### T6 — A group always fits in one cab
 A group never has more riders than `MAX_SEATS`, more suitcases than

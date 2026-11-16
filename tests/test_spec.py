@@ -17,7 +17,7 @@ from unittest import mock                                    # noqa: E402
 
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
-from app.store import (FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
+from app.store import (BUSY_GAP, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
                        NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
@@ -719,13 +719,14 @@ class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
     """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
     held two seats at once and settling both rides paid them twice."""
 
-    def test_a_trip_within_an_hour_of_one_you_hold_is_refused(self):
+    def test_a_trip_within_40_minutes_of_one_you_hold_is_refused(self):
+        # T5 amended (Nov 2026): BUSY_GAP went from 1 hour to 40 minutes
         s = fresh(A, B, C)
         a1 = post(s, A)
         post(s, B)
         self.assertIsNotNone(s._row(a1)["cab_id"])
         before = count(s, "requests")
-        for gap in (1 * MIN, 30 * MIN, 59 * MIN, -59 * MIN):
+        for gap in (1 * MIN, 30 * MIN, 39 * MIN, -39 * MIN):
             with self.assertRaises(Error):
                 post(s, A, slots=(SLOT + gap,), destination="airport")
         self.assertEqual(count(s, "requests"), before)
@@ -735,11 +736,20 @@ class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
         self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
         self.assertEqual(count(s, "requests"), before + 1)
 
-    def test_a_trip_an_hour_or_more_away_is_fine(self):
+    def test_a_trip_40_minutes_or_more_away_is_fine(self):
         s = fresh(A, B)
         post(s, A)
-        later = post(s, A, slots=(SLOT + HOUR,), destination="airport")
+        later = post(s, A, slots=(SLOT + 40 * MIN,), destination="airport")
         self.assertEqual(s._row(later)["state"], "waiting")
+
+    def test_three_trips_fit_in_two_hours(self):
+        s = fresh(A, B)
+        for gap in (0, 40 * MIN, 80 * MIN):
+            post(s, A, slots=(SLOT + gap,))
+        self.assertEqual(count(s, "requests"), 3)
+        with self.assertRaises(Error):            # a fourth inside them
+            post(s, A, slots=(SLOT + 100 * MIN,))
+        self.assertEqual(BUSY_GAP, 40 * MIN)
 
     def test_one_student_never_earns_twice_for_overlapping_rides(self):
         s = fresh(A, B, C)

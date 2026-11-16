@@ -3162,6 +3162,19 @@ class T20_TheFreezeNeverTakesASeatAway(unittest.TestCase):
             self.assertEqual(s._row(rid)["state"], "grouped", e)
             self.assertNotEqual(s._row(rid)["notice"], "partner_left", e)
 
+    def test_six_riders_split_by_score_with_no_spread(self):
+        # issue #28: 0, 100, 0, 100, 0, 100 used to come back as a 0 riding
+        # with three 100s; two cabs of three seat everyone with spread 0
+        rs = [matching.Req(i, "kudasan", "from_campus", (SLOT,), score=sc,
+                           created=i)
+              for i, sc in enumerate((0, 100, 0, 100, 0, 100))]
+        groups, alone = matching.regroup(rs)
+        self.assertEqual(alone, [])
+        self.assertEqual(sorted(sorted(r.score for r in g) for g in groups),
+                         [[0, 0, 0], [100, 100, 100]])
+        self.assertEqual(sum(max(r.score for r in g) - min(r.score for r in g)
+                             for g in groups), 0)
+
     @staticmethod
     def most_seated(reqs):
         """Exhaustive: the most people any arrangement seats."""

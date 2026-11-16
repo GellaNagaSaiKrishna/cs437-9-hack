@@ -72,7 +72,7 @@ without changing a statement.
 | --- | --- |
 | `REVEAL_BEFORE` | 15 minutes before slot start |
 | `FREE_CANCEL_BEFORE` | 2 hours before slot start |
-| `BUSY_GAP` | 40 minutes between one student's trips (at most 3 in any 2 hours) |
+| `BOOKING_LIMITS` | at most 5 rides booked in any 10 minutes, and 10 in any hour (T5) |
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
@@ -152,17 +152,20 @@ system still decides who sits in which cab.
 ### T5 — Never: a student is in two groups at once
 A request belongs to at most one group at a time. If a student offered several
 slots and is grouped in one of them, their other slots are released and can no
-longer be matched. Two of one student's trips are at least `BUSY_GAP` (40
-minutes) apart, so they can hold up to 3 trips in any 2 hours (*amended: it was
-1 hour, so each trip blocked the 2 hours around it*): a trip within 40
-minutes of one they already hold is refused when posting or joining and is
-left out of their feed, since two cabs a minute apart are still two seats at
-once.
+longer be matched. A trip at a time the student already holds is refused
+when posting or joining and is left out of their feed. A student may book
+(post or join) at most 5 rides in any 10 minutes and 10 in any hour
+(`BOOKING_LIMITS`); cancelled bookings count. (*Amended: one student's trips
+used to have to be `BUSY_GAP` apart, first 1 hour and then 40 minutes
+(#92, #108). That gap is gone, so trips a minute apart are allowed again,
+and the booking limits replace it.*)
 - *Test:* a request with slots 17:30 and 19:30 is grouped at 17:30; a later
   compatible request at 19:30 is not grouped with it, and no request id
-  appears in two groups. A second trip 1 to 39 minutes from a held one is
-  refused (posting and joining) and not in the feed; one 40 minutes away is
-  fine, and three trips 40 minutes apart all fit within 2 hours.
+  appears in two groups. A second trip at the same time is refused (posting
+  and joining) and not in the feed; one a minute away is fine. A sixth
+  booking within 10 minutes and an eleventh within an hour are refused, and
+  allowed again once the window has passed; cancelled bookings and joins
+  count; another student is not limited by them.
 
 ### T6 — A group always fits in one cab
 A group never has more riders than `MAX_SEATS`, more suitcases than

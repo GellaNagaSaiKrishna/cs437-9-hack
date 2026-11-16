@@ -17,7 +17,7 @@ from unittest import mock                                    # noqa: E402
 
 from app import auth, credibility, matching                 # noqa: E402
 from app.auth import AuthError, identity_allowed, verify_token   # noqa: E402
-from app.store import (BUSY_GAP, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
+from app.store import (BOOKING_LIMITS, FREE_CANCEL_BEFORE, REVEAL_BEFORE, Error,  # noqa: E402
                        NotYours, Store, new_handle)
 
 A, B, C, D, E, F = (f"{n}@iitgn.ac.in"
@@ -720,51 +720,88 @@ class T5_NeverInTwoGroups(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
 
-class T5_NeverTwoCabsMinutesApart(unittest.TestCase):
-    """Issue #92: trips at 17:30 and 17:31 were both grouped, so one student
-    held two seats at once and settling both rides paid them twice."""
+class T5_OnlyTheSameTimeClashes(unittest.TestCase):
+    """T5 amended (Nov 2026): the 40-minute gap between one student's trips
+    (#92, #108) is gone. Only a second trip at a time the student already
+    holds is refused; how many they book is capped instead (below)."""
 
-    def test_a_trip_within_40_minutes_of_one_you_hold_is_refused(self):
-        # T5 amended (Nov 2026): BUSY_GAP went from 1 hour to 40 minutes
+    def test_a_second_trip_at_the_same_time_is_refused(self):
         s = fresh(A, B, C)
         a1 = post(s, A)
         post(s, B)
         self.assertIsNotNone(s._row(a1)["cab_id"])
         before = count(s, "requests")
-        for gap in (1 * MIN, 30 * MIN, 39 * MIN, -39 * MIN):
-            with self.assertRaises(Error):
-                post(s, A, slots=(SLOT + gap,), destination="airport")
+        with self.assertRaises(Error):
+            post(s, A, slots=(SLOT,), destination="airport")
         self.assertEqual(count(s, "requests"), before)
-        post(s, C, slots=(SLOT + MIN,), destination="airport")
+        post(s, C, slots=(SLOT,), destination="airport")
         with self.assertRaises(Error):            # joining is refused too
-            s.join_time(A, "airport", "from_campus", SLOT + MIN)
-        self.assertNotIn(SLOT + MIN, [r["departure"] for r in s.browse(A)])
+            s.join_time(A, "airport", "from_campus", SLOT)
+        self.assertNotIn(SLOT, [r["departure"] for r in s.browse(A)])
         self.assertEqual(count(s, "requests"), before + 1)
 
-    def test_a_trip_40_minutes_or_more_away_is_fine(self):
+    def test_a_trip_a_minute_apart_is_allowed(self):
         s = fresh(A, B)
         post(s, A)
-        later = post(s, A, slots=(SLOT + 40 * MIN,), destination="airport")
-        self.assertEqual(s._row(later)["state"], "waiting")
+        for gap in (MIN, -MIN, 39 * MIN):
+            later = post(s, A, slots=(SLOT + gap,), destination="airport")
+            self.assertEqual(s._row(later)["state"], "waiting")
 
-    def test_three_trips_fit_in_two_hours(self):
-        s = fresh(A, B)
-        for gap in (0, 40 * MIN, 80 * MIN):
-            post(s, A, slots=(SLOT + gap,))
-        self.assertEqual(count(s, "requests"), 3)
-        with self.assertRaises(Error):            # a fourth inside them
-            post(s, A, slots=(SLOT + 100 * MIN,))
-        self.assertEqual(BUSY_GAP, 40 * MIN)
 
-    def test_one_student_never_earns_twice_for_overlapping_rides(self):
-        s = fresh(A, B, C)
-        a1, b = post(s, A), post(s, B)
-        post(s, C, slots=(SLOT + MIN,), destination="airport")
+class T5_BookingLimits(unittest.TestCase):
+    """T5 amended (Nov 2026): a student books (posts or joins) at most 5 rides
+    in any 10 minutes and 10 in any hour; cancelled bookings count too."""
+
+    def book(self, s, n, start=0):
+        return [post(s, A, slots=(SLOT + (start + i) * HOUR,))
+                for i in range(n)]
+
+    def test_the_limits_are_five_in_ten_minutes_and_ten_in_an_hour(self):
+        self.assertEqual(BOOKING_LIMITS, ((10 * MIN, 5), (HOUR, 10)))
+
+    def test_a_sixth_booking_in_ten_minutes_is_refused(self):
+        s = fresh(A)
+        self.book(s, 5)
+        with self.assertRaises(Error) as e:
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertIn("5 rides in 10 minutes", str(e.exception))
+        self.assertEqual(count(s, "requests"), 5)
+        s.box["t"] += 10 * MIN + 1                # the window has moved on
+        post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertEqual(count(s, "requests"), 6)
+
+    def test_an_eleventh_booking_in_an_hour_is_refused(self):
+        s = fresh(A)
+        self.book(s, 5)
+        s.box["t"] += 11 * MIN
+        self.book(s, 5, start=5)
+        s.box["t"] += 11 * MIN                    # 10 minutes are clear again
+        with self.assertRaises(Error) as e:
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertIn("10 rides in an hour", str(e.exception))
+        s.box["t"] = NOW + HOUR + 1               # the first five are past an hour
+        post(s, A, slots=(SLOT + 20 * HOUR,))
+        self.assertEqual(count(s, "requests"), 11)
+
+    def test_cancelled_bookings_still_count(self):
+        s = fresh(A)
+        for rid in self.book(s, 5):
+            s.cancel(A, rid)
         with self.assertRaises(Error):
-            post(s, A, slots=(SLOT + MIN,), destination="airport")
-        held = s.db.query("SELECT id FROM requests WHERE email=? AND "
-                          "state='grouped'", (A,))
-        self.assertEqual([r["id"] for r in held], [a1])
+            post(s, A, slots=(SLOT + 20 * HOUR,))
+
+    def test_joining_counts_as_a_booking(self):
+        s = fresh(A, B)
+        post(s, B, slots=(SLOT + 20 * HOUR,))
+        self.book(s, 5)
+        with self.assertRaises(Error):
+            s.join_time(A, "kudasan", "from_campus", SLOT + 20 * HOUR)
+        self.assertEqual(count(s, "requests"), 6)
+
+    def test_other_students_are_not_limited(self):
+        s = fresh(A, B)
+        self.book(s, 5)
+        post(s, B, slots=(SLOT + 20 * HOUR,))
 
 
 class T6_GroupFitsOneCab(unittest.TestCase):

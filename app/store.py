@@ -19,6 +19,10 @@ from app.db import Database, schema
 
 REVEAL_BEFORE = 15 * 60           # seconds; identities may show, group fixed
 FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
+# T5: one student's trips are at least this far apart. A cab ride from campus
+# takes up to about an hour, so two trips closer than this are one person in
+# two cabs at once (issue #92), not two rides.
+BUSY_GAP = 60 * 60                # seconds
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -134,6 +138,11 @@ def new_handle():
     at all and is stored instead of recomputed.
     """
     return f"relay-{secrets.token_hex(5)}@share.iitgn"
+
+
+def near_busy(busy, departure):
+    """Is `departure` within `BUSY_GAP` of a time in `busy` (T5, #92)?"""
+    return any(abs(departure - b) < BUSY_GAP for b in busy)
 
 
 def real_type(db):
@@ -441,12 +450,16 @@ class Store:
         """T5: one student is never in two groups at once. Two of their trips
         offering the same time could be grouped together - one person in two
         seats, earning the T17 reward twice for one ride - or into two cabs
-        leaving at the same moment. A cab has one departure time, so trips
-        with no time in common can never meet."""
-        clash = self._busy_times(email) & set(slots)
-        if clash:
+        leaving at the same moment. Times a minute apart are the same
+        clash (issue #92), so no time may be within `BUSY_GAP` of one the
+        student already holds."""
+        busy = self._busy_times(email)
+        if busy & set(slots):
             raise Error("you already have a trip at that time; cancel it "
                         "or pick another time")
+        if any(near_busy(busy, d) for d in slots):
+            raise Error("you already have a trip within an hour of that "
+                        "time; cancel it or pick another time")
 
     def _insert_and_place(self, email, destination, direction, slots,
                           handbags, suitcases, party=1, vehicle="cab"):
@@ -885,7 +898,7 @@ class Store:
                                                        vehicle, to, loaded):
                     final = places.farthest(
                         [m.destination for m in members] + [stop])
-                    if d not in busy and (d, final) not in found:
+                    if not near_busy(busy, d) and (d, final) not in found:
                         found[(d, final)] = (members, stop)   # cabs first
                 # one student waiting alone with several times is one ride
                 # offering those times, not several rides (T24); a cab has
@@ -1047,9 +1060,13 @@ class Store:
         T25): gone, too close to leaving, not on your route, or no room.
         A ride closed to you only by a block gets the same answer as one
         that is gone, so a refusal never hints where a blocked student is."""
-        if departure in self._busy_times(email):
+        busy = self._busy_times(email)
+        if departure in busy:
             return ("You already have a trip at that time. Open it in My trips, "
                     "or cancel it to join this one.")
+        if near_busy(busy, departure):
+            return ("You already have a trip within an hour of that time. "
+                    "Open it in My trips, or cancel it to join this one.")
         if departure - self.clock() <= REVEAL_BEFORE:
             return "That ride leaves in under 15 minutes, so its group is fixed."
         others = [m for c in self.db.query(

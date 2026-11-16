@@ -342,8 +342,10 @@ class Store:
             "request_slots s WHERE s.request_id=q.id)) AS departure "
             "FROM requests q LEFT JOIN cabs c ON c.id=q.cab_id "
             "LEFT JOIN users u ON u.email=q.email "
-            "WHERE (? IS NULL OR q.id<?) ORDER BY q.id DESC LIMIT ?",
-            (before, before, n + 1))
+            # no bare `? IS NULL`: PostgreSQL cannot tell that parameter's type
+            + ("WHERE q.id<? " if before is not None else "")
+            + "ORDER BY q.id DESC LIMIT ?",
+            ((before,) if before is not None else ()) + (n + 1,))
         page = rows[:n]
         return {"rides": [{"id": r["id"], "email": r["email"],
                            "name": r["name"],

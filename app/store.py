@@ -411,6 +411,7 @@ class Store:
                     "FROM requests q LEFT JOIN users u ON u.email=q.email "
                     "WHERE (q.cab_id=? OR q.last_cab_id=?) AND q.email<>? "
                     "ORDER BY q.id", (cab, cab, email))]
+            reported, reported_by = self._reports_in(cab, email, partners)
             rides.append({
                 "id": r["id"], "destination": r["destination"],
                 "place": places.PLACES.get(r["destination"], r["destination"]),
@@ -420,21 +421,57 @@ class Store:
                 "rode": bool(r["rode"]),
                 "checked_in": r["checked_in"] is not None,
                 "partners": partners,
+                "reported": reported, "reported_by": reported_by,
                 "score_changes": by_ride.get(r["id"], [])})
         count = lambda where: self.db.one(          # noqa: E731
             "SELECT COUNT(*) AS n FROM requests WHERE email=? AND " + where,
             (email,))["n"]
+        logged = lambda reason: self.db.one(        # noqa: E731
+            "SELECT COUNT(*) AS n FROM score_log WHERE email=? AND reason=?",
+            (email, reason))["n"]
+        blocks = lambda col, other: [               # noqa: E731
+            {"email": b["other"], "name": b["name"], "at": b["created"]}
+            for b in self.db.query(
+                f"SELECT b.{other} AS other, b.created, u.name FROM blocks b "
+                f"LEFT JOIN users u ON u.email=b.{other} WHERE b.{col}=? "
+                "ORDER BY b.created DESC", (email,))]
         return {
             "user": {"email": email, "name": u["name"],
                      "score": round(u["score"], 1), "gender": u["gender"],
                      "admin": self.is_admin(email)},
             "totals": {"booked": count("1=1"), "rode": count("rode=1"),
                        "cancelled": count("state='cancelled'"),
-                       "no_shows": self.db.one(
-                           "SELECT COUNT(*) AS n FROM score_log WHERE email=? "
-                           "AND reason='no_show'", (email,))["n"]},
+                       "no_shows": logged("no_show")},
+            "activity": {"checked_in": count("checked_in IS NOT NULL"),
+                         "late_cancels": logged("late_cancel"),
+                         "reports_made": sum(len(x["reported"]) for x in rides),
+                         "reports_received": sum(len(x["reported_by"])
+                                                 for x in rides)},
+            "blocked": blocks("blocker", "blocked"),      # they never ride with
+            "blocked_by": blocks("blocked", "blocker"),   # who never rides with them
             "rides": rides,
             "other_changes": by_ride.get(None, [])}
+
+    def _reports_in(self, cab, email, partners):
+        """T35: in one cab, whom this student reported as a no-show and who
+        reported them, as emails. Reports are kept by relay handle, which
+        is per cab (T10, #89), so each member's handle in that cab is worked
+        out to name them; the handles themselves are never returned."""
+        if cab is None:
+            return [], []
+        who = {self._handle(m, cab): m
+               for m in [email] + [p["email"] for p in partners]}
+        mine = self._handle(email, cab)
+        reported, reported_by = [], []
+        for rep in self.db.query(
+                "SELECT reporter, reporter_email, accused FROM reports "
+                "WHERE cab_id=?", (cab,)):
+            reporter = rep["reporter_email"] or who.get(rep["reporter"])
+            if reporter == email and rep["accused"] in who:
+                reported.append(who[rep["accused"]])
+            elif rep["accused"] == mine and reporter:
+                reported_by.append(reporter)
+        return reported, reported_by
 
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):

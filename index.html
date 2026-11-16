@@ -2316,28 +2316,42 @@ async function loadAdminUser(email){
     $('#admin-more-box').hidden = true;
     $('#admin-out-h').hidden = false;
     $('#admin-out-h').textContent = 'History · ' + (h.user.name || h.user.email);
-    const t = h.totals;
+    const t = {...h.totals, ...h.activity};
+    const section = (title) => `<li><div class="row"><span class="grow"><span class="t" style="font-weight:600">${esc(title)}</span></span></div></li>`;
+    const person = (p) => `${esc(p.name || p.email)} (${esc(p.email)})`;
     const head = `<li><button type="button" class="row tint" id="admin-back" style="justify-content:center">‹ All users</button></li>
       <li><div class="row"><span class="grow"><span class="t">${esc(h.user.name || h.user.email)}${h.user.admin ? ' · admin' : ''}</span>
-      <span class="s">${esc(h.user.email)} · credibility ${esc(h.user.score)}</span>
-      <span class="s">booked ${esc(t.booked)} · rode ${esc(t.rode)} · cancelled ${esc(t.cancelled)} · no-shows ${esc(t.no_shows)}</span></span></div></li>`;
-    const rides = h.rides.map(r => {
+      <span class="s">${esc(h.user.email)} · credibility ${esc(h.user.score)}${h.user.gender ? ' · ' + esc(h.user.gender.replace('_', '-')) : ''}</span>
+      <span class="s">booked ${esc(t.booked)} · rode ${esc(t.rode)} · checked in ${esc(t.checked_in)} · cancelled ${esc(t.cancelled)} (late ${esc(t.late_cancels)})</span>
+      <span class="s">no-shows ${esc(t.no_shows)} · reported others ${esc(t.reports_made)} · reported by others ${esc(t.reports_received)}</span></span></div></li>`;
+    const blockRows = (list, none) => list.length
+      ? list.map(b => `<li><div class="row"><span class="grow"><span class="t">${person(b)}</span>
+          <span class="s">since ${esc(fmt(b.at))}</span></span></div></li>`).join('')
+      : `<li><div class="row"><span class="grow s">${esc(none)}</span></div></li>`;
+    const blocks = section('People they blocked') + blockRows(h.blocked, 'Nobody.')
+      + section('People who blocked them') + blockRows(h.blocked_by, 'Nobody.');
+    const rides = section(`Rides · ${h.rides.length}`) + (h.rides.map(r => {
       const what = r.state === 'cancelled' ? 'cancelled' : r.rode ? 'rode' : r.checked_in ? 'checked in'
         : r.state === 'grouped' ? 'grouped' : 'waiting';
+      const names = {};
+      r.partners.forEach(p => { names[p.email] = p; });
       const partners = r.partners.length
-        ? r.partners.map(p => `${esc(p.name || p.email)} (${esc(p.email)}${p.state === 'cancelled' ? ', cancelled' : p.rode ? ', rode' : ''})`).join(', ')
+        ? r.partners.map(p => `${person(p)}${p.state === 'cancelled' ? ' cancelled' : p.rode ? ' rode' : p.checked_in ? ' checked in' : ''}`).join(', ')
         : 'nobody';
+      const reports = (list) => list.map(e => person(names[e] || {email: e})).join(', ');
       return `<li><div class="row"><span class="grow">
         <span class="t">${esc(r.place)} · ${esc(dirName(r.direction))}${r.departure ? ' · ' + esc(fmt(r.departure)) : ''}</span>
-        <span class="s">${esc(what)} · ${esc(r.vehicle)} · ${esc(plural(r.party, 'person', 'people'))}${r.cab ? ' · group #' + esc(r.cab) : ''}</span>
+        <span class="s">${esc(what)} · ${esc(r.vehicle)} · ${esc(plural(r.party, 'person', 'people'))}${r.cab ? ' · group #' + esc(r.cab) : ''} · booked ${esc(fmt(r.booked))}</span>
         <span class="s">With: ${partners}</span>
+        ${r.reported.length ? `<span class="s">Reported as a no-show: ${reports(r.reported)}</span>` : ''}
+        ${r.reported_by.length ? `<span class="s">Reported by: ${reports(r.reported_by)}</span>` : ''}
         <span class="s">Credibility: ${r.score_changes.length ? scoreLines(r.score_changes) : 'no change'}</span>
       </span></div></li>`;
-    }).join('') || `<li><div class="row"><span class="grow s">No rides booked yet.</span></div></li>`;
+    }).join('') || `<li><div class="row"><span class="grow s">No rides booked yet.</span></div></li>`);
     const other = h.other_changes.length
-      ? `<li><div class="row"><span class="grow"><span class="t">Other credibility changes</span>
+      ? section('Other credibility changes') + `<li><div class="row"><span class="grow">
          <span class="s">${scoreLines(h.other_changes)}</span></span></div></li>` : '';
-    $('#admin-out').innerHTML = head + rides + other;
+    $('#admin-out').innerHTML = head + blocks + rides + other;
     $('#admin-back').addEventListener('click', () => loadAdminList('users', false));
     $('#admin-out-h').scrollIntoView({block: 'start'});
   }catch (e){ if (e.message !== 'signed out') say(e.message, 'bad'); }

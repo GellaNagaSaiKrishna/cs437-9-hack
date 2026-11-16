@@ -5510,3 +5510,192 @@ class T35_AdminsSeeEveryUserAndRide(unittest.TestCase):
             s.db.commit()
         self.assertTrue(s.is_admin(self.ADMIN))
         self.assertEqual(count(s, "admins"), 1)
+
+
+class T35_AnAdminSeesOneStudentsHistory(unittest.TestCase):
+    """T35: clicking a student shows every ride they booked, what happened,
+    who else was in that cab, and the credibility each ride changed."""
+
+    def setUp(self):
+        from app.store import FIRST_ADMIN
+        self.ADMIN = FIRST_ADMIN
+
+    def two_rides(self):
+        s = fresh(A, B, C)
+        s.sign_in("token", lambda t: claims(self.ADMIN))
+        set_score(s, A, 80)
+        r1 = post(s, A)                                  # rides with B
+        post(s, B)
+        r2 = post(s, A, slots=(LATER,), destination="airport")
+        post(s, C, slots=(LATER,), destination="airport")
+        at(s, LATER, 60)                                 # inside 2 hours
+        s.cancel(A, r2)                                  # late: -10
+        s.box["t"] = SLOT + 1
+        s.confirm_ride(A, r1)
+        s.box["t"] = SLOT + s.SETTLE_AFTER + 1
+        s.settle_due()                                   # rode: +5
+        return s, r1, r2
+
+    def test_rides_partners_and_credibility_per_ride(self):
+        s, r1, r2 = self.two_rides()
+        h = s.admin_user_history(self.ADMIN, A)
+        self.assertEqual(h["user"]["email"], A)
+        rides = {r["id"]: r for r in h["rides"]}
+        self.assertEqual(list(rides), [r2, r1])          # newest first
+        self.assertEqual([p["email"] for p in rides[r1]["partners"]], [B])
+        self.assertEqual([(c["reason"], c["change"])
+                          for c in rides[r1]["score_changes"]], [("rode", 5)])
+        self.assertTrue(rides[r1]["rode"])
+        self.assertEqual(rides[r2]["state"], "cancelled")
+        self.assertEqual([p["email"] for p in rides[r2]["partners"]], [C])
+        self.assertEqual([(c["reason"], c["change"])
+                          for c in rides[r2]["score_changes"]],
+                         [("late_cancel", -10)])
+        self.assertEqual(h["totals"], {"booked": 2, "rode": 1,
+                                       "cancelled": 1, "no_shows": 0})
+        self.assertNotIn("relay-", repr(h))              # T10
+        self.assertNotIn("phone", repr(h))
+
+    def test_only_an_admin_over_http(self):
+        import urllib.parse
+        s, _, _ = self.two_rides()
+        app = live(self, s)
+        adm, b = app.sign_in(self.ADMIN), app.sign_in(B)
+        path = "/admin/users/" + urllib.parse.quote(A)
+        code, text = app.call("GET", path, session=adm)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(len(json.loads(text)["rides"]), 2)
+        self.assertEqual(app.call("GET", path, session=b)[0], 403)
+        self.assertEqual(app.call("GET", path)[0], 401)
+        self.assertEqual(app.call("GET", "/admin/users/nobody%40iitgn.ac.in",
+                                  session=adm)[0], 400)
+
+
+class T36_EditAWaitingTrip(unittest.TestCase):
+    """T36: a trip nobody is riding with yet can be edited until 5 minutes
+    before its earliest time; it is then placed again."""
+
+    def edit(self, s, who, rid, **kw):
+        f = {"destination": "kudasan", "direction": "from_campus",
+             "slots": [SLOT], "handbags": 0, "suitcases": 0}
+        f.update(kw)
+        return s.edit_request(who, rid, f["destination"], f["direction"],
+                              f["slots"], f["handbags"], f["suitcases"],
+                              f.get("party", 1), f.get("vehicle", "cab"))
+
+    def test_place_times_and_luggage_change(self):
+        s = fresh(A)
+        rid = post(s, A)
+        self.assertEqual(self.edit(s, A, rid, destination="airport",
+                                   slots=[LATER, LATER + HOUR],
+                                   suitcases=1), "waiting")
+        row = s._row(rid)
+        self.assertEqual((row["destination"], row["suitcases"]), ("airport", 1))
+        self.assertEqual(s._offered(rid), [LATER, LATER + HOUR])
+        self.assertEqual(count(s, "requests"), 1)        # edited, not a new one
+
+    def test_an_edited_trip_can_be_grouped_at_once(self):
+        s = fresh(A, B)
+        post(s, B, slots=(LATER,), destination="airport")
+        rid = post(s, A)
+        self.assertEqual(self.edit(s, A, rid, destination="airport",
+                                   slots=[LATER]), "grouped")
+
+    def test_not_once_someone_is_riding_with_you(self):
+        s = fresh(A, B)
+        rid = post(s, A)
+        post(s, B)
+        with self.assertRaises(Error):
+            self.edit(s, A, rid, destination="airport")
+        self.assertEqual(s._row(rid)["destination"], "kudasan")
+
+    def test_until_five_minutes_before(self):
+        s = fresh(A)
+        rid = post(s, A)
+        at(s, SLOT, 6)
+        self.edit(s, A, rid, slots=[SLOT, LATER])
+        at(s, SLOT, 4)
+        with self.assertRaises(Error):
+            self.edit(s, A, rid, slots=[LATER])
+        self.assertEqual(s._offered(rid), [SLOT, LATER])
+
+    def test_never_someone_elses_or_a_cancelled_trip(self):
+        s = fresh(A, B)
+        rid = post(s, A)
+        with self.assertRaises(NotYours):
+            self.edit(s, B, rid, destination="airport")
+        s.cancel(A, rid)
+        with self.assertRaises(Error):
+            self.edit(s, A, rid, destination="airport")
+
+    def test_bad_values_change_nothing(self):
+        s = fresh(A)
+        rid = post(s, A)
+        for bad in ({"suitcases": -1}, {"destination": "mars"},
+                    {"slots": []}, {"slots": [NOW - 1]}, {"vehicle": "bike"}):
+            with self.assertRaises(Error):
+                self.edit(s, A, rid, **bad)
+        self.assertEqual(s._offered(rid), [SLOT])
+        self.assertEqual(s._row(rid)["destination"], "kudasan")
+
+    def test_not_onto_a_time_of_another_trip(self):
+        s = fresh(A)
+        post(s, A, slots=(LATER,), destination="airport")
+        rid = post(s, A)
+        with self.assertRaises(Error):
+            self.edit(s, A, rid, slots=[LATER])
+        self.edit(s, A, rid, slots=[SLOT], suitcases=1)  # its own time is fine
+
+    def test_editing_is_not_a_booking(self):
+        s = fresh(A)
+        rids = [post(s, A, slots=(SLOT + i * HOUR,)) for i in range(5)]
+        self.edit(s, A, rids[0], slots=[SLOT + 20 * HOUR])   # 6th action, fine
+
+    def test_over_http(self):
+        s = fresh()
+        app = live(self, s)
+        a, b = app.sign_in(A), app.sign_in(B)
+        code, text = app.call("POST", "/requests", {
+            "destination": "kudasan", "slots": [SLOT], "handbags": 0,
+            "suitcases": 0}, a)
+        self.assertEqual(code, 201, text)
+        rid = json.loads(text)["request"]
+        body = {"destination": "airport", "slots": [LATER], "handbags": 1,
+                "suitcases": 0}
+        self.assertEqual(app.call("POST", f"/requests/{rid}/edit", body, b)[0], 403)
+        code, text = app.call("POST", f"/requests/{rid}/edit", body, a)
+        self.assertEqual(code, 200, text)
+        self.assertEqual(s._row(rid)["destination"], "airport")
+
+
+class Page_RefreshNeverPullsYouAway(unittest.TestCase):
+    """A refresh used to send a student back to My trips (on laptops, the
+    main page) from Settings, every minute, once any trip had been opened."""
+
+    def test_the_trip_reopens_only_on_the_first_load(self):
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        body = page[page.index("async function refresh(){"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("const first = !mine.loaded", body)
+        self.assertIn("if (first && openKey && tab !== 'trips') showTab('trips')",
+                      body)
+        self.assertNotRegex(body, r"\n\s*if \(openKey && tab !== 'trips'\)")
+
+
+class Page_EveryTopLevelNameIsDeclaredOnce(unittest.TestCase):
+    """A second top-level `const`/`let`/`function` with a name already used
+    stops the whole page script, so nobody can even sign in. The Python tests
+    never run the page's JavaScript, so this checks the declarations."""
+
+    def test_no_name_is_declared_twice(self):
+        import re
+        page = (pathlib.Path(__file__).resolve().parent.parent
+                / "index.html").read_text(encoding="utf-8")
+        names = re.findall(
+            r"^(?:const|let|var|function|async function|class)\s+([A-Za-z_$][\w$]*)",
+            page, re.M)
+        seen, twice = set(), set()
+        for n in names:
+            (twice if n in seen else seen).add(n)
+        self.assertEqual(twice, set())

@@ -27,6 +27,7 @@ FREE_CANCEL_BEFORE = 2 * 60 * 60  # seconds; cancelling earlier is free
 # the 40-minute gap between one student's trips; only two trips at the same
 # time are still refused.
 BOOKING_LIMITS = ((10 * 60, 5), (60 * 60, 10))
+EDIT_BEFORE = 5 * 60              # T36: a waiting trip is editable until then
 MAX_AHEAD = 30 * 24 * 60 * 60     # seconds; no slot further out than this
 SESSION_LIFE = 14 * 24 * 60 * 60  # seconds; sign in again after two weeks
 MAX_SLOTS = 12                    # times one request may offer (T28)
@@ -199,6 +200,10 @@ class Store:
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
         # what Ola or Uber showed the rider for their trip, if they said (T30)
         self.db.add_column_if_missing("requests", "quote", real_type(self.db))
+        # T35: which ride a score change was for, and the cab a rider left
+        # when they cancelled, so an admin sees the partners of that ride too
+        self.db.add_column_if_missing("score_log", "request_id", "INTEGER")
+        self.db.add_column_if_missing("requests", "last_cab_id", "INTEGER")
         # how many messages one unread chat notification stands for (T29)
         self.db.add_column_if_missing("notifications", "times",
                                       "INTEGER NOT NULL DEFAULT 1")
@@ -362,6 +367,75 @@ class Store:
                 "next": page[-1]["id"] if len(rows) > n else None,
                 "total": self.db.one("SELECT COUNT(*) AS n FROM requests")["n"]}
 
+    ADMIN_HISTORY_MAX = 200           # rides and score lines in one history
+
+    def admin_user_history(self, by, email):
+        """T35: one student's whole story, for an admin. Every ride they
+        booked, newest first: where, when, what happened (rode, checked in,
+        cancelled, waiting), who else was in that cab, and the credibility
+        changes that ride caused. Then the changes tied to no ride (old
+        mistakes fading, or entries from before rides were recorded).
+        Never a phone number or relay handle (T10)."""
+        self._need_admin(by)
+        if not isinstance(email, str):
+            raise Error("give an email address")
+        u = self.db.one("SELECT email, name, score, gender FROM users "
+                        "WHERE email=?", (email.strip().lower(),))
+        if u is None:
+            raise Error("no such user")
+        email = u["email"]
+        rows = self.db.query(
+            "SELECT q.*, COALESCE(c.departure, (SELECT MIN(s.departure) FROM "
+            "request_slots s WHERE s.request_id=q.id)) AS leaves "
+            "FROM requests q LEFT JOIN cabs c ON c.id=q.cab_id "
+            "WHERE q.email=? ORDER BY q.id DESC LIMIT ?",
+            (email, self.ADMIN_HISTORY_MAX))
+        log = self.db.query(
+            "SELECT reason, change, destination, created, request_id "
+            "FROM score_log WHERE email=? ORDER BY created DESC, id DESC "
+            "LIMIT ?", (email, self.ADMIN_HISTORY_MAX))
+        by_ride = {}
+        for r in log:
+            by_ride.setdefault(r["request_id"], []).append(
+                {"reason": r["reason"], "change": round(r["change"], 1),
+                 "at": r["created"]})
+        rides = []
+        for r in rows:
+            cab = r["cab_id"] or r["last_cab_id"]
+            partners = [] if cab is None else [
+                {"email": p["email"], "name": p["name"], "state": p["state"],
+                 "rode": bool(p["rode"]),
+                 "checked_in": p["checked_in"] is not None}
+                for p in self.db.query(
+                    "SELECT q.email, u.name, q.state, q.rode, q.checked_in "
+                    "FROM requests q LEFT JOIN users u ON u.email=q.email "
+                    "WHERE (q.cab_id=? OR q.last_cab_id=?) AND q.email<>? "
+                    "ORDER BY q.id", (cab, cab, email))]
+            rides.append({
+                "id": r["id"], "destination": r["destination"],
+                "place": places.PLACES.get(r["destination"], r["destination"]),
+                "direction": r["direction"], "vehicle": r["vehicle"],
+                "party": r["party"], "state": r["state"], "cab": cab,
+                "departure": r["leaves"], "booked": r["created"],
+                "rode": bool(r["rode"]),
+                "checked_in": r["checked_in"] is not None,
+                "partners": partners,
+                "score_changes": by_ride.get(r["id"], [])})
+        count = lambda where: self.db.one(          # noqa: E731
+            "SELECT COUNT(*) AS n FROM requests WHERE email=? AND " + where,
+            (email,))["n"]
+        return {
+            "user": {"email": email, "name": u["name"],
+                     "score": round(u["score"], 1), "gender": u["gender"],
+                     "admin": self.is_admin(email)},
+            "totals": {"booked": count("1=1"), "rode": count("rode=1"),
+                       "cancelled": count("state='cancelled'"),
+                       "no_shows": self.db.one(
+                           "SELECT COUNT(*) AS n FROM score_log WHERE email=? "
+                           "AND reason='no_show'", (email,))["n"]},
+            "rides": rides,
+            "other_changes": by_ride.get(None, [])}
+
     # --- users -------------------------------------------------------
     def sign_in(self, token, verifier=None):
         """Only a verified IITGN Google identity gets in (T1). The name always
@@ -452,19 +526,21 @@ class Store:
     # --- how a score was worked out (#54) -------------------------------
     HISTORY_SHOWN = 20
 
-    def _note(self, email, reason, change, destination):
+    def _note(self, email, reason, change, destination, rid=None):
+        """One line of a student's score history; `rid` is the ride it was
+        for, when there is one (T35's history shows it under that ride)."""
         self.db.execute(
-            "INSERT INTO score_log(email,reason,change,destination,created) "
-            "VALUES(?,?,?,?,?)", (email, reason, change, destination,
-                                  self.clock()))
+            "INSERT INTO score_log(email,reason,change,destination,created,"
+            "request_id) VALUES(?,?,?,?,?,?)",
+            (email, reason, change, destination, self.clock(), rid))
 
-    def _set_score(self, email, new, reason, destination):
+    def _set_score(self, email, new, reason, destination, rid=None):
         """The one way a score changes: write it and record why. The change
         recorded is what was applied, so a reward at the maximum shows as 0
         and the start plus every recorded change is always the score."""
         old = self.score(email)
         self.db.execute("UPDATE users SET score=? WHERE email=?", (new, email))
-        self._note(email, reason, new - old, destination)
+        self._note(email, reason, new - old, destination, rid)
 
     def credibility(self, email):
         """The rule, the counts and the recent history behind a score.
@@ -573,6 +649,71 @@ class Store:
         vehicle and how many people travel on it (T22)."""
         self._user(email)
         self.regroup_due()
+        (slots, handbags, suitcases, party, vehicle, note,
+         quote) = self._checked_trip(destination, direction, slots, handbags,
+                                     suitcases, party, vehicle, quote,
+                                     place_note)
+        with self.lock:
+            self._refuse_busy_times(email, slots)
+            rid = self._insert_and_place(email, destination, direction,
+                                         slots, handbags, suitcases,
+                                         party, vehicle)
+            if quote is not None:
+                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
+                                (quote, rid))
+            self._set_note(rid, note)
+            return rid
+
+    def edit_request(self, email, rid, destination, direction, slots,
+                     handbags=None, suitcases=None, party=1, vehicle="cab",
+                     quote=None, place_note=None):
+        """T36: change a trip while nobody is riding with you yet, until
+        `EDIT_BEFORE` (5 minutes) before its earliest time. Every field is
+        checked as when posting; editing is not a new booking, so the
+        booking limits (T5) do not count it. The edited trip is placed
+        again, so it may be grouped at once."""
+        self._user(email)
+        self.regroup_due()
+        (slots, handbags, suitcases, party, vehicle, note,
+         quote) = self._checked_trip(destination, direction, slots, handbags,
+                                     suitcases, party, vehicle, quote,
+                                     place_note)
+        with self.lock:
+            row = self._own(email, rid)                       # T12
+            if row["state"] == "grouped":
+                raise Error("someone is already riding with you, so this trip "
+                            "can't be edited; cancel it and post a new one")
+            if row["state"] != "waiting":
+                raise Error("that trip is cancelled")
+            offered = self._offered(rid)
+            if offered and self.clock() > min(offered) - EDIT_BEFORE:
+                raise Error("a trip can be edited until 5 minutes before it "
+                            "leaves")
+            others = self._busy_times(email) - set(offered)
+            if others & set(slots):
+                raise Error("you already have a trip at that time; cancel it "
+                            "or pick another time")
+            self.db.execute(
+                "UPDATE requests SET destination=?, direction=?, handbags=?, "
+                "suitcases=?, party=?, vehicle=?, quote=?, place_note=NULL "
+                "WHERE id=?", (destination, direction, handbags, suitcases,
+                               party, vehicle, quote, rid))
+            self.db.execute("DELETE FROM request_slots WHERE request_id=?",
+                            (rid,))
+            for s in slots:
+                self.db.execute(
+                    "INSERT INTO request_slots(request_id,departure) "
+                    "VALUES(?,?)", (rid, s))
+            self._set_note(rid, note)
+            self._place(rid)
+            self.db.commit()
+            self._touch([email], feed=True)
+            return self._row(rid)["state"]
+
+    def _checked_trip(self, destination, direction, slots, handbags,
+                      suitcases, party, vehicle, quote, place_note):
+        """Every check a trip's fields get, posting or editing (T2, T3, T22,
+        T28, T30, #22); returns them cleaned."""
         if destination == places.CAMPUS or destination not in places.PLACES:
             raise Error(f"unknown destination: {destination}")
         if direction not in DIRECTIONS:
@@ -602,16 +743,7 @@ class Store:
         if any(s > self.clock() + MAX_AHEAD for s in slots):
             raise Error("a slot cannot be more than 30 days ahead")
         quote = self._check_quote(quote, destination, vehicle)
-        with self.lock:
-            self._refuse_busy_times(email, slots)
-            rid = self._insert_and_place(email, destination, direction,
-                                         slots, handbags, suitcases,
-                                         party, vehicle)
-            if quote is not None:
-                self.db.execute("UPDATE requests SET quote=? WHERE id=?",
-                                (quote, rid))
-            self._set_note(rid, note)
-            return rid
+        return slots, handbags, suitcases, party, vehicle, note, quote
 
     def _set_note(self, rid, note):
         """Store where exactly (#56). Caller holds the lock."""
@@ -935,7 +1067,9 @@ class Store:
         self._touch_cab(row["cab_id"], feed=True)
         self._touch([row["email"]])
         seated = self._cab(row["cab_id"])["departure"] if row["cab_id"] else None
+        # last_cab_id remembers the cab left, for an admin's history (T35)
         self.db.execute("UPDATE requests SET state='waiting', cab_id=NULL, "
+                        "last_cab_id=COALESCE(cab_id, last_cab_id), "
                         "accepted=0 WHERE id=?", (rid,))
         taken = set()
         for r in self.db.query(
@@ -1693,7 +1827,7 @@ class Store:
                     new, why = credibility.after_rode(score), "rode"
                 else:
                     continue
-                self._set_score(email, new, why, row["destination"])
+                self._set_score(email, new, why, row["destination"], rid_)
                 change = round(new - score)
                 self._notify(email, "settled", "Your ride is settled",
                              (f"{'+' if change >= 0 else ''}{change} credibility: "
@@ -2207,7 +2341,7 @@ class Store:
                 self.db.execute(
                     "UPDATE requests SET state='cancelled' WHERE id=?", (rid,))
                 # free: nobody was depending on this trip yet (T11)
-                self._note(email, "cancel_waiting", 0, row["destination"])
+                self._note(email, "cancel_waiting", 0, row["destination"], rid)
                 self.db.commit()
                 return "cancelled"
             cab_id = row["cab_id"]
@@ -2215,13 +2349,14 @@ class Store:
             if left <= 0:
                 raise Error("that ride has already left")
             self.db.execute("UPDATE requests SET state='cancelled', "
-                            "cab_id=NULL, accepted=0 WHERE id=?", (rid,))
+                            "cab_id=NULL, last_cab_id=?, accepted=0 "
+                            "WHERE id=?", (cab_id, rid))
             if left <= FREE_CANCEL_BEFORE:
                 self._set_score(
                     email, credibility.after_late_cancel(self.score(email)),
-                    "late_cancel", row["destination"])
+                    "late_cancel", row["destination"], rid)
             else:
-                self._note(email, "cancel_early", 0, row["destination"])
+                self._note(email, "cancel_early", 0, row["destination"], rid)
             self._refill(cab_id)
             self._touch_cab(cab_id, feed=True)
             self._touch([email])

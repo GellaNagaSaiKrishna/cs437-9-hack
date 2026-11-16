@@ -398,6 +398,10 @@ def make_handler(store, verifier=None):
                     if method == "GET" and parts == ["admin", "users"]:
                         return 200, store.admin_users(who, get("limit"),
                                                       get("after"))
+                    if method == "GET" and len(parts) == 3 and parts[1] == "users":
+                        from urllib.parse import unquote
+                        return 200, store.admin_user_history(who,
+                                                             unquote(parts[2]))
                     if method == "GET" and parts == ["admin", "rides"]:
                         return 200, store.admin_rides(who, get("limit"),
                                                       get("before"))
@@ -454,6 +458,16 @@ def make_handler(store, verifier=None):
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "cancel":
                         store.cancel(who, rid)
+                        return 200, store.view(who, rid)
+                    if method == "POST" and tail == "edit":
+                        # T36: the same fields as posting a trip
+                        b = self._body()
+                        store.edit_request(
+                            who, rid, b.get("destination"),
+                            b.get("direction", "from_campus"), b.get("slots"),
+                            b.get("handbags"), b.get("suitcases"),
+                            b.get("party", 1), b.get("vehicle", "cab"),
+                            quote=b.get("quote"), place_note=b.get("place_note"))
                         return 200, store.view(who, rid)
                     if method == "POST" and tail == "quote":
                         # what Ola or Uber shows for this trip (T30)

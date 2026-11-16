@@ -835,8 +835,8 @@ class Store:
     def _joinable(self, email, direction, handbags, suitcases, party,
                   vehicle, destination=None, loaded=None):
         """Rides in `direction` this student could join right now (T4, T24,
-        T26): each cab with room and each student waiting alone, more than 15
-        minutes away, not this student's own, where this request fits beside
+        T26): each cab with room and each student waiting alone, until it
+        leaves (T34), not this student's own, where this request fits beside
         them - people, luggage, vehicle and route (`matching.fits`).
 
         Returns (departure, members, stop) for each, cabs first; `stop` is
@@ -854,13 +854,13 @@ class Store:
         cabs, waiting = loaded or self._candidates(direction)
         rides = []
         for d, members in cabs:
-            if d > now + REVEAL_BEFORE and members \
+            if d > now and members \
                     and not any(m.email == email for m in members):
                 rides.append((d, members))
         for r in waiting:
             if r.email != email:
                 rides.extend((d, [r]) for d in r.slots
-                             if not self._fixed(d) and d > now)
+                             if d > now)
         out = []
         for d, members in rides:
             stop = destination or places.farthest(
@@ -1177,8 +1177,8 @@ class Store:
         if near_busy(busy, departure):
             return ("You already have a trip within 40 minutes of that time. "
                     "Open it in My trips, or cancel it to join this one.")
-        if departure - self.clock() <= REVEAL_BEFORE:
-            return "That ride leaves in under 15 minutes, so its group is fixed."
+        if departure <= self.clock():
+            return "That ride has already left. Pick another time."
         others = [m for c in self.db.query(
                       "SELECT id FROM cabs WHERE direction=? AND departure=? "
                       "AND settled=0", (direction, departure))
@@ -1208,15 +1208,21 @@ class Store:
 
         For each offered slot, earliest first: join a cab with room; else take
         the place of a less reliable member, who is then placed again; else
-        start a new cab with the most reliable waiting requests that fit."""
+        start a new cab with the most reliable waiting requests that fit.
+
+        A time inside its last 15 minutes can still be booked until it
+        leaves (T34), but its groups are fixed (T8, T20): a late rider takes
+        only a free seat or rides with others still waiting, and nobody
+        already seated is ever moved for them."""
         row = self._row(rid)
         if row["state"] != "waiting":
             return False
         me = self._as_req(row)
         mine = row["email"]
         for slot in me.slots:
-            if self._fixed(slot):
-                continue
+            if slot <= self.clock():
+                continue                      # already left
+            frozen = self._fixed(slot)
             # never a trip this student is already in (T5); the posting check
             # stops this, but a displaced request is placed again from here.
             # Any cab that way at that time may pass this stop (T26); one
@@ -1234,7 +1240,7 @@ class Store:
                     self._seat(rid, trip.id)
                     self._reroute(trip.id)
                     return True
-            for cab_id in cabs:
+            for cab_id in [] if frozen else cabs:   # no swaps once fixed
                 members = self._members(cab_id)
                 if not members:
                     continue
@@ -2039,7 +2045,8 @@ class Store:
         return "accepted"
 
     def cancel(self, email, rid):
-        """Free until 2 h before, -10 until 15 min before, then refused (T11)."""
+        """Free until 2 h before, then -10 until it leaves (T11, T34)."""
+        self.regroup_due()          # the freeze comes first, then the cancel
         with self.lock:
             row = self._own(email, rid)
             if row["state"] == "cancelled":
@@ -2053,8 +2060,8 @@ class Store:
                 return "cancelled"
             cab_id = row["cab_id"]
             left = self._cab(cab_id)["departure"] - self.clock()
-            if left <= REVEAL_BEFORE:
-                raise Error("too close to departure to cancel in the app")
+            if left <= 0:
+                raise Error("that ride has already left")
             self.db.execute("UPDATE requests SET state='cancelled', "
                             "cab_id=NULL, accepted=0 WHERE id=?", (rid,))
             if left <= FREE_CANCEL_BEFORE:

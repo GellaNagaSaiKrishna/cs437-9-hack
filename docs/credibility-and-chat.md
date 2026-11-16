@@ -21,8 +21,8 @@ signed up for. The app shows an estimated fare but never takes money.
 | --- | --- |
 | You cancel a trip that has **no group yet** | no change |
 | You cancel **more than 2 hours** before departure | no change |
-| You cancel **between 2 hours and 15 minutes** before departure | **−10** |
-| You try to cancel **less than 15 minutes** before departure | not allowed in the app |
+| You cancel **within 2 hours** of departure, right up until it leaves | **−10** |
+| You try to cancel **after the ride has left** | not allowed in the app |
 | You **took the ride** (pressed *I took this ride*, or checked in at the pickup by GPS) and were not penalised | **+5** |
 | You **checked in at the pickup** by GPS | **+5**, and nobody can report you |
 | You **did not check in**, and **co-riders reported** you as not turning up: the one other rider in a cab of two, or **two different riders** in a cab of three or four | **−20** |
@@ -77,7 +77,9 @@ other students.
 - **15 minutes before departure, everyone going there at that time is
   regrouped once.** First, as many people as possible get a seat, so nobody
   is left out because of their score. Then people with similar scores ride
-  together. **After that the group is fixed.** (T20)
+  together. **After that the group is fixed:** nobody in it is moved. You can
+  still book until the ride leaves: a late rider only takes a free seat or
+  rides with others still waiting, and cancelling now costs 10. (T20, T34)
 
 ### Examples
 

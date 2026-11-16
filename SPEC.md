@@ -203,7 +203,9 @@ the group reaches each other through the relay chat (T10, T16).
 ### T10 — Never: a raw phone number is shown
 At the reveal each member sees the others' names and a masked contact handle
 that relays calls or messages. The raw phone number is never shown to another
-student, before or after the reveal.
+student, before or after the reveal. A rider gets a new handle in every cab,
+so a handle seen beside a name in one ride never identifies them in a later
+ride before its own reveal (T9).
 - *Test:* after the reveal the view has a name and a masked handle for each
   partner, no phone field, and the stored raw number appears in no response
   body, including every HTTP response.

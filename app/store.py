@@ -7,6 +7,8 @@ sends. Tests inject a fake `clock` instead, so they stay deterministic.
 A raw phone number is stored (we need something to mask) but never leaves this
 module un-masked - see `new_handle` and SPEC T10.
 """
+import hashlib
+import hmac
 import math
 import re
 import secrets
@@ -156,6 +158,9 @@ class Store:
         self.db.add_column_if_missing("requests", "vehicle",
                                       "TEXT NOT NULL DEFAULT 'cab'")
         self.db.add_column_if_missing("users", "handle", "TEXT")
+        # who reported, by account: a handle is per cab now (issue #89), so
+        # the 30-day report cap (T17) cannot count by handle any more
+        self.db.add_column_if_missing("reports", "reporter_email", "TEXT")
         self.db.add_column_if_missing("requests", "place_note", "TEXT")
         self.db.add_column_if_missing("requests", "cleared",
                                       "INTEGER NOT NULL DEFAULT 0")
@@ -230,8 +235,31 @@ class Store:
             raise Error("no session: sign in with a verified IITGN account")
         return row
 
-    def _handle(self, email):
-        """This account's relay handle, minting one if the row predates it."""
+    def _handle(self, email, cab_id=None):
+        """This rider's relay handle in one cab (T10, issue #89).
+
+        Each cab gets its own handle, worked out from a random secret kept
+        on the account (never shown) and the cab's id. One handle for every
+        ride meant that once a co-rider had seen your name beside it at a
+        reveal, they knew you in every later ride long before its reveal
+        (T9). Handles from two cabs cannot be linked without the secret.
+
+        With no `cab_id`, the cab of this student's latest ride; with none
+        at all, a handle that belongs to no cab."""
+        if cab_id is None:
+            row = self.db.one(
+                "SELECT cab_id FROM requests WHERE email=? AND cab_id IS NOT "
+                "NULL ORDER BY CASE WHEN state='grouped' THEN 0 ELSE 1 END, "
+                "id DESC LIMIT 1", (email,))
+            cab_id = row["cab_id"] if row else None
+        tag = "account" if cab_id is None else f"cab:{cab_id}"
+        digest = hmac.new(self._handle_secret(email).encode(), tag.encode(),
+                          hashlib.sha256).hexdigest()[:10]
+        return f"relay-{digest}@share.iitgn"
+
+    def _handle_secret(self, email):
+        """The account's handle secret, minting one if the row predates it.
+        Only ever used as a key for `_handle`; never sent anywhere."""
         row = self._user(email)
         handle = row["handle"] if "handle" in row.keys() else None
         if not handle:
@@ -1186,12 +1214,12 @@ class Store:
         with self.lock:
             self.db.execute(
                 "INSERT INTO messages(cab_id,sender,body,created) VALUES(?,?,?,?)",
-                (row["cab_id"], self._handle(email), body, self.clock()))
+                (row["cab_id"], self._handle(email, row["cab_id"]), body, self.clock()))
             self._touch_cab(row["cab_id"])          # the chat, live (T31)
             # T29: the others hear it, by handle only, like the chat (T16)
             self._notify_cab(row["cab_id"], "message",
                              f"New message · {self._where(row['cab_id'])} ride",
-                             f"{self._handle(email).split('@')[0]}: {body[:120]}",
+                             f"{self._handle(email, row['cab_id']).split('@')[0]}: {body[:120]}",
                              but=email)
             self.db.commit()
         return "sent"
@@ -1237,7 +1265,7 @@ class Store:
         rows = self.db.query(sql, params)
         more = limit is not None and len(rows) > limit
         rows = list(reversed(rows[:limit] if more else rows))
-        mine = self._handle(email)
+        mine = self._handle(email, row["cab_id"])
         return {"messages": [{"id": m["id"], "from": m["sender"],
                               "mine": m["sender"] == mine,
                               "body": m["body"], "at": m["created"]}
@@ -1323,8 +1351,8 @@ class Store:
             raise Error("you are not in a group")
         if not self._after_departure(row["cab_id"]):
             raise Error("the cab has not left yet")
-        members = {self._handle(e): e for e in self._member_emails(row["cab_id"])}
-        if handle == self._handle(email):
+        members = {self._handle(e, row["cab_id"]): e for e in self._member_emails(row["cab_id"])}
+        if handle == self._handle(email, row["cab_id"]):
             raise Error("you cannot report yourself")
         if handle not in members:
             raise Error("that handle is not in your cab")
@@ -1335,11 +1363,12 @@ class Store:
             raise Error("they checked in at the pickup point")
         with self.lock:
             self.db.execute(
-                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created) "
-                "VALUES(?,?,?,?)" if self.db.engine == "sqlite" else
-                "INSERT INTO reports(cab_id,reporter,accused,created) "
-                "VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                (row["cab_id"], self._handle(email), handle, self.clock()))
+                "INSERT OR IGNORE INTO reports(cab_id,reporter,accused,created,"
+                "reporter_email) VALUES(?,?,?,?,?)" if self.db.engine == "sqlite"
+                else "INSERT INTO reports(cab_id,reporter,accused,created,"
+                "reporter_email) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                (row["cab_id"], self._handle(email, row["cab_id"]), handle,
+                 self.clock(), email))
             self.db.commit()
         return "reported"
 
@@ -1368,13 +1397,14 @@ class Store:
             need = min(credibility.REPORTS_NEEDED, len(members) - 1)
             reporters = {}                    # accused -> reporters that count
             for r in self.db.query(
-                    "SELECT reporter, accused, created FROM reports "
-                    "WHERE cab_id=?", (cab_id,)):
-                if self._report_counts(r["reporter"], r["created"]):
+                    "SELECT reporter, reporter_email, accused, created "
+                    "FROM reports WHERE cab_id=?", (cab_id,)):
+                if self._report_counts(r["reporter_email"] or r["reporter"],
+                                       r["created"]):
                     reporters.setdefault(r["accused"], set()).add(r["reporter"])
             for rid_, email in members:
                 row = self._row(rid_)
-                handle = self._handle(email)
+                handle = self._handle(email, cab_id)
                 score = self.score(email)
                 penalised = (not row["checked_in"] and need > 0
                              and len(reporters.get(handle, ())) >= need)
@@ -1499,11 +1529,13 @@ class Store:
 
     def _report_counts(self, reporter, created):
         """A report counts unless its reporter already made `REPORT_CAP`
-        reports in the `REPORT_WINDOW` before it (T17)."""
+        reports in the `REPORT_WINDOW` before it (T17). `reporter` is the
+        reporter's email (their handle for reports made before #89)."""
         if created is None:                       # made before reports had times
             return True
         earlier = self.db.one(
-            "SELECT COUNT(*) AS n FROM reports WHERE reporter=? AND created<? "
+            "SELECT COUNT(*) AS n FROM reports "
+            "WHERE COALESCE(reporter_email, reporter)=? AND created<? "
             "AND created>=?", (reporter, created,
                                created - credibility.REPORT_WINDOW))["n"]
         return earlier < credibility.REPORT_CAP
@@ -1925,14 +1957,14 @@ class Store:
                  "rode": bool(row["rode"]), "settled": bool(cab["settled"]),
                  "co_riders": []}
         if group["departed"]:
-            mine = self._handle(email)
+            mine = self._handle(email, row["cab_id"])
             reported = {r["accused"] for r in self.db.query(
                 "SELECT accused FROM reports WHERE cab_id=? AND reporter=?",
                 (row["cab_id"], mine))}
             # handles only: they carry nothing about the account (T9, T10)
             for r in rows:
                 if r["id"] != rid:
-                    handle = self._handle(r["email"])
+                    handle = self._handle(r["email"], row["cab_id"])
                     group["co_riders"].append(
                         {"contact": handle, "reported": handle in reported})
         if group["revealed"]:
@@ -1940,7 +1972,8 @@ class Store:
                 if r["id"] != rid:
                     u = self._user(r["email"])
                     group["partners"].append(
-                        {"name": u["name"], "contact": self._handle(r["email"]),
+                        {"name": u["name"],
+                         "contact": self._handle(r["email"], row["cab_id"]),
                          # revealed with the name, and only if given (#55)
                          **({"gender": u["gender"]} if u["gender"] else {})})
         out["group"] = group
@@ -2440,15 +2473,22 @@ class Store:
         # the score plays no part in a card, so it is not faded here
         for m in self._as_reqs(rows, scored=False):
             members.setdefault(m.trip_id, []).append(m)
-        handles = {r["email"]: r["handle"] for r in self._in(
+        secrets_ = {r["email"]: r["handle"] for r in self._in(
             "SELECT email, handle FROM users WHERE email IN ({})",
             {r["email"] for r in rows} | {email}) if r["handle"]}
-        handle = lambda e: handles.get(e) or self._handle(e)   # noqa: E731
+
+        def handle(e, cab_id):
+            """`_handle`, from the secrets read above (issue #89)."""
+            if e not in secrets_:
+                return self._handle(e, cab_id)
+            return "relay-" + hmac.new(
+                secrets_[e].encode(), f"cab:{cab_id}".encode(),
+                hashlib.sha256).hexdigest()[:10] + "@share.iitgn"
         reported = {}
-        for r in self._in("SELECT cab_id, accused FROM reports WHERE "
-                          "reporter=? AND cab_id IN ({})", cab_ids,
-                          (handle(email),)):
-            reported.setdefault(r["cab_id"], set()).add(r["accused"])
+        for r in self._in("SELECT cab_id, accused, reporter FROM reports "
+                          "WHERE cab_id IN ({})", cab_ids):
+            if r["reporter"] == handle(email, r["cab_id"]):
+                reported.setdefault(r["cab_id"], set()).add(r["accused"])
         checked = {r["id"]: r["checked_in"] for r in rows}
         out = {}
         for c in self._in("SELECT * FROM cabs WHERE id IN ({})", cab_ids):
@@ -2478,7 +2518,7 @@ class Store:
                      "handbags": m.handbags, "suitcases": m.suitcases,
                      "party": m.party, "accepted": m.accepted}
             if not you and (revealed or departed):
-                rider["contact"] = handle(m.email)
+                rider["contact"] = handle(m.email, trip.id)
             if not you and revealed:
                 rider["name"] = self.student(m.email).name
                 gender = self._user(m.email)["gender"]

@@ -57,7 +57,7 @@ and names and masked contacts appear 15 minutes before departure (there is no
 Accept step: joining is accepting). Requests are kept in `rides.db` in the folder you ran from; delete
 it to start fresh.
 
-Seventeen statements (T1-T17), a test class for each, all passing. The tests
+Thirty-five statements (T1-T35), each with tests, all passing. The tests
 check the store and the grouping rules directly, and also drive the real web
 app on a free local port. The spec is in [`SPEC.md`](SPEC.md); the cab limits
 and credibility order are `app/matching.py`, storage and the rule enforcement

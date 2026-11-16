@@ -76,14 +76,14 @@ without changing a statement.
 | `MAX_SEATS` | 4 riders per cab |
 | `MAX_SUITCASES` | 3 per cab |
 | `MAX_HANDBAGS` | 4 per cab |
-| Starting credibility | 70 (range 0–100, see T21) |
+| Starting credibility | 100 (range 0–100, see T21) |
 | Late-cancel penalty | −10 |
 
 ---
 
 ## Statements
 
-Thirty-one statements. Each is one thing a student can do, or one thing that
+Thirty-five statements (T1–T35). Each is one thing a student can do, or one thing that
 must never happen, so a test can check it. Eight are "never" statements (T1,
 T5, T9, T10, T12, T13, T15, T25).
 

@@ -164,6 +164,9 @@ class Store:
         self.db.add_column_if_missing("cabs", "settled",
                                       "INTEGER NOT NULL DEFAULT 0")
         self.db.add_column_if_missing("requests", "checked_in", real_type(self.db))
+        # when the rider took their seat in this cab: they read only the
+        # messages written since (T16, issue #93)
+        self.db.add_column_if_missing("requests", "seated_at", real_type(self.db))
         self.db.add_column_if_missing("reports", "created", real_type(self.db))
         # what Ola or Uber showed the rider for their trip, if they said (T30)
         self.db.add_column_if_missing("requests", "quote", real_type(self.db))
@@ -641,7 +644,8 @@ class Store:
         # posting or joining a time already says "I am going then", so a
         # seat is accepted from the start (T9 amended: no Accept step)
         self.db.execute("UPDATE requests SET state='grouped', cab_id=?, "
-                        "accepted=1 WHERE id=?", (cab_id, rid))
+                        "accepted=1, seated_at=? WHERE id=?",
+                        (cab_id, self.clock(), rid))
         self._touch_cab(cab_id, feed=True)
         # T29: you have a ride; the others hear someone joined (never who)
         cab = self._cab(cab_id)
@@ -1219,6 +1223,12 @@ class Store:
         if limit is not None:
             limit = page_size(limit, self.CHAT_PAGE, self.CHAT_PAGE_MAX)
         where, params = "cab_id=?", [row["cab_id"]]
+        if row["seated_at"] is not None:
+            # only what was written while this rider was in the cab: a
+            # newcomer, or a rider the final regroup moved into a reused
+            # cab, never reads what was said to the riders before (#93)
+            where += " AND created>=?"
+            params.append(row["seated_at"])
         if before:
             try:
                 at, mid = str(before).split("~")
@@ -1243,7 +1253,8 @@ class Store:
                               "body": m["body"], "at": m["created"]}
                              for m in rows],
                 "older": (f"{rows[0]['created']!r}~{rows[0]['id']}"
-                          if more else None)}
+                          if more else None),
+                "trip": row["cab_id"]}
     # --- after the ride: who turned up (T17) ---------------------------
     SETTLE_AFTER = 2 * 60 * 60        # seconds after departure
 
@@ -1482,8 +1493,12 @@ class Store:
                 if r.id in before:
                     # still riding at this time: acceptance carries over,
                     # it was for the time, never for the people (T4)
-                    self.db.execute("UPDATE requests SET cab_id=? WHERE id=?",
-                                    (cab, r.id))
+                    if cab != before[r.id]:
+                        # a different cab, even one reusing an old id: its
+                        # earlier messages were written to other people (#93)
+                        self.db.execute("UPDATE requests SET cab_id=?, "
+                                        "seated_at=? WHERE id=?",
+                                        (cab, self.clock(), r.id))
                     mates = {i for i, c in placed.items() if c == cab}
                     if mates != mates_before[r.id]:
                         self.db.execute("UPDATE requests SET notice="

@@ -1543,6 +1543,44 @@ class T16_MembersCanMessage(unittest.TestCase):
             with self.assertRaises(Error):
                 s.send_message(A, a, bad)
         self.assertEqual(s.messages(A, a), [])
+class T16_OnlyMessagesWrittenWhileYouWereThere(unittest.TestCase):
+    """Issue #93: a rider placed in a cab read everything written earlier,
+    including by riders no longer in it."""
+
+    def test_a_rider_who_joins_later_reads_only_what_follows(self):
+        s = fresh(A, B, C)
+        a, b = post(s, A), post(s, B)
+        s.send_message(B, b, "bhav here")
+        s.box["t"] += MIN
+        c = post(s, C)
+        self.assertEqual(s._row(c)["cab_id"], s._row(a)["cab_id"])
+        self.assertEqual([m["body"] for m in s.messages(C, c)], [])
+        s.send_message(A, a, "hello all")
+        self.assertEqual([m["body"] for m in s.messages(C, c)], ["hello all"])
+        self.assertEqual([m["body"] for m in s.messages(A, a)],
+                         ["bhav here", "hello all"])
+
+    def test_the_final_regroup_never_shows_a_cab_its_old_riders_messages(self):
+        riders = [f"r{i}@iitgn.ac.in" for i in range(8)]
+        s = fresh(*riders)
+        ids = [post(s, e) for e in riders]
+        cab_of = {i: s._row(i)["cab_id"] for i in ids}
+        for i, rid in enumerate(ids):           # each cab says something
+            s.send_message(riders[i], rid, f"from {i}")
+        for e, sc in zip(riders, (100, 100, 10, 10, 100, 100, 10, 10)):
+            set_score(s, e, sc)                 # the freeze reshuffles them
+        at(s, SLOT, 14)
+        s.regroup_due()
+        moved = [i for i in ids if s._row(i)["cab_id"] != cab_of[i]]
+        self.assertTrue(moved)
+        for k, rid in enumerate(ids):
+            seen = {m["body"] for m in s.messages(riders[k], rid)}
+            for j, other in enumerate(ids):
+                wrote_to_me = (cab_of[other] == cab_of[rid]
+                               and s._row(rid)["cab_id"] == cab_of[rid])
+                self.assertEqual(f"from {j}" in seen, wrote_to_me, (k, j))
+
+
 class T17_NoShowCostsCredibility(unittest.TestCase):
     def grouped(self):
         s = fresh(A, B)
